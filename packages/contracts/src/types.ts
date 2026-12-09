@@ -653,3 +653,12 @@ export interface RecordingFramesPage {
   nextAfterOffsetMs?: number
   hasMore: boolean
 }
+
+/** M4 回放页状态。READY=Recording 可播放；RECORDING=关键帧仍生成；NO_SESSION=Run 尚无 sessionId；DISABLED=录像未启用；FAILED=Recording 生成失败；EXPIRED=Recording 已过 retentionUntil */
+export type ReplayStatus = 'READY' | 'RECORDING' | 'NO_SESSION' | 'DISABLED' | 'FAILED' | 'EXPIRED'
+
+export interface ReplaySummary {
+  run: RunDetail
+  replayStatus: ReplayStatus
+  recording?: Recording
+}

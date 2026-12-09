@@ -6,7 +6,7 @@
 
 **计数以 `npm run check:contracts` 的输出为准，不要在文档里手抄。**
 
-当前：`6 条契约，30 个操作，64 个 schema，26 个错误码`
+当前：`6 条契约，31 个操作，66 个 schema，26 个错误码`
 
 ---
 
@@ -27,6 +27,7 @@
 | 12-09 18:05 | #17（补） | **修一处契约自相矛盾**：`/media/{key}` 的 403/404 实际吐的是 `media-url-invalid` / `media-not-found`，两个码却不在 `ErrorCode` 里（`ErrorBody.code` 是 `$ref ErrorCode`，封闭枚举）——`src/types.ts` 的 `code` 因此是 24 项字面量联合，前端 `switch` 必掉 `default`。现已把这两个码追加进枚举 + README 码表。同时把 `observeSession` 非 READY 时**自造**的 `session-not-ready` 改回复用已有的 `session-state-conflict`（§4 文档本来就是这么写的） | **M4 / M5 前端**：`ErrorCode` 多 2 个字面量，重跑 `gen:types` 后 TS 会提示 `switch` 未覆盖——补上两个分支即可，行为无变化。**M3 / M6**：观察一个非 READY 会话，409 的 `code` 从 `session-not-ready` 变成 `session-state-conflict`；如果你已经按旧码写了分支，改一处即可（旧码从未进过契约，属于我方 bug） |
 
 | 12-09 21:27 | #17（补） | **`LoadProfileRequest` 收回 C2 真源**：base 那份只有 `profileRef`/`sessionId`，缺 `purpose`；C5 原本打算在自己的 overlay 里定义同名列去覆盖，但同名 schema 合并是**整份替换、不是字段合并**——这次恰好写全，下次任一方单独改字段就会静默吞掉对方的修改，而 `check.mjs` 不比对同名 schema 的字段差异，CI 全程绿。现已在 base 补 `purpose`（`enum[run,verify]`，`default:run`，不进 `required`），并在 description 里写明本 schema 唯一所有者是 C2 真源 | **M6（C5）**：把 overlay 里的 `LoadProfileRequest` **整段删掉、只引用 base**，不要再输出同名列；同时请复核 patch 里的 `ErrorCode` 是脚本从 base 动态生成还是固化字符串——若是后者，会连带抹掉本月新加的 `media-url-invalid`/`media-not-found`。**M2**：调 `POST /profiles/load` 必须带 `purpose`（verify 场景），C5 的幂等键是 `(sessionId, profileRef, purpose)` 三元组，漏传会让 verify 与 run 复用同一个 ref。**M3 不涉及** |
+| 12-09 22:10 | 当前 PR | 新增 C4 `GET /runs/{runId}/replay`，返回 `ReplaySummary`：复用 `RunDetail` 和可选 `Recording`，补 6 值 `ReplayStatus`；不重复事件/artifact 明细，不新增错误码 | **M4**：使用生成类型实现首屏聚合；**M2/M3**：不新增字段，事件和 artifact 继续走现有 C3 分页；**组长**：评审是否接受该 C4 聚合入口及其 6 个状态 |
 
 | 12-09 21:45 | #18（待合） | **`TaskEvent.errorCode` 收窄为三套值域并集**：`type:string` + `nullable` + `enum`(20) = `RunFailReason`(12) ∪ `StepErrorCode`(5) ∪ C5 的 profile 三码，三套互不相交；`description` 改成「按 type 分派，同一事件只能取自己那一套」。`check.mjs` 同一个 PR 加 5 条断言（并集覆盖 / 重复值 / 未知值 / 两套互斥 / 必须是 enum 而非裸 `string`），不单独开 PR —— 脚本是共享热点，合一次比解两次冲突便宜 | **M4 / M5 前端**：`errorCode` 从 `string\|null` 变 20 字面量联合 + `null`。拼错（`LOGIN_REQUIREDD`）和照大写那套写 kebab（`PROFILE_LOGIN_REQUIRED`）现在**编译期报 TS2820 并给 Did you mean**；但**用错套拦不住**（`run.finished` 里填 `profile-login-required` 零报错，`TaskEvent` 不是 discriminated union），仍要 `switch(type)` + review。若代码里对 `errorCode` 做过 `as string` 宽化，会把这层保护抹掉，改回直接赋值。**M2（Java）**：重跑 generator，`enum + nullable` 是 OAS 3.0 标准组合，出 `String + @Nullable`，不会像 `oneOf` 那样被包成 `JsonNullable`。**M3 自己**：`RunFailReason`/`StepErrorCode` 加码必须同步并集，否则 `check:contracts` 直接红。**⚠️ 时序：C5 冻结在前、本收窄在后 —— C5 冻结快照（`c5.patch.json`/`v0.2.json`）里 `TaskEvent.errorCode` 仍是裸 `string`，不要拿冻结快照去验收 C3 的 `TaskEvent`，以合入后的 main 真源为准** |
 
