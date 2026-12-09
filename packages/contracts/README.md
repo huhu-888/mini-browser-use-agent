@@ -70,6 +70,11 @@
 | `profile-version-invalid` | 400 | `profileVersion` 指向的 Profile 版本不存在（版本号本身合法、成对参数也齐，只是该版本查不到）。**与 `invalid-argument` 分开**：成对校验缺失属参数结构错，改参数重提即可；版本不存在要用户重新选 Profile，客户端动作不同 | 提示「该版本不存在，请重新选择 Profile」并重开选择器；**不要**当作参数错误自动重试 |
 | `profile-not-found` | 404 | `profileRef` 指向的 Profile 从未签发过（不存在）。由 C5 `loadProfile` 产生，C2 建会话时原样透传 | 刷新 `/profiles` 列表后重选；**不要**自动重试，也**不要**降级为匿名会话（否则会拿到「看似成功、其实是新 Profile」的会话） |
 | `profile-deleted` | 410 | `profileRef` 指向的 Profile 已删除（墓碑，`profileId` 永不复用）。已 pin 的 in-flight 会话不受影响，只阻止新建 | 回 `/profiles` 重选；不要重建同 id 的 Profile |
+| `profile-ref-invalid` | 400 | `profileRef` 格式非法 / 解析不出 `profileId/profileVersion` / 与路径或会话不一致 | 修正 `profileRef` 后重试；不得把 ref 当普通字符串重拼，也不降级匿名 |
+| `storage-ref-expired` | 410 | `storageRef` TTL 到期（600s） | M2 重新调 `loadProfile` 领一次；不得复用旧 ref |
+| `storage-ref-consumed` | 410 | `storageRef` 已被兑换过（一次性） | 重新领新 ref；旧 ref 已经消费，不能重放 |
+| `storage-ref-invalid` | 410 | `storageRef` 未知 / 伪造 / 不属于该 session | 拒绝并记安全日志；不要重试 |
+| `profile-storage-invalid` | 422 | 密文 / key / sha256 不合法，解不开或校验失败 | 修正后重试；不要降级匿名 |
 | `worker-capacity-exhausted` | 429 | 项目并发会话数已达上限 | 退避重试（指数退避，≥30s）；UI 提示"排队中"，不要当成故障 |
 | `worker-unavailable` | 503 | 无可用 worker / 容器池为空 / 调度失败 | 退避重试 3 次；仍失败则告知用户稍后再试 |
 | `media-url-invalid` | 403 | 对象地址的 `sig` 不匹配、`exp` 已过、或两者没带齐。**不是给人手敲的地址**，只该用 `Screenshot.url` 原样去 GET | 重新调 `GET /observation` 取一份新地址；**不要**自己拼 `exp`/`sig`，也不必重试同一个地址 |
