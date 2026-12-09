@@ -2,451 +2,1006 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Mini Browser Use Agent API",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "description": "跨模块契约 C1-C6 的单一真源。所有 TS 类型与 Java DTO 由本文件生成，禁止手写副本。项目隔离一律走 X-Project-Id 请求头，body 中同名值服务端忽略。成员校验与 JWT 验签由平台鉴权层（M1）统一完成；各模块 Controller 不重复校验，也不直接访问 project_members 表。"
   },
-  "servers": [{ "url": "http://localhost:8080/api" }],
+  "servers": [
+    {
+      "url": "http://localhost:8080/api"
+    }
+  ],
   "tags": [
-    { "name": "C1 平台" },
-    { "name": "C2 会话" },
-    { "name": "C3 任务" },
-    { "name": "C4 产物" },
-    { "name": "C5 Profile" }
+    {
+      "name": "C1 平台"
+    },
+    {
+      "name": "C2 会话"
+    },
+    {
+      "name": "C3 任务"
+    },
+    {
+      "name": "C4 产物"
+    },
+    {
+      "name": "C5 Profile"
+    }
   ],
   "paths": {
     "/health": {
       "get": {
-        "tags": ["C1 平台"],
+        "tags": [
+          "C1 平台"
+        ],
         "operationId": "health",
         "summary": "C1 健康检查",
         "security": [],
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/media/{key}": {
       "get": {
-        "tags": ["C2 会话"],
+        "tags": [
+          "C2 会话"
+        ],
         "operationId": "getMediaObject",
         "summary": "C2 读取对象（签名即凭证，一期本地存储）",
         "description": "Screenshot.url 指向的就是这里。**这个地址本身就是凭证**：exp 与 sig 由服务端签发，绑定 key 与过期时刻，所以调它不需要 X-Project-Id，也不需要 JWT——浏览器 <img src> 能直接加载。改 key 或过期都返回 403，且不可续期，只能重新观察或调 /snapshots 换一条新地址。\n\n一期没有对象存储服务（MinIO 镜像源不可用），url 由 M2 自己签发；Week2 切到 MinIO 后 url 变成桶的预签名直连，**本路径保留但不再被任何响应引用**。调用方不要硬编码这个路径，一律用响应里的 url 字段。",
         "security": [],
         "parameters": [
-          { "name": "key", "in": "path", "required": true, "schema": { "type": "string" }, "description": "对象 key，单段，不含斜杠（如 obs-<sessionId>-<uuid>.jpg）。由服务端生成，调用方从 Screenshot.key 取，不要自己拼" },
-          { "name": "exp", "in": "query", "required": true, "schema": { "type": "integer", "format": "int64" }, "description": "过期时刻，Unix 秒。由签名覆盖，改了必然验签失败" },
-          { "name": "sig", "in": "query", "required": true, "schema": { "type": "string" }, "description": "HMAC-SHA256 十六进制签名" }
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "对象 key，单段，不含斜杠（如 obs-<sessionId>-<uuid>.jpg）。由服务端生成，调用方从 Screenshot.key 取，不要自己拼"
+          },
+          {
+            "name": "exp",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "过期时刻，Unix 秒。由签名覆盖，改了必然验签失败"
+          },
+          {
+            "name": "sig",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "HMAC-SHA256 十六进制签名"
+          }
         ],
         "responses": {
           "200": {
             "description": "对象字节",
             "content": {
-              "image/jpeg": { "schema": { "type": "string", "format": "binary" } },
-              "application/octet-stream": { "schema": { "type": "string", "format": "binary" } }
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
             }
           },
           "403": {
             "description": "签名不匹配、缺少 exp/sig、或地址已过期。code = media-url-invalid",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "404": {
             "description": "对象不存在或已过 24h 生命周期被清理。code = media-not-found",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
     },
     "/sessions": {
       "post": {
-        "tags": ["C2 会话"],
+        "tags": [
+          "C2 会话"
+        ],
         "operationId": "createSession",
         "summary": "C2 创建浏览器会话",
         "description": "从静态预热池分配 worker 并启动 Chromium。同步语义：201 时 status 必为 READY，20s 内未就绪返 503，不返回 CREATING 让调用方轮询；CREATING 仅在内部推进与异常恢复时可见。会话归属由 X-Project-Id 决定，不接受 body 传入。",
-        "parameters": [{ "$ref": "#/components/parameters/ProjectId" }],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CreateSessionRequest" } } }
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSessionRequest"
+              }
+            }
+          }
         },
         "responses": {
           "201": {
             "description": "Created",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SessionResponse" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
           },
           "400": {
             "description": "参数非法（viewport 越界、recording.mode 不支持等）",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "401": {
             "description": "JWT 缺失或过期",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "X-Project-Id 缺失或与 token 不匹配",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
-          },
-          "429": {
-            "description": "无可用 worker 容量（一期硬上限 4 个会话）。带 Retry-After 头；M2 不排队，调用方自行退避",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
-          },
-          "500": {
-            "description": "未预期错误；响应体带 sessionId，请记录后报给 M2",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
-          },
-          "503": {
-            "description": "worker 全部不可用",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
-          },
-          "409": {
-            "description": "Profile 冲突，会话未创建。code 取 profile-version-conflict / profile-login-required / profile-not-verified。响应体为 ProfileConflictError（带 currentVersion），用于驱动 run.waiting_config。M2 此时未创建可执行会话、不占用并发额度，响应体不含 sessionId，调用方不需要调 stopSession",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ProfileConflictError" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "404": {
             "description": "profileRef 指向的 Profile 不存在（从未签发过的 profileId），code=profile-not-found。**M2 不得为了「让会话开起来」静默新建 Profile 或回退匿名**，原样透传 C5 loadProfile 的 404，由调用方刷新列表后重选",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Profile 冲突，会话未创建。code 取 profile-version-conflict / profile-login-required / profile-not-verified。响应体为 ProfileConflictError（带 currentVersion），用于驱动 run.waiting_config。M2 此时未创建可执行会话、不占用并发额度，响应体不含 sessionId，调用方不需要调 stopSession",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileConflictError"
+                }
+              }
+            }
           },
           "410": {
             "description": "profileRef 指向的 Profile 已删除（墓碑），code=profile-deleted。同样不得降级为匿名会话或新建 Profile；已 pin 的 in-flight 会话不受影响，仅新建被拒。调用方应回 /profiles 重选",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "无可用 worker 容量（一期硬上限 4 个会话）。带 Retry-After 头；M2 不排队，调用方自行退避",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "未预期错误；响应体带 sessionId，请记录后报给 M2",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "worker 全部不可用",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       },
       "get": {
-        "tags": ["C2 会话"],
+        "tags": [
+          "C2 会话"
+        ],
         "operationId": "listSessions",
         "summary": "C2 列出当前项目下的会话（管理页用）",
         "description": "按 projectId 强制过滤，仅供 /browsers 管理页与排障使用；不做全文搜索，不跨项目。 分页用 page/size，游标分页留待二期。",
         "parameters": [
-          { "$ref": "#/components/parameters/ProjectId" },
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          },
           {
             "name": "status",
             "in": "query",
             "required": false,
             "description": "按状态过滤；不传表示全部",
-            "schema": { "$ref": "#/components/schemas/SessionStatus" }
+            "schema": {
+              "$ref": "#/components/schemas/SessionStatus"
+            }
           },
           {
             "name": "page",
             "in": "query",
             "required": false,
             "description": "页码，从 0 开始",
-            "schema": { "type": "integer", "minimum": 0, "default": 0 }
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
           },
           {
             "name": "size",
             "in": "query",
             "required": false,
             "description": "每页条数，上限 100",
-            "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
           }
         ],
         "responses": {
           "200": {
             "description": "OK",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SessionList" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionList"
+                }
+              }
+            }
           },
           "401": {
             "description": "JWT 缺失或过期",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "X-Project-Id 缺失或与 token 不匹配",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "500": {
             "description": "未预期错误；响应体带 sessionId，请记录后报给 M2",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
     },
     "/sessions/{sessionId}": {
       "get": {
-        "tags": ["C2 会话"],
+        "tags": [
+          "C2 会话"
+        ],
         "operationId": "getSession",
         "summary": "C2 查询会话状态",
         "description": "前端重连、断线恢复、排障都靠它；也是 C2 的唯一真相读取口。",
-        "parameters": [{ "$ref": "#/components/parameters/SessionIdPath" }, { "$ref": "#/components/parameters/ProjectId" }],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SessionIdPath"
+          },
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SessionResponse" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
           },
           "401": {
             "description": "JWT 缺失或过期",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "会话不属于调用方项目",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "404": {
             "description": "会话不存在",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "500": {
             "description": "未预期错误；响应体带 sessionId，请记录后报给 M2",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
     },
     "/sessions/{sessionId}/stop": {
       "post": {
-        "tags": ["C2 会话"],
+        "tags": [
+          "C2 会话"
+        ],
         "operationId": "stopSession",
         "summary": "C2 停止会话（幂等）",
         "description": "重复调用返回 202 且不改变终态；已 STOPPED 的会话不报错。",
-        "parameters": [{ "$ref": "#/components/parameters/SessionIdPath" }, { "$ref": "#/components/parameters/ProjectId" }],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SessionIdPath"
+          },
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
         "responses": {
           "202": {
             "description": "已受理，转 STOPPING",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SessionResponse" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
           },
           "401": {
             "description": "JWT 缺失或过期",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "会话不属于调用方项目",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "404": {
             "description": "会话不存在",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "500": {
             "description": "未预期错误；响应体带 sessionId，请记录后报给 M2",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
     },
     "/sessions/{sessionId}/control": {
       "post": {
-        "tags": ["C2 会话"],
+        "tags": [
+          "C2 会话"
+        ],
         "operationId": "transferControl",
         "summary": "C2 转让控制权（锁 + 版本号 CAS，冲突直接拒绝不排队）",
         "description": "take 与 release 是同一操作的两个方向，合成一个接口，避免出现\"release 忘了带版本号\"的不对称漏洞。 版本不符返回 409，调用方需重新 getSession 拿最新版本后再试，服务端不排队。",
-        "parameters": [{ "$ref": "#/components/parameters/SessionIdPath" }, { "$ref": "#/components/parameters/ProjectId" }],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SessionIdPath"
+          },
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ControlRequest" } } }
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ControlRequest"
+              }
+            }
+          }
         },
         "responses": {
           "200": {
             "description": "转让成功",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ControlState" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlState"
+                }
+              }
+            }
           },
           "400": {
             "description": "holder/reason 非法或与当前状态不兼容",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "401": {
             "description": "JWT 缺失或过期",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "会话不属于调用方项目",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "404": {
             "description": "会话不存在",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "409": {
             "description": "版本不符或会话不可控",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "500": {
             "description": "未预期错误；响应体带 sessionId，请记录后报给 M2",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
     },
     "/sessions/{sessionId}/observation": {
       "get": {
-        "tags": ["C2 会话"],
+        "tags": [
+          "C2 会话"
+        ],
         "operationId": "observeSession",
         "summary": "C2 取一次观察（截图 + 可交互节点原始列表）",
         "description": "M2 不排序、不编号、不裁剪业务语义，只把页面上真实存在的东西交出去； 截断只发生在体积保护，用 truncated 标明。调用方必须是当前控制方。本接口**不续期**空闲计时：轮询 observation 不等于会话活跃，别靠它保活。",
-        "parameters": [{ "$ref": "#/components/parameters/SessionIdPath" }, { "$ref": "#/components/parameters/ProjectId" }],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SessionIdPath"
+          },
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Observation" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Observation"
+                }
+              }
+            }
           },
           "401": {
             "description": "JWT 缺失或过期",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "会话不属于调用方项目",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "404": {
             "description": "会话不存在",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "409": {
             "description": "会话非 READY 或调用方未持有控制权",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "500": {
             "description": "未预期错误；响应体带 sessionId，请记录后报给 M2",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
     },
     "/sessions/{sessionId}/act": {
       "post": {
-        "tags": ["C2 会话"],
+        "tags": [
+          "C2 会话"
+        ],
         "operationId": "actOnSession",
         "summary": "C2 执行一个原子动作（不识别业务语义）",
         "description": "同步返回执行结果。业务失败（元素找不到、超时）返回 200 + ok=false； 只有控制权/状态冲突才返回 409。navigate 在执行前校验 allowedDomains，越界返回 NAVIGATION_BLOCKED。",
-        "parameters": [{ "$ref": "#/components/parameters/SessionIdPath" }, { "$ref": "#/components/parameters/ProjectId" }],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SessionIdPath"
+          },
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActRequest" } } }
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActRequest"
+              }
+            }
+          }
         },
         "responses": {
           "200": {
             "description": "已执行（业务失败见 ok=false）",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ActResult" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActResult"
+                }
+              }
+            }
           },
           "400": {
             "description": "action 与参数不匹配（如 type 缺 text、ref 缺 observationId）",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "401": {
             "description": "JWT 缺失或过期",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "会话不属于调用方项目",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "404": {
             "description": "会话不存在",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "409": {
             "description": "expectedVersion 不符或状态冲突，需重新观察",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "500": {
             "description": "未预期错误；响应体带 sessionId，请记录后报给 M2",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
     },
     "/sessions/{sessionId}/snapshots": {
       "post": {
-        "tags": ["C4 产物"],
+        "tags": [
+          "C4 产物"
+        ],
         "operationId": "createSnapshot",
         "summary": "C4 把当前帧永久存为证据，返回对象 key",
         "description": "临时截图 24h 过期，证据帧永久保留但需显式落盘 —— 两者分开，避免 MinIO 被每步截图灌满。 产出的 key 写进 C3 事件轨迹的 screenshotKey。",
-        "parameters": [{ "$ref": "#/components/parameters/SessionIdPath" }, { "$ref": "#/components/parameters/ProjectId" }],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SessionIdPath"
+          },
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SnapshotRequest" } } }
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnapshotRequest"
+              }
+            }
+          }
         },
         "responses": {
           "201": {
             "description": "Created",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SnapshotRef" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SnapshotRef"
+                }
+              }
+            }
           },
           "401": {
             "description": "JWT 缺失或过期",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "会话不属于调用方项目",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "404": {
             "description": "会话不存在",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "409": {
             "description": "会话非 READY（无帧可取）",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "500": {
             "description": "未预期错误；响应体带 sessionId，请记录后报给 M2",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
     },
     "/sessions/{sessionId}/ws-ticket": {
       "post": {
-        "tags": ["C2 会话"],
+        "tags": [
+          "C2 会话"
+        ],
         "operationId": "createWsTicket",
         "summary": "C2 换一次性 WS ticket（断开重连用）",
         "description": "浏览器的 WS 握手带不了自定义头，因此先用 HTTP 换一次性 ticket，再在 WS 查询串里带上。【发券前两道校验，缺一不可】① Authorization 里的 JWT 必须是有效主体；② 用 JWT 主体 + X-Project-Id 反查 session 归属，不匹配立即 403、不签发。【ticket 不是授权凭证】它只是一次已校验的授权从 HTTP 传递到握手的载体；握手侧仍须按 ticket 反查到绑定的 projectId 再确认一次，不允许仅凭这个串猜不到就当已授权。ticket 一次性、300s 过期，重连必须重新换，用过即删。",
-        "parameters": [{ "$ref": "#/components/parameters/SessionIdPath" }, { "$ref": "#/components/parameters/ProjectId" }],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SessionIdPath"
+          },
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WsTicket" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WsTicket"
+                }
+              }
+            }
           },
           "401": {
             "description": "JWT 缺失或过期",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "会话不属于调用方项目（JWT 主体 + X-Project-Id 反查不一致），不签发 ticket",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "404": {
             "description": "会话不存在",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "500": {
             "description": "未预期错误；响应体带 sessionId，请记录后报给 M2",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
     },
     "/runs": {
       "post": {
-        "tags": ["C3 任务"],
+        "tags": [
+          "C3 任务"
+        ],
         "operationId": "runTask",
         "summary": "C3 提交 Agent 任务",
         "description": "C3 由 M3 拥有，本文件只收录其当前形态，字段调整需 M3 提 PR。",
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RunTaskRequest" } } }
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunTaskRequest"
+              }
+            }
+          }
         },
         "responses": {
           "202": {
             "description": "已受理并进入 M3 自己的队列（QUEUED）。**提交即返回，不等执行**；后续用 runId 轮询 GET /runs/{runId}",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RunTaskResponse" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunTaskResponse"
+                }
+              }
+            }
           },
           "400": {
             "description": "参数校验失败：invalid-argument。含 profileId/profileVersion 只给一个的成对校验、startUrl 非 http/https、maxSteps/budgetTokens 越界。**成对校验返 invalid-argument**（参数结构错，改参数重提即可）；**profileVersion 指向不存在的版本则返 profile-version-invalid**（客户端动作不同：要让用户重新选 Profile，不是改参数重提）",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "401": {
             "description": "JWT 缺失或过期",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "project-mismatch：用户不是该 X-Project-Id 的成员，或资源不属当前项目（M1 锁定：跨项目统一 403，不返 404）",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "429": {
             "description": "queue-full：M3 自己的任务队列已满（与 M2 的 worker-capacity-exhausted 是两个码：前者还没轮到建会话，后者是并发 4 已占满）。响应带 X-RateLimit-Remaining",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "500": {
             "description": "未预期错误；响应体带 traceId，请记录后报给 M3",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
-        "parameters": [{ "$ref": "#/components/parameters/ProjectId" }]
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ]
       }
     },
     "/runs/{runId}": {
@@ -1395,7 +1950,9 @@
     },
     "/auth/register": {
       "post": {
-        "tags": ["C1 平台"],
+        "tags": [
+          "C1 平台"
+        ],
         "operationId": "register",
         "summary": "C1 注册",
         "description": "未注册邮箱自助注册。成功即返回用户摘要，不自动签发 token —— 前端注册成功后跳登录页。邮箱统一小写去重。",
@@ -1404,7 +1961,9 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/RegisterRequest" }
+              "schema": {
+                "$ref": "#/components/schemas/RegisterRequest"
+              }
             }
           }
         },
@@ -1413,7 +1972,9 @@
             "description": "注册成功",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/UserSummary" }
+                "schema": {
+                  "$ref": "#/components/schemas/UserSummary"
+                }
               }
             }
           },
@@ -1421,7 +1982,9 @@
             "description": "参数非法（邮箱格式、密码 8–72 字符、昵称超长）",
             "content": {
               "application/problem+json": {
-                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
               }
             }
           },
@@ -1429,7 +1992,9 @@
             "description": "邮箱已被注册",
             "content": {
               "application/problem+json": {
-                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
               }
             }
           },
@@ -1437,7 +2002,9 @@
             "description": "未预期错误；请记录 instance 报给 M1",
             "content": {
               "application/problem+json": {
-                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
               }
             }
           }
@@ -1446,7 +2013,9 @@
     },
     "/auth/login": {
       "post": {
-        "tags": ["C1 平台"],
+        "tags": [
+          "C1 平台"
+        ],
         "operationId": "login",
         "summary": "C1 登录",
         "description": "邮箱 + 密码换 JWT。token 只含 sub(userId)/iat/exp，不含 projectId、email、role —— 切换项目不用重登，移出项目立即失效。",
@@ -1455,7 +2024,9 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/LoginRequest" }
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
             }
           }
         },
@@ -1464,7 +2035,9 @@
             "description": "登录成功",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/LoginResponse" }
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
               }
             }
           },
@@ -1472,7 +2045,9 @@
             "description": "参数非法（缺 email 或 password）",
             "content": {
               "application/problem+json": {
-                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
               }
             }
           },
@@ -1480,7 +2055,9 @@
             "description": "邮箱或密码错误。注意：此 401 不代表 token 失效，前端在登录请求上应跳过 401 拦截器，不要触发刷新或跳登录",
             "content": {
               "application/problem+json": {
-                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
               }
             }
           },
@@ -1488,7 +2065,9 @@
             "description": "同一来源（IP 或账号）在统计窗口内登录失败次数过多，已被临时限制",
             "content": {
               "application/problem+json": {
-                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
               }
             }
           },
@@ -1496,7 +2075,9 @@
             "description": "未预期错误；请记录 instance 报给 M1",
             "content": {
               "application/problem+json": {
-                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
               }
             }
           }
@@ -1505,7 +2086,9 @@
     },
     "/auth/me": {
       "get": {
-        "tags": ["C1 平台"],
+        "tags": [
+          "C1 平台"
+        ],
         "operationId": "getCurrentUser",
         "summary": "C1 当前登录用户",
         "description": "前端刷新页面后恢复登录态用。不要求 X-Project-Id —— 用户跨项目，此接口与项目无关。",
@@ -1514,7 +2097,9 @@
             "description": "OK",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/UserSummary" }
+                "schema": {
+                  "$ref": "#/components/schemas/UserSummary"
+                }
               }
             }
           },
@@ -1522,7 +2107,9 @@
             "description": "JWT 缺失或过期",
             "content": {
               "application/problem+json": {
-                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
               }
             }
           },
@@ -1530,7 +2117,9 @@
             "description": "未预期错误；请记录 instance 报给 M1",
             "content": {
               "application/problem+json": {
-                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
               }
             }
           }
@@ -1539,7 +2128,9 @@
     },
     "/projects": {
       "get": {
-        "tags": ["C1 平台"],
+        "tags": [
+          "C1 平台"
+        ],
         "operationId": "listProjects",
         "summary": "C1 我加入的项目列表",
         "description": "M3 项目选择器、M5/M6 项目上下文都靠它。只返回当前用户是成员的项目，跨用户不可见。不要求 X-Project-Id —— 这个接口本身就是用来选项目的，调用时还没有项目上下文。",
@@ -1548,7 +2139,9 @@
             "description": "OK",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/ProjectList" }
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectList"
+                }
               }
             }
           },
@@ -1556,7 +2149,9 @@
             "description": "JWT 缺失或过期",
             "content": {
               "application/problem+json": {
-                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
               }
             }
           },
@@ -1564,14 +2159,18 @@
             "description": "未预期错误；请记录 instance 报给 M1",
             "content": {
               "application/problem+json": {
-                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
               }
             }
           }
         }
       },
       "post": {
-        "tags": ["C1 平台"],
+        "tags": [
+          "C1 平台"
+        ],
         "operationId": "createProject",
         "summary": "C1 创建项目（创建者自动成为 OWNER）",
         "description": "创建项目与写入 project_members(owner) 必须在同一事务里完成，否则创建者拿到项目 ID 后立刻调用其他接口会 403。 一期不限制单个用户可建项目数，无配额校验。",
@@ -1579,7 +2178,9 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/CreateProjectRequest" }
+              "schema": {
+                "$ref": "#/components/schemas/CreateProjectRequest"
+              }
             }
           }
         },
@@ -1588,7 +2189,9 @@
             "description": "创建成功",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/ProjectSummary" }
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectSummary"
+                }
               }
             }
           },
@@ -1596,7 +2199,9 @@
             "description": "参数非法（项目名为空或超长）",
             "content": {
               "application/problem+json": {
-                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
               }
             }
           },
@@ -1604,7 +2209,9 @@
             "description": "JWT 缺失或过期",
             "content": {
               "application/problem+json": {
-                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
               }
             }
           },
@@ -1612,7 +2219,9 @@
             "description": "未预期错误；请记录 instance 报给 M1",
             "content": {
               "application/problem+json": {
-                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
               }
             }
           }
@@ -1621,86 +2230,1024 @@
     },
     "/sessions/{sessionId}/recording": {
       "get": {
-        "tags": ["C4 产物"],
+        "tags": [
+          "C4 产物"
+        ],
         "operationId": "getRecording",
         "summary": "C4 取会话录像状态与时间轴清单地址",
         "description": "**本接口不校验 session 是否存在，只看 recording 记录。** 这是 C4 的前提：会话按 C2 回收后，30 天留存期内录像仍必须可查；若按 session-not-found 拦掉，「录像留 30 天」这条设计直接作废。调用方应先调本接口拿 status，再决定要不要调 frames。约束一：响应头必须 `Cache-Control: no-store`，否则浏览器或网关会缓存，调用方「重新请求」拿到的还是同一个过期 URL。约束二：先判 30 天留存期再签名，过期直接返 404 recording-not-found，不得签一个必然失效的地址出去——否则报错落在对象存储层而不是 API 层，排查方向全错。约束三：manifestUrl 有效期 1 小时（m2.recording.presign-ttl），与帧 URL 同一配置；过期后重新调本接口即可，本接口只读幂等，不重建会话、不重新鉴权。实现约束（不写成接口条款）：session 回收后仍需做 403 归属判断，recording 记录必须自带 projectId 冗余列，否则任何人都能用别人的 sessionId 取到录像。",
-        "parameters": [{ "$ref": "#/components/parameters/SessionIdPath" }, { "$ref": "#/components/parameters/ProjectId" }],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SessionIdPath"
+          },
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK。status=READY 时 manifestUrl 有值；RECORDING 时为空、frameCount 实时递增；FAILED 时 errorMessage 有值",
             "headers": {
-              "Cache-Control": { "description": "恒为 no-store。本响应含短时效签名地址，禁止任何中间层缓存", "schema": { "type": "string", "enum": ["no-store"] } }
+              "Cache-Control": {
+                "description": "恒为 no-store。本响应含短时效签名地址，禁止任何中间层缓存",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
             },
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Recording" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Recording"
+                }
+              }
+            }
           },
           "401": {
             "description": "JWT 缺失或过期",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "project-mismatch：录像不属于本次 X-Project-Id。session 已回收时依 recording 记录的 projectId 判断",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "404": {
             "description": "recording-not-found：未启用录像、记录不存在，或已过 30 天留存期。**不用 session-not-found** —— 会话是否存在与本接口无关",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "500": {
             "description": "未预期错误；响应体带 sessionId，请记录后报给 M2",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
     },
     "/sessions/{sessionId}/recording/frames": {
       "get": {
-        "tags": ["C4 产物"],
+        "tags": [
+          "C4 产物"
+        ],
         "operationId": "listRecordingFrames",
         "summary": "C4 分页取回放帧（预签名直链）",
         "description": "按 offsetMs 升序分页。**游标语义与 C3 的 afterSeq 一致：严格大于，不含边界。**⚠ `afterOffsetMs` 默认 **-1** 而不是 0：第一帧的 offsetMs 就是 0（时间轴零点），若默认 0 且严格大于，会永久丢掉第一帧。游标推进规则：`nextAfterOffsetMs` = 本页最后一条的 offsetMs 原值，不要 +1。为什么不用 +1：offsetMs 在单条录像内严格递增且为整数毫秒，严格大于天然跳过末条；反过来写成含边界再 +1，一旦某条实现忘了 +1 就会把末条重复返回，客户端翻页永远翻不完。`hasMore=false` 时 `nextAfterOffsetMs` 省略（不给 null、不给 0）。返回的 url 是 1 小时有效的预签名地址，可直接用于 `<img src>`；**代价是有效期内不鉴权，谁拿到谁能取帧**，故 30 天留存期与 1 小时签名共同构成访问边界。`limit` 越界返 400 而不是静默截断：调用方传 800 拿到 500 条，会以为页大小就是 500，后续翻页全部按错误值推进。`limit` 默认 200 / 上限 500，与 C3 的 `/events`、`/artifacts` 取同一套分页口径，三个列表页不许各写一套。frameKey 归属不在本接口校验——入参里没有 frameKey，没有可校验对象；实现约束是「M2 只为该 session 的对象签名」。",
         "parameters": [
-          { "$ref": "#/components/parameters/SessionIdPath" },
-          { "$ref": "#/components/parameters/ProjectId" },
+          {
+            "$ref": "#/components/parameters/SessionIdPath"
+          },
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          },
           {
             "name": "afterOffsetMs",
             "in": "query",
             "required": false,
             "description": "只返回 offsetMs > afterOffsetMs 的帧。不传或传 -1 表示从头开始（第一帧 offsetMs=0）",
-            "schema": { "type": "integer", "format": "int64", "default": -1, "minimum": -1 }
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "default": -1,
+              "minimum": -1
+            }
           },
           {
             "name": "limit",
             "in": "query",
             "required": false,
             "description": "单页条数。默认 200，上限 500（与 C3 的 /events、/artifacts 一致）；越界返 400 invalid-argument，不静默截断",
-            "schema": { "type": "integer", "default": 200, "minimum": 1, "maximum": 500 }
+            "schema": {
+              "type": "integer",
+              "default": 200,
+              "minimum": 1,
+              "maximum": 500
+            }
           }
         ],
         "responses": {
           "200": {
             "description": "OK。空数组合法：录像 0 帧，或 afterOffsetMs 已超过最后一帧",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RecordingFramesPage" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingFramesPage"
+                }
+              }
+            }
           },
           "400": {
             "description": "invalid-argument：limit 越界（<1 或 >500）、afterOffsetMs < -1，或参数非整数",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "401": {
             "description": "JWT 缺失或过期",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "project-mismatch：录像不属于本次 X-Project-Id",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "404": {
             "description": "recording-not-found：录像不存在或已过 30 天留存期。**与 session 是否存在无关**，不出 session-not-found",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "500": {
             "description": "未预期错误；响应体带 sessionId，请记录后报给 M2",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/profiles": {
+      "get": {
+        "tags": [
+          "C5 Profile"
+        ],
+        "operationId": "listProfiles",
+        "summary": "C5 Profile 列表（currentVersion + status）；只按 X-Project-Id 过滤",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "当前项目下的 Profile 列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "用户 JWT 缺失、过期或无效",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "X-Project-Id 缺失或与 token 不匹配",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "未预期错误，记录 traceId",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "C5 Profile"
+        ],
+        "operationId": "createProfile",
+        "summary": "C5 创建 Profile（生成 v1，status=UNVERIFIED）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProfileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileMeta"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "name 缺失/非法",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "用户 JWT 缺失、过期或无效",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "X-Project-Id 缺失或与 token 不匹配",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "未预期错误，记录 traceId",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/profiles/{profileId}": {
+      "get": {
+        "tags": [
+          "C5 Profile"
+        ],
+        "operationId": "getProfile",
+        "summary": "C5 单条元信息 / probe：currentVersion + status + 当前版本 profileRef",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^prof_[A-Za-z0-9_]+$",
+              "description": "prof_ + ULID，不透明；profileRef 内部前再拼 prf_"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileMeta"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "用户 JWT 缺失、过期或无效",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "project 不匹配",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Profile 不存在",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Profile 已删除",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "未预期错误，记录 traceId",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "C5 Profile"
+        ],
+        "operationId": "deleteProfile",
+        "summary": "C5 墓碑删除（profileId 不复用；in-flight 不受影响）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^prof_[A-Za-z0-9_]+$",
+              "description": "prof_ + ULID，不透明；profileRef 内部前再拼 prf_"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted（幂等：成功删除与重复删除均返回 204）"
+          },
+          "401": {
+            "description": "用户 JWT 缺失、过期或无效",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "project 不匹配",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Profile 从未存在",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "未预期错误，记录 traceId",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/profiles/load": {
+      "post": {
+        "tags": [
+          "C5 Profile"
+        ],
+        "operationId": "loadProfile",
+        "summary": "C5 按不透明 profileRef 校验版本与登录态，签发一次性 storageRef（POST，no-store）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoadProfileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "签发 storageRef",
+            "headers": {
+              "Cache-Control": {
+                "description": "必须为 no-store，禁止缓存/重放",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-store"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageRefResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "profileRef 或 sessionId 缺失/非法 / profile-ref-invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "用户 JWT 缺失、过期或无效",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "project 不匹配",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Profile 不存在",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "profile-version-conflict / profile-not-verified / profile-login-required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileConflictError"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Profile 已删除",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "未预期错误，记录 traceId",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/profiles/{profileId}/storage-ref": {
+      "put": {
+        "tags": [
+          "C5 Profile"
+        ],
+        "operationId": "updateProfileStorage",
+        "summary": "C5 写入新版本密文（CAS：expectedVersion 必须等于 currentVersion）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^prof_[A-Za-z0-9_]+$",
+              "description": "prof_ + ULID，不透明；profileRef 内部前再拼 prf_"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateStorageRefRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "新版本 ProfileMeta",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileMeta"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "密文/expectedVersion 非法",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "用户 JWT 缺失、过期或无效",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "project 不匹配",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Profile 不存在",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "profile-version-conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileConflictError"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Profile 已删除",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "profile-storage-invalid（sha256 不匹配 / keyVersion 未登记）",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "未预期错误，记录 traceId",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/profiles/{profileId}/verify": {
+      "post": {
+        "tags": [
+          "C5 Profile"
+        ],
+        "operationId": "verifyProfile",
+        "summary": "C5 主动探测登录态，并回写 status",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^prof_[A-Za-z0-9_]+$",
+              "description": "prof_ + ULID，不透明；profileRef 内部前再拼 prf_"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "探测结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyProfileResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "用户 JWT 缺失、过期或无效",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "project 不匹配",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Profile 不存在",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Profile 已删除",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "未预期错误，记录 traceId",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/profiles/{profileId}/observations": {
+      "post": {
+        "tags": [
+          "C5 Profile"
+        ],
+        "operationId": "reportProfileObservation",
+        "summary": "C5 运行结果回写（M3 调用，接口自带幂等键 runId/profileVersion/stepIndex）",
+        "security": [
+          {
+            "serviceAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^prof_[A-Za-z0-9_]+$",
+              "description": "prof_ + ULID，不透明；profileRef 内部前再拼 prf_"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileObservationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已处理；stored 表示是否全部落库/改状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileObservationAck"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Accepted（仅表示已接收；body 可选 ProfileObservationAck）"
+          },
+          "400": {
+            "description": "profileVersion/result/stepIndex 非法；未登记字段一律 400",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "service token 缺失、过期或无效",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "project 不匹配",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Profile 不存在",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Profile 已删除",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "未预期错误，记录 traceId",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/storage-refs/redeem": {
+      "post": {
+        "tags": [
+          "C5 Profile"
+        ],
+        "operationId": "redeemStorageRef",
+        "summary": "C5 worker 兑换密文（一次性、原子消费；ref 在 body，只回密文）",
+        "security": [
+          {
+            "serviceAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RedeemStorageRefRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedeemStorageRefResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "storageRef 缺失/格式非法",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "service token 缺失、过期或无效",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "storage-ref-expired / storage-ref-consumed / storage-ref-invalid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "未预期错误，记录 traceId",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
@@ -1713,54 +3260,159 @@
         "in": "header",
         "required": true,
         "description": "C1 项目隔离标识。服务端按此过滤，body 中同名值一律忽略；与 token 成员关系不匹配返回 403 project-mismatch。**缺失本头同样返 403 project-mismatch**，不返 400——缺头和越权在客户端看来是同一个动作（补头或放弃），不需要区分。",
-        "schema": { "type": "string" }
+        "schema": {
+          "type": "string"
+        }
       },
-      "SessionIdPath": { "name": "sessionId", "in": "path", "required": true, "schema": { "type": "string" } },
-      "RunIdPath": { "name": "runId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
-      "TaskIdPath": { "name": "taskId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+      "SessionIdPath": {
+        "name": "sessionId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "RunIdPath": {
+        "name": "runId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "TaskIdPath": {
+        "name": "taskId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
     },
     "schemas": {
       "ErrorBody": {
         "type": "object",
         "description": "RFC 9457 ProblemDetail。全组统一错误体，所有 4xx/5xx 一律用 application/problem+json 返回本 schema，禁止 inline 字符串。",
-        "required": ["type", "title", "status", "code"],
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ],
         "properties": {
-          "type": { "type": "string", "description": "urn:minibrowser:error:<code>，必须与 code 严格一致，如 urn:minibrowser:error:session-version-conflict" },
-          "title": { "type": "string" },
-          "status": { "type": "integer" },
-          "detail": { "type": "string" },
-          "instance": { "type": "string" },
-          "code": { "$ref": "#/components/schemas/ErrorCode" }
+          "type": {
+            "type": "string",
+            "description": "urn:minibrowser:error:<code>，必须与 code 严格一致，如 urn:minibrowser:error:session-version-conflict"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          }
         }
       },
       "ErrorCode": {
         "type": "string",
         "description": "全组错误码，封闭枚举。规则见 packages/contracts/README.md「错误码规则」：只追加、不删除、不改名；kebab-case 且带域前缀；调用方按 code 分支，不要按 HTTP 状态猜。各模块在自己的前缀下追加。",
-        "enum": ["invalid-argument", "unauthenticated", "project-mismatch", "session-not-found", "session-state-conflict", "session-version-conflict", "observation-stale", "worker-capacity-exhausted", "worker-unavailable", "queue-full", "media-url-invalid", "media-not-found", "internal", "auth-email-taken", "auth-invalid-credentials", "auth-too-many-attempts", "profile-version-invalid", "profile-not-found", "profile-deleted", "run-not-found", "task-not-found", "artifact-not-found", "profile-version-conflict", "profile-login-required", "profile-not-verified", "recording-not-found"]
+        "enum": [
+          "invalid-argument",
+          "unauthenticated",
+          "project-mismatch",
+          "session-not-found",
+          "session-state-conflict",
+          "session-version-conflict",
+          "observation-stale",
+          "worker-capacity-exhausted",
+          "worker-unavailable",
+          "queue-full",
+          "media-url-invalid",
+          "media-not-found",
+          "internal",
+          "auth-email-taken",
+          "auth-invalid-credentials",
+          "auth-too-many-attempts",
+          "profile-version-invalid",
+          "profile-not-found",
+          "profile-deleted",
+          "run-not-found",
+          "task-not-found",
+          "artifact-not-found",
+          "profile-version-conflict",
+          "profile-login-required",
+          "profile-not-verified",
+          "recording-not-found",
+          "profile-ref-invalid",
+          "storage-ref-expired",
+          "storage-ref-consumed",
+          "storage-ref-invalid",
+          "profile-storage-invalid"
+        ]
       },
       "Viewport": {
         "type": "object",
-        "required": ["width", "height"],
-        "properties": { "width": { "type": "integer", "default": 1280 }, "height": { "type": "integer", "default": 720 } }
+        "required": [
+          "width",
+          "height"
+        ],
+        "properties": {
+          "width": {
+            "type": "integer",
+            "default": 1280
+          },
+          "height": {
+            "type": "integer",
+            "default": 720
+          }
+        }
       },
       "CreateSessionRequest": {
         "type": "object",
         "properties": {
-          "profileRef": { "type": "string", "description": "C5 Profile 引用，非明文，形如 prf_<profileId>@v<N>。M2 只透传给 worker 加载，不解析、不落日志；版本是否存在由 C5 判定，M2 不查", "maxLength": 96, "pattern": "^prf_[A-Za-z0-9_]+@v[1-9][0-9]*$" },
-          "correlationId": { "type": "string", "maxLength": 64, "description": "调用方的业务标识，M2 **只存不用**：原样落 browser_session.correlation_id，不解析、不校验语义、不参与任何判断、不写日志。M3 建议传自己的 runId——RunDetail 里已有 sessionId 可以正查（run→session），但反查（session→run）目前没有别的路。不传完全正常。**M2 不保证唯一**：不建唯一索引、不查重，同一个值出现在多个会话上是调用方自己的事。" },
+          "profileRef": {
+            "type": "string",
+            "description": "C5 Profile 引用，非明文，形如 prf_<profileId>@v<N>。M2 只透传给 worker 加载，不解析、不落日志；版本是否存在由 C5 判定，M2 不查",
+            "maxLength": 96,
+            "pattern": "^prf_[A-Za-z0-9_]+@v[1-9][0-9]*$"
+          },
+          "correlationId": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "调用方的业务标识，M2 **只存不用**：原样落 browser_session.correlation_id，不解析、不校验语义、不参与任何判断、不写日志。M3 建议传自己的 runId——RunDetail 里已有 sessionId 可以正查（run→session），但反查（session→run）目前没有别的路。不传完全正常。**M2 不保证唯一**：不建唯一索引、不查重，同一个值出现在多个会话上是调用方自己的事。"
+          },
           "purpose": {
             "type": "string",
-            "enum": ["run", "verify"],
+            "enum": [
+              "run",
+              "verify"
+            ],
             "default": "run",
             "description": "会话用途。run=正常执行任务（默认）；verify=M6 验证登录态的唯一通道，C5 的 loadProfile 仅对 verify 放行 UNVERIFIED 状态，且只签一次 ref、不写 run/事件。**即使 profileRef 为空（匿名会话）也要能带 purpose=verify，M2 不得因 profileRef 为空而拒绝**。M2 原样透传给 C5，不自行改写或按 profileRef 是否为空重新推断"
           },
-          "viewport": { "$ref": "#/components/schemas/Viewport" },
+          "viewport": {
+            "$ref": "#/components/schemas/Viewport"
+          },
           "allowedDomains": {
             "type": "array",
-            "items": { "type": "string" },
+            "items": {
+              "type": "string"
+            },
             "description": "导航白名单（域名后缀匹配）。为空表示不限。由 M3 传入，M2 在执行 navigate 前强校验，越界即拒 —— 双保险"
           },
-          "recording": { "$ref": "#/components/schemas/RecordingOptions" },
+          "recording": {
+            "$ref": "#/components/schemas/RecordingOptions"
+          },
           "idleTimeoutSeconds": {
             "type": "integer",
             "minimum": 60,
@@ -1774,8 +3426,13 @@
         "type": "object",
         "description": "录像口径。本期只实现 KEYFRAMES（关键帧 + 事件时间轴），VIDEO 作为 Week4 增强预留。",
         "properties": {
-          "enabled": { "type": "boolean", "default": true },
-          "mode": { "$ref": "#/components/schemas/RecordingMode" },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "mode": {
+            "$ref": "#/components/schemas/RecordingMode"
+          },
           "fps": {
             "type": "integer",
             "minimum": 2,
@@ -1787,31 +3444,66 @@
       },
       "RecordingMode": {
         "type": "string",
-        "enum": ["KEYFRAMES", "VIDEO"],
+        "enum": [
+          "KEYFRAMES",
+          "VIDEO"
+        ],
         "description": "KEYFRAMES = 帧对象 + 事件时间轴（本期）；VIDEO = 服务端合成视频（Week4）"
       },
       "Recording": {
         "type": "object",
         "description": "回放产物状态。KEYFRAMES 模式下 M4 读 manifestKey 指向的 JSON 清单自行渲染时间轴。清单结构（2026-12-08 定稿）：{ version, startedAt, durationMs, frames: [{offsetMs, frameKey}] }。外层包对象而不是裸数组，是为了后续加字段不破坏既有解析。version 当前固定为 1，解析方遇到不认识的 version 应视为不可回放而不是尝试猜测。startedAt / durationMs 必须与本 schema 的同名字段同源（同一次写入算出、不得各自重算），保证清单脱离 API 也能独立解释 offsetMs 的零点与上界。frames 不含 eventSeq——M2 不感知 C3 的 run 与事件序号，加进来会造成错误的所有权。约束：offsetMs 非负、单条录像内严格递增、不超过 durationMs；frameKey 单条录像内唯一；frameCount 恒等于 frames.length（两者不一致以 frames 为准，属 M2 缺陷）；空清单合法（0 帧仍可为 READY）。",
-        "required": ["mode", "status", "retentionUntil"],
+        "required": [
+          "mode",
+          "status",
+          "retentionUntil"
+        ],
         "properties": {
-          "mode": { "$ref": "#/components/schemas/RecordingMode" },
+          "mode": {
+            "$ref": "#/components/schemas/RecordingMode"
+          },
           "status": {
             "type": "string",
-            "enum": ["DISABLED", "RECORDING", "READY", "FAILED"],
+            "enum": [
+              "DISABLED",
+              "RECORDING",
+              "READY",
+              "FAILED"
+            ],
             "description": "READY 才是可回放；RECORDING 期间 manifestKey 可能为空"
           },
-          "manifestKey": { "type": "string", "description": "时间轴清单对象 key（JSON）；仅 READY 后有效" },
-          "frameCount": { "type": "integer", "description": "已落盘的帧对象数" },
-          "startedAt": { "type": "integer", "format": "int64", "description": "时间轴零点，事件 ts 与帧 ts 都以它为基准对齐" },
-          "durationMs": { "type": "integer" },
-          "readyAt": { "type": "integer", "format": "int64" },
-          "videoKey": { "type": "string", "description": "仅 mode=VIDEO 时有值；本期恒为空" },
+          "manifestKey": {
+            "type": "string",
+            "description": "时间轴清单对象 key（JSON）；仅 READY 后有效"
+          },
+          "frameCount": {
+            "type": "integer",
+            "description": "已落盘的帧对象数"
+          },
+          "startedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "时间轴零点，事件 ts 与帧 ts 都以它为基准对齐"
+          },
+          "durationMs": {
+            "type": "integer"
+          },
+          "readyAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "videoKey": {
+            "type": "string",
+            "description": "仅 mode=VIDEO 时有值；本期恒为空"
+          },
           "manifestUrl": {
             "type": "string",
             "description": "时间轴清单的预签名 GET 地址，1 小时有效（m2.recording.presign-ttl）。仅 status=READY 时有值。清单内容拿到后应缓存，不要每次渲染都重取；地址过期后重新调 getRecording，不要重建会话"
           },
-          "errorMessage": { "type": "string", "description": "仅 status=FAILED 时有值，一句可直接展示给用户的原因；其他状态为空。不提供 errorCode —— 录像失败的分类对前端没有可执行的动作差异" },
+          "errorMessage": {
+            "type": "string",
+            "description": "仅 status=FAILED 时有值，一句可直接展示给用户的原因；其他状态为空。不提供 errorCode —— 录像失败的分类对前端没有可执行的动作差异"
+          },
           "retentionUntil": {
             "type": "integer",
             "format": "int64",
@@ -1822,154 +3514,398 @@
       },
       "SessionStatus": {
         "type": "string",
-        "enum": ["CREATING", "READY", "STOPPING", "STOPPED", "FAILED"],
+        "enum": [
+          "CREATING",
+          "READY",
+          "STOPPING",
+          "STOPPED",
+          "FAILED"
+        ],
         "description": "只管浏览器本身；控制方在 control 里，不要在这里加 WAITING_HUMAN"
       },
-      "ControlHolder": { "type": "string", "enum": ["AGENT", "HUMAN"] },
+      "ControlHolder": {
+        "type": "string",
+        "enum": [
+          "AGENT",
+          "HUMAN"
+        ]
+      },
       "ControlState": {
         "type": "object",
-        "required": ["holder", "version"],
+        "required": [
+          "holder",
+          "version"
+        ],
         "properties": {
-          "holder": { "$ref": "#/components/schemas/ControlHolder" },
-          "version": { "type": "integer", "description": "每次转让 +1；act 与输入必须携带，M2 用它做 CAS" },
-          "changedAt": { "type": "integer", "format": "int64" }
+          "holder": {
+            "$ref": "#/components/schemas/ControlHolder"
+          },
+          "version": {
+            "type": "integer",
+            "description": "每次转让 +1；act 与输入必须携带，M2 用它做 CAS"
+          },
+          "changedAt": {
+            "type": "integer",
+            "format": "int64"
+          }
         }
       },
       "ControlRequest": {
         "type": "object",
-        "required": ["holder", "expectedVersion"],
+        "required": [
+          "holder",
+          "expectedVersion"
+        ],
         "properties": {
-          "holder": { "$ref": "#/components/schemas/ControlHolder" },
-          "expectedVersion": { "type": "integer", "description": "调用方本地持有的版本；与服务端不一致返回 409，不排队、不自动重试" },
+          "holder": {
+            "$ref": "#/components/schemas/ControlHolder"
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "description": "调用方本地持有的版本；与服务端不一致返回 409，不排队、不自动重试"
+          },
           "reason": {
             "type": "string",
-            "enum": ["user_takeover", "user_release", "agent_handover", "timeout_auto_release"]
+            "enum": [
+              "user_takeover",
+              "user_release",
+              "agent_handover",
+              "timeout_auto_release"
+            ]
           }
         }
       },
       "InputEvent": {
         "type": "object",
         "description": "仅用于 WS 上行文本帧，没有 POST /input 接口（HTTP 只做控制面，键鼠全走 WS）。结构与文档《详细设计》§5.4 一致：外层带 type/version，内层 event 描述具体动作。",
-        "required": ["type", "version", "event"],
+        "required": [
+          "type",
+          "version",
+          "event"
+        ],
         "properties": {
-          "type": { "type": "string", "enum": ["input"], "description": "固定为 input，用于与下行 frame/control/error 帧区分" },
+          "type": {
+            "type": "string",
+            "enum": [
+              "input"
+            ],
+            "description": "固定为 input，用于与下行 frame/control/error 帧区分"
+          },
           "version": {
             "type": "integer",
             "description": "必须是当前 control.version；服务端同时校验 holder==HUMAN，不符回 error(session-version-conflict) 并推一条 control 帧纠正前端，不排队"
           },
-          "event": { "$ref": "#/components/schemas/InputEventPayload" }
+          "event": {
+            "$ref": "#/components/schemas/InputEventPayload"
+          }
         }
       },
       "SessionResponse": {
         "type": "object",
-        "required": ["sessionId", "projectId", "status", "control", "createdAt"],
+        "required": [
+          "sessionId",
+          "projectId",
+          "status",
+          "control",
+          "createdAt"
+        ],
         "properties": {
-          "sessionId": { "type": "string" },
-          "projectId": { "type": "string", "description": "C1 归属，来自 X-Project-Id，不接受客户端 body 传入" },
-          "correlationId": { "type": "string", "description": "创建时传入的调用方标识，原样回显；没传就没有这个字段（不是 null）。M2 不解释它是什么" },
-          "status": { "$ref": "#/components/schemas/SessionStatus" },
-          "control": { "$ref": "#/components/schemas/ControlState" },
-          "viewport": { "$ref": "#/components/schemas/Viewport" },
-          "wsUrl": { "type": "string", "description": "带一次性 ticket 的 WS 地址，5 分钟有效；过期用 /ws-ticket 重取" },
-          "recording": { "$ref": "#/components/schemas/Recording" },
-          "failReason": { "$ref": "#/components/schemas/FailReason" },
-          "createdAt": { "type": "integer", "format": "int64", "description": "UTC 毫秒" },
-          "readyAt": { "type": "integer", "format": "int64" },
-          "stoppedAt": { "type": "integer", "format": "int64" },
-          "lastFrameAt": { "type": "integer", "format": "int64" },
-          "lastActiveAt": { "type": "integer", "format": "int64", "description": "空闲回收的计时锚点，UTC 毫秒：最后一次 act / WS input / control 转让 / snapshot 的时间。只读接口不更新它。**不能用 lastFrameAt 代替**：开了录像或页面自己在轮播时帧一直在动，但那不代表有人在操作" },
-          "idleTimeoutSeconds": { "type": "integer", "description": "该会话的空闲回收阈值，默认 600；与 CreateSessionRequest 同名字段同义，什么算活跃见那里的说明" }
+          "sessionId": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string",
+            "description": "C1 归属，来自 X-Project-Id，不接受客户端 body 传入"
+          },
+          "correlationId": {
+            "type": "string",
+            "description": "创建时传入的调用方标识，原样回显；没传就没有这个字段（不是 null）。M2 不解释它是什么"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SessionStatus"
+          },
+          "control": {
+            "$ref": "#/components/schemas/ControlState"
+          },
+          "viewport": {
+            "$ref": "#/components/schemas/Viewport"
+          },
+          "wsUrl": {
+            "type": "string",
+            "description": "带一次性 ticket 的 WS 地址，5 分钟有效；过期用 /ws-ticket 重取"
+          },
+          "recording": {
+            "$ref": "#/components/schemas/Recording"
+          },
+          "failReason": {
+            "$ref": "#/components/schemas/FailReason"
+          },
+          "createdAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "UTC 毫秒"
+          },
+          "readyAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "stoppedAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lastFrameAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lastActiveAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "空闲回收的计时锚点，UTC 毫秒：最后一次 act / WS input / control 转让 / snapshot 的时间。只读接口不更新它。**不能用 lastFrameAt 代替**：开了录像或页面自己在轮播时帧一直在动，但那不代表有人在操作"
+          },
+          "idleTimeoutSeconds": {
+            "type": "integer",
+            "description": "该会话的空闲回收阈值，默认 600；与 CreateSessionRequest 同名字段同义，什么算活跃见那里的说明"
+          }
         }
       },
       "SessionListItem": {
         "type": "object",
-        "required": ["sessionId", "projectId", "status", "control", "createdAt"],
+        "required": [
+          "sessionId",
+          "projectId",
+          "status",
+          "control",
+          "createdAt"
+        ],
         "properties": {
-          "sessionId": { "type": "string" },
-          "projectId": { "type": "string" },
-          "correlationId": { "type": "string", "description": "创建时传入的调用方标识，原样回显；没传就没有这个字段。管理页用它把会话挂回业务任务" },
-          "status": { "$ref": "#/components/schemas/SessionStatus" },
-          "control": { "$ref": "#/components/schemas/ControlState" },
-          "currentUrl": { "type": "string", "description": "最后一帧对应的 URL，仅用于列表展示，不作判据" },
-          "idleSeconds": { "type": "integer", "description": "距最后一次活动的秒数，管理页用来提示\"将被回收\"" },
-          "createdAt": { "type": "integer", "format": "int64" },
-          "lastFrameAt": { "type": "integer", "format": "int64" }
+          "sessionId": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "correlationId": {
+            "type": "string",
+            "description": "创建时传入的调用方标识，原样回显；没传就没有这个字段。管理页用它把会话挂回业务任务"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SessionStatus"
+          },
+          "control": {
+            "$ref": "#/components/schemas/ControlState"
+          },
+          "currentUrl": {
+            "type": "string",
+            "description": "最后一帧对应的 URL，仅用于列表展示，不作判据"
+          },
+          "idleSeconds": {
+            "type": "integer",
+            "description": "距最后一次活动的秒数，管理页用来提示\"将被回收\""
+          },
+          "createdAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lastFrameAt": {
+            "type": "integer",
+            "format": "int64"
+          }
         }
       },
       "SessionList": {
         "type": "object",
-        "required": ["items", "page", "size", "total"],
+        "required": [
+          "items",
+          "page",
+          "size",
+          "total"
+        ],
         "properties": {
-          "items": { "type": "array", "items": { "$ref": "#/components/schemas/SessionListItem" } },
-          "page": { "type": "integer" },
-          "size": { "type": "integer" },
-          "total": { "type": "integer", "description": "当前过滤条件下的总数，用于分页器" }
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionListItem"
+            }
+          },
+          "page": {
+            "type": "integer"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer",
+            "description": "当前过滤条件下的总数，用于分页器"
+          }
         }
       },
       "Observation": {
         "type": "object",
-        "required": ["observationId", "sessionId", "status", "control", "url", "title", "nodes", "capturedAt"],
+        "required": [
+          "observationId",
+          "sessionId",
+          "status",
+          "control",
+          "url",
+          "title",
+          "nodes",
+          "capturedAt"
+        ],
         "properties": {
           "observationId": {
             "type": "string",
             "description": "本次观察 ID。act 必须回传；M2 每会话只保留最近一次（含元素表），旧 ID 直接 409 不执行。act 执行后该 ID 即失效，下一步必须重新观察"
           },
-          "sessionId": { "type": "string" },
-          "status": { "$ref": "#/components/schemas/SessionStatus" },
-          "control": { "$ref": "#/components/schemas/ControlState" },
-          "url": { "type": "string" },
-          "title": { "type": "string" },
-          "viewport": { "$ref": "#/components/schemas/Viewport" },
-          "screenshot": { "$ref": "#/components/schemas/Screenshot" },
+          "sessionId": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SessionStatus"
+          },
+          "control": {
+            "$ref": "#/components/schemas/ControlState"
+          },
+          "url": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "viewport": {
+            "$ref": "#/components/schemas/Viewport"
+          },
+          "screenshot": {
+            "$ref": "#/components/schemas/Screenshot"
+          },
           "nodes": {
             "type": "array",
-            "items": { "$ref": "#/components/schemas/ObservationNode" },
+            "items": {
+              "$ref": "#/components/schemas/ObservationNode"
+            },
             "description": "可交互节点集合，顺序即 ref 下标。M2 不排序、不筛选、不做业务裁剪"
           },
-          "nodeTotal": { "type": "integer", "description": "截断前的节点总数；与 nodes.length 不等说明被体积保护截断" },
-          "truncated": { "type": "boolean", "description": "true 表示因体积保护被截断，不是业务筛选" },
-          "dialog": { "$ref": "#/components/schemas/DialogInfo" },
-          "capturedAt": { "type": "integer", "format": "int64" }
+          "nodeTotal": {
+            "type": "integer",
+            "description": "截断前的节点总数；与 nodes.length 不等说明被体积保护截断"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "true 表示因体积保护被截断，不是业务筛选"
+          },
+          "dialog": {
+            "$ref": "#/components/schemas/DialogInfo"
+          },
+          "capturedAt": {
+            "type": "integer",
+            "format": "int64"
+          }
         }
       },
       "Screenshot": {
         "type": "object",
         "nullable": true,
         "description": "截图失败时为 null（页面 hidden、渲染超时），不阻塞动作；调用方按无图继续",
-        "required": ["key", "url", "width", "height", "capturedAt"],
+        "required": [
+          "key",
+          "url",
+          "width",
+          "height",
+          "capturedAt"
+        ],
         "properties": {
-          "key": { "type": "string", "description": "临时对象 key，24h 生命周期，不等于证据" },
-          "url": { "type": "string", "description": "预签名 URL，5 分钟有效；过期用 /snapshots 或重新观察" },
-          "expiresInSeconds": { "type": "integer" },
-          "width": { "type": "integer" },
-          "height": { "type": "integer" },
-          "format": { "type": "string", "enum": ["jpeg"] },
-          "capturedAt": { "type": "integer", "format": "int64" }
+          "key": {
+            "type": "string",
+            "description": "临时对象 key，24h 生命周期，不等于证据"
+          },
+          "url": {
+            "type": "string",
+            "description": "预签名 URL，5 分钟有效；过期用 /snapshots 或重新观察"
+          },
+          "expiresInSeconds": {
+            "type": "integer"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "jpeg"
+            ]
+          },
+          "capturedAt": {
+            "type": "integer",
+            "format": "int64"
+          }
         }
       },
       "ObservationNode": {
         "type": "object",
-        "required": ["ref", "role", "name", "bounds", "enabled"],
+        "required": [
+          "ref",
+          "role",
+          "name",
+          "bounds",
+          "enabled"
+        ],
         "properties": {
-          "ref": { "type": "integer", "description": "本次观察元素表的下标，从 0 开始；跨观察即失效。M2 只是给刚交出去的那张表编号，不代表元素身份、不做重要度判断" },
-          "role": { "type": "string", "description": "无障碍角色，如 button / textbox / link" },
-          "name": { "type": "string", "description": "可访问名称（文本）" },
-          "value": { "type": "string", "description": "输入框当前值，无则为空" },
-          "htmlTag": { "type": "string" },
-          "bounds": { "$ref": "#/components/schemas/Bounds" },
-          "enabled": { "type": "boolean" },
-          "focused": { "type": "boolean" },
-          "inViewport": { "type": "boolean" }
+          "ref": {
+            "type": "integer",
+            "description": "本次观察元素表的下标，从 0 开始；跨观察即失效。M2 只是给刚交出去的那张表编号，不代表元素身份、不做重要度判断"
+          },
+          "role": {
+            "type": "string",
+            "description": "无障碍角色，如 button / textbox / link"
+          },
+          "name": {
+            "type": "string",
+            "description": "可访问名称（文本）"
+          },
+          "value": {
+            "type": "string",
+            "description": "输入框当前值，无则为空"
+          },
+          "htmlTag": {
+            "type": "string"
+          },
+          "bounds": {
+            "$ref": "#/components/schemas/Bounds"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "focused": {
+            "type": "boolean"
+          },
+          "inViewport": {
+            "type": "boolean"
+          }
         }
       },
       "Bounds": {
         "type": "object",
-        "required": ["x", "y", "width", "height"],
+        "required": [
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
         "properties": {
-          "x": { "type": "integer" },
-          "y": { "type": "integer" },
-          "width": { "type": "integer" },
-          "height": { "type": "integer" }
+          "x": {
+            "type": "integer"
+          },
+          "y": {
+            "type": "integer"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          }
         }
       },
       "DialogInfo": {
@@ -1977,31 +3913,79 @@
         "nullable": true,
         "description": "页面阻塞态；无阻塞时为 null",
         "properties": {
-          "kind": { "type": "string", "enum": ["confirm", "alert", "prompt", "captcha", "auth"] },
-          "message": { "type": "string" }
+          "kind": {
+            "type": "string",
+            "enum": [
+              "confirm",
+              "alert",
+              "prompt",
+              "captcha",
+              "auth"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
         }
       },
       "ActRequest": {
         "type": "object",
-        "required": ["action", "expectedVersion", "observationId"],
+        "required": [
+          "action",
+          "expectedVersion",
+          "observationId"
+        ],
         "properties": {
           "action": {
             "type": "string",
-            "enum": ["click", "type", "key", "scroll", "select", "hover", "navigate", "wait"],
+            "enum": [
+              "click",
+              "type",
+              "key",
+              "scroll",
+              "select",
+              "hover",
+              "navigate",
+              "wait"
+            ],
             "description": "wait 是唯一不作用于元素的动作，用于等异步渲染；不带业务判断"
           },
           "observationId": {
             "type": "string",
             "description": "必须是最近一次 observation 的 ID；不是最新一帧一律 409 且不执行（前置校验，防旧 ref 指向别的元素）"
           },
-          "ref": { "type": "integer", "description": "指向该 observationId 元素表的下标；与 target 二选一，同时出现以 ref 为准" },
-          "target": { "$ref": "#/components/schemas/Target" },
-          "text": { "type": "string", "description": "action=type 时必填" },
-          "key": { "type": "string", "description": "action=key 时必填，如 Enter / Tab / Escape" },
-          "optionValue": { "type": "string", "description": "action=select 时必填" },
-          "deltaX": { "type": "integer", "description": "action=scroll 的横向位移" },
-          "deltaY": { "type": "integer", "description": "action=scroll 的纵向位移" },
-          "ms": { "type": "integer", "maximum": 10000, "description": "action=wait 时必填，上限 10s；M2 不做隐式等待" },
+          "ref": {
+            "type": "integer",
+            "description": "指向该 observationId 元素表的下标；与 target 二选一，同时出现以 ref 为准"
+          },
+          "target": {
+            "$ref": "#/components/schemas/Target"
+          },
+          "text": {
+            "type": "string",
+            "description": "action=type 时必填"
+          },
+          "key": {
+            "type": "string",
+            "description": "action=key 时必填，如 Enter / Tab / Escape"
+          },
+          "optionValue": {
+            "type": "string",
+            "description": "action=select 时必填"
+          },
+          "deltaX": {
+            "type": "integer",
+            "description": "action=scroll 的横向位移"
+          },
+          "deltaY": {
+            "type": "integer",
+            "description": "action=scroll 的纵向位移"
+          },
+          "ms": {
+            "type": "integer",
+            "maximum": 10000,
+            "description": "action=wait 时必填，上限 10s；M2 不做隐式等待"
+          },
           "url": {
             "type": "string",
             "description": "action=navigate 时必填，M2 校验 allowedDomains，越界返 NAVIGATION_BLOCKED"
@@ -2016,29 +4000,65 @@
         "type": "object",
         "description": "三种定位方式任选其一，优先级 role+name > selector > 坐标",
         "properties": {
-          "role": { "type": "string" },
-          "name": { "type": "string" },
-          "nth": { "type": "integer", "description": "同名元素中的第几个，从 0 开始" },
-          "selector": { "type": "string", "description": "CSS selector，兜底用" },
-          "x": { "type": "integer", "description": "视口坐标，action=click 时可用" },
-          "y": { "type": "integer" }
+          "role": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nth": {
+            "type": "integer",
+            "description": "同名元素中的第几个，从 0 开始"
+          },
+          "selector": {
+            "type": "string",
+            "description": "CSS selector，兜底用"
+          },
+          "x": {
+            "type": "integer",
+            "description": "视口坐标，action=click 时可用"
+          },
+          "y": {
+            "type": "integer"
+          }
         }
       },
       "ActResult": {
         "type": "object",
-        "required": ["ok", "action", "durationMs", "control"],
+        "required": [
+          "ok",
+          "action",
+          "durationMs",
+          "control"
+        ],
         "properties": {
-          "ok": { "type": "boolean", "description": "业务是否成功；false 时看 error" },
-          "action": { "type": "string" },
-          "durationMs": { "type": "integer" },
-          "pageChanged": { "type": "boolean", "description": "URL 或 DOM 与执行前是否变化，供 M3 决定要不要重新观察" },
+          "ok": {
+            "type": "boolean",
+            "description": "业务是否成功；false 时看 error"
+          },
+          "action": {
+            "type": "string"
+          },
+          "durationMs": {
+            "type": "integer"
+          },
+          "pageChanged": {
+            "type": "boolean",
+            "description": "URL 或 DOM 与执行前是否变化，供 M3 决定要不要重新观察"
+          },
           "staleRef": {
             "type": "boolean",
             "description": "执行瞬间目标消失（DOM 抖动）为 true：已尝试执行、未命中，需重新观察。与 409 的 observationId 前置校验是两回事，两者都要处理"
           },
-          "url": { "type": "string" },
-          "control": { "$ref": "#/components/schemas/ControlState" },
-          "error": { "$ref": "#/components/schemas/ActError" }
+          "url": {
+            "type": "string"
+          },
+          "control": {
+            "$ref": "#/components/schemas/ControlState"
+          },
+          "error": {
+            "$ref": "#/components/schemas/ActError"
+          }
         }
       },
       "ActError": {
@@ -2047,34 +4067,72 @@
         "properties": {
           "code": {
             "type": "string",
-            "enum": ["TARGET_NOT_FOUND", "TARGET_NOT_INTERACTABLE", "TIMEOUT", "NAVIGATION_BLOCKED", "EVALUATION_ERROR"]
+            "enum": [
+              "TARGET_NOT_FOUND",
+              "TARGET_NOT_INTERACTABLE",
+              "TIMEOUT",
+              "NAVIGATION_BLOCKED",
+              "EVALUATION_ERROR"
+            ]
           },
-          "message": { "type": "string" }
+          "message": {
+            "type": "string"
+          }
         }
       },
       "SnapshotRequest": {
         "type": "object",
         "properties": {
-          "label": { "type": "string", "description": "用途标签，如 step-7 / failure" },
-          "step": { "type": "integer", "description": "对应 M3 的步骤号，仅用于命名，M2 不解释" }
+          "label": {
+            "type": "string",
+            "description": "用途标签，如 step-7 / failure"
+          },
+          "step": {
+            "type": "integer",
+            "description": "对应 M3 的步骤号，仅用于命名，M2 不解释"
+          }
         }
       },
       "SnapshotRef": {
         "type": "object",
-        "required": ["key", "url", "capturedAt"],
+        "required": [
+          "key",
+          "url",
+          "capturedAt"
+        ],
         "properties": {
-          "key": { "type": "string", "description": "永久对象 key，写进 C3 的 screenshotKey" },
-          "url": { "type": "string", "description": "预签名 URL" },
-          "capturedAt": { "type": "integer", "format": "int64" }
+          "key": {
+            "type": "string",
+            "description": "永久对象 key，写进 C3 的 screenshotKey"
+          },
+          "url": {
+            "type": "string",
+            "description": "预签名 URL"
+          },
+          "capturedAt": {
+            "type": "integer",
+            "format": "int64"
+          }
         }
       },
       "WsTicket": {
         "type": "object",
-        "required": ["ticket", "wsUrl", "expiresInSeconds"],
+        "required": [
+          "ticket",
+          "wsUrl",
+          "expiresInSeconds"
+        ],
         "properties": {
-          "ticket": { "type": "string" },
-          "wsUrl": { "type": "string" },
-          "expiresInSeconds": { "type": "integer", "description": "一次性，默认 300s" }
+          "ticket": {
+            "type": "string"
+          },
+          "wsUrl": {
+            "type": "string"
+          },
+          "expiresInSeconds": {
+            "type": "integer",
+            "description": "一次性，默认 300s"
+          }
         }
       },
       "FailReason": {
@@ -2083,115 +4141,376 @@
         "properties": {
           "code": {
             "type": "string",
-            "enum": ["WORKER_LOST", "BROWSER_CRASH", "LAUNCH_TIMEOUT", "RESOURCE_EXHAUSTED", "INTERNAL"]
+            "enum": [
+              "WORKER_LOST",
+              "BROWSER_CRASH",
+              "LAUNCH_TIMEOUT",
+              "RESOURCE_EXHAUSTED",
+              "INTERNAL"
+            ]
           },
-          "message": { "type": "string" }
+          "message": {
+            "type": "string"
+          }
         }
       },
       "RunTaskRequest": {
         "type": "object",
-        "required": ["goal", "startUrl"],
+        "required": [
+          "goal",
+          "startUrl"
+        ],
         "properties": {
-          "goal": { "type": "string", "minLength": 1, "maxLength": 2000, "description": "自然语言任务目标" },
-          "startUrl": { "type": "string", "format": "uri", "maxLength": 2048, "description": "起始页，必须 http/https" },
-          "title": { "type": "string", "maxLength": 200, "description": "任务标题，不传则取 goal 前 40 字符" },
-          "caseId": { "type": "string", "format": "uuid", "description": "来源案例 ID，必须存在且 enabled=true；从案例库带入时传" },
-          "profileId": { "type": "string", "maxLength": 64, "pattern": "^prof_[A-Za-z0-9_]+$", "description": "C5 Profile 资源 ID，不透明，M3 只透传不解析；约束与 C5 的 ProfileMeta.profileId 同一写法定稿" },
-          "profileVersion": { "type": "integer", "minimum": 1, "description": "C5 Profile 版本快照（整数 revision，不用时间戳）；与 profileId 成对出现，只给一个返 400 invalid-argument，指定的版本不存在返 400 profile-version-invalid（客户端动作不同：后者要重新选 Profile），不自动补最新" },
-          "maxSteps": { "type": "integer", "minimum": 1, "maximum": 60, "default": 30, "description": "步骤上限，超限即失败" },
-          "deadlineSeconds": { "type": "integer", "minimum": 60, "maximum": 3600, "default": 600, "description": "run 总时长上限，超时即失败。注意与 C2 会话的 idleTimeoutSeconds(600) 是两个概念：前者是 run 寿命，后者是 session 空闲回收" },
-          "budgetTokens": { "type": "integer", "minimum": 10000, "maximum": 2000000, "default": 200000, "description": "预算上限，按 token 计不按钱；取代已删除的 maxBudget" }
+          "goal": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "自然语言任务目标"
+          },
+          "startUrl": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 2048,
+            "description": "起始页，必须 http/https"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "任务标题，不传则取 goal 前 40 字符"
+          },
+          "caseId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "来源案例 ID，必须存在且 enabled=true；从案例库带入时传"
+          },
+          "profileId": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^prof_[A-Za-z0-9_]+$",
+            "description": "C5 Profile 资源 ID，不透明，M3 只透传不解析；约束与 C5 的 ProfileMeta.profileId 同一写法定稿"
+          },
+          "profileVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "C5 Profile 版本快照（整数 revision，不用时间戳）；与 profileId 成对出现，只给一个返 400 invalid-argument，指定的版本不存在返 400 profile-version-invalid（客户端动作不同：后者要重新选 Profile），不自动补最新"
+          },
+          "maxSteps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 60,
+            "default": 30,
+            "description": "步骤上限，超限即失败"
+          },
+          "deadlineSeconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 3600,
+            "default": 600,
+            "description": "run 总时长上限，超时即失败。注意与 C2 会话的 idleTimeoutSeconds(600) 是两个概念：前者是 run 寿命，后者是 session 空闲回收"
+          },
+          "budgetTokens": {
+            "type": "integer",
+            "minimum": 10000,
+            "maximum": 2000000,
+            "default": 200000,
+            "description": "预算上限，按 token 计不按钱；取代已删除的 maxBudget"
+          }
         },
         "description": " 【2026-12-08 定稿·M3】projectId 走 X-Project-Id 头（12-07 M1 已从本 schema 删除）；12-08 新增 startUrl(必填)/title/caseId/profileVersion/deadlineSeconds/budgetTokens，删除 maxBudget。本 schema 为共享 schema，C5 等分支不得整份替换，需改请出字段请求单（G-02 ⑤）。"
       },
       "RunStatus": {
         "type": "string",
-        "enum": ["CREATED", "QUEUED", "RUNNING", "WAITING_HUMAN", "WAITING_CONFIG", "WAITING_CONFIRM", "SUCCEEDED", "FAILED", "STOPPED"],
+        "enum": [
+          "CREATED",
+          "QUEUED",
+          "RUNNING",
+          "WAITING_HUMAN",
+          "WAITING_CONFIG",
+          "WAITING_CONFIRM",
+          "SUCCEEDED",
+          "FAILED",
+          "STOPPED"
+        ],
         "description": "run 状态（9 值闭合）。WAITING_HUMAN＝锁在人手上（页面人工接管）；WAITING_CONFIG＝锁已释放，等用户重选 Profile 配置（版本冲突/未验证/登录失效），二者必须分开；WAITING_CONFIRM＝锁仍在 Agent 手上但循环已 park"
       },
       "RunEventType": {
         "type": "string",
-        "enum": ["run.created", "run.step.start", "agent.action", "agent.observe", "human.takeover", "human.return", "confirm.request", "confirm.resolved", "artifact.screenshot", "run.waiting_config", "run.finished"],
+        "enum": [
+          "run.created",
+          "run.step.start",
+          "agent.action",
+          "agent.observe",
+          "human.takeover",
+          "human.return",
+          "confirm.request",
+          "confirm.resolved",
+          "artifact.screenshot",
+          "run.waiting_config",
+          "run.finished"
+        ],
         "description": "C3 事件类型（11 值闭合）。一期不做 SSE，M4 用 GET /runs/{runId}/events 轮询拉增量"
       },
       "RunFailReason": {
         "type": "string",
-        "enum": ["LIMIT_STEPS", "LIMIT_TIME", "LIMIT_BUDGET", "MODEL_ERROR", "MODEL_OUTPUT_INVALID", "MODEL_THROTTLED", "SESSION_LOST", "SESSION_EXPIRED", "REJECTED_TWICE", "USER_STOP", "LOGIN_REQUIRED", "INTERNAL"],
+        "enum": [
+          "LIMIT_STEPS",
+          "LIMIT_TIME",
+          "LIMIT_BUDGET",
+          "MODEL_ERROR",
+          "MODEL_OUTPUT_INVALID",
+          "MODEL_THROTTLED",
+          "SESSION_LOST",
+          "SESSION_EXPIRED",
+          "REJECTED_TWICE",
+          "USER_STOP",
+          "LOGIN_REQUIRED",
+          "INTERNAL"
+        ],
         "description": "run 终态失败码（12 值闭合），只出现在 run.finished 的 errorCode。SESSION_EXPIRED＝会话被 M2 空闲回收（600s 无控制方动作，用户可直接重试），与 SESSION_LOST（会话状态冲突/异常）分开：前者是「等太久」，后者是「出问题」，文案与重试策略不同。LOGIN_REQUIRED 对齐 C5：stepIndex=0 的登录态失效计入评测 invalidTasks，不进成功率分母"
       },
       "StepErrorCode": {
         "type": "string",
-        "enum": ["OBSERVATION_STALE", "SESSION_STATE_CONFLICT", "STALE_REF", "ACTION_FAILED", "OBSERVE_FAILED"],
+        "enum": [
+          "OBSERVATION_STALE",
+          "SESSION_STATE_CONFLICT",
+          "STALE_REF",
+          "ACTION_FAILED",
+          "OBSERVE_FAILED"
+        ],
         "description": "单步失败码（5 值闭合），只出现在 agent.observe 的 errorCode。OBSERVATION_STALE＝act 前 observationId 过期（409，动作未执行，可重取观察重试）；SESSION_STATE_CONFLICT＝session 已停/销毁中（409，转终态）；STALE_REF＝动作已执行但元素消失未命中；ACTION_FAILED＝其他执行失败；OBSERVE_FAILED＝观察/截图失败但可继续。**STALE_REF 不并入 OBSERVATION_STALE**：「执行了没打中」与「没执行」的重试策略完全不同"
       },
       "ActionType": {
         "type": "string",
-        "enum": ["click", "type", "select", "scroll", "navigate", "wait", "extract", "ask_human", "finish"],
+        "enum": [
+          "click",
+          "type",
+          "select",
+          "scroll",
+          "navigate",
+          "wait",
+          "extract",
+          "ask_human",
+          "finish"
+        ],
         "description": "Agent 动作类型（9 类）。仅 agent.action 事件的 action 字段使用"
       },
       "TaskEvent": {
         "type": "object",
         "description": "C3 事件流单条（GET /runs/{runId}/events 的 items 元素）。铁律：只追加不修改、同 run 内 seq 严格递增、ts 用服务器 UTC 毫秒。errorCode/errorMessage/screenshotKey 只在顶层出现一次，payload 里不留副本",
-        "required": ["runId", "seq", "ts", "type", "actor", "step", "action", "status", "errorCode", "errorMessage", "screenshotKey", "payload"],
+        "required": [
+          "runId",
+          "seq",
+          "ts",
+          "type",
+          "actor",
+          "step",
+          "action",
+          "status",
+          "errorCode",
+          "errorMessage",
+          "screenshotKey",
+          "payload"
+        ],
         "properties": {
-          "runId": { "type": "string", "description": "所属 run。逐事件冗余，防 M4 拼接多 run 时串数据" },
-          "seq": { "type": "integer", "format": "int64", "description": "run 内单调递增，从 1 起。M4 的 failureSeq 指向它，用于「跳到失败那一步」" },
-          "ts": { "type": "integer", "format": "int64", "description": "服务器 UTC 毫秒。**点击定位必须用 agent.action 的 ts**（先写后执行，等于下发时刻）；agent.observe 是完成后才写，天然晚一个 durationMs（200–2000ms），拿它定位会直接把 M4 的 1s 预算花光" },
-          "type": { "$ref": "#/components/schemas/RunEventType" },
-          "actor": { "type": "string", "enum": ["AGENT", "HUMAN", "SYSTEM"] },
-          "step": { "type": "integer", "nullable": true, "description": "步序号，从 1 起；run 级事件（run.created / run.finished / run.waiting_config）为 null。字段名就叫 step，不带 Id 后缀——它是序号不是实体主键" },
-          "action": { "allOf": [{ "$ref": "#/components/schemas/ActionType" }], "nullable": true, "description": "仅 agent.action 非空" },
-          "status": { "allOf": [{ "$ref": "#/components/schemas/RunStatus" }], "nullable": true, "description": "仅 run.finished 非空，是本次 run 的终态" },
+          "runId": {
+            "type": "string",
+            "description": "所属 run。逐事件冗余，防 M4 拼接多 run 时串数据"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "run 内单调递增，从 1 起。M4 的 failureSeq 指向它，用于「跳到失败那一步」"
+          },
+          "ts": {
+            "type": "integer",
+            "format": "int64",
+            "description": "服务器 UTC 毫秒。**点击定位必须用 agent.action 的 ts**（先写后执行，等于下发时刻）；agent.observe 是完成后才写，天然晚一个 durationMs（200–2000ms），拿它定位会直接把 M4 的 1s 预算花光"
+          },
+          "type": {
+            "$ref": "#/components/schemas/RunEventType"
+          },
+          "actor": {
+            "type": "string",
+            "enum": [
+              "AGENT",
+              "HUMAN",
+              "SYSTEM"
+            ]
+          },
+          "step": {
+            "type": "integer",
+            "nullable": true,
+            "description": "步序号，从 1 起；run 级事件（run.created / run.finished / run.waiting_config）为 null。字段名就叫 step，不带 Id 后缀——它是序号不是实体主键"
+          },
+          "action": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ActionType"
+              }
+            ],
+            "nullable": true,
+            "description": "仅 agent.action 非空"
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RunStatus"
+              }
+            ],
+            "nullable": true,
+            "description": "仅 run.finished 非空，是本次 run 的终态"
+          },
           "errorCode": {
             "type": "string",
             "nullable": true,
             "enum": [
-              "LIMIT_STEPS", "LIMIT_TIME", "LIMIT_BUDGET", "MODEL_ERROR", "MODEL_OUTPUT_INVALID", "MODEL_THROTTLED", "SESSION_LOST", "SESSION_EXPIRED", "REJECTED_TWICE", "USER_STOP", "LOGIN_REQUIRED", "INTERNAL",
-              "OBSERVATION_STALE", "SESSION_STATE_CONFLICT", "STALE_REF", "ACTION_FAILED", "OBSERVE_FAILED",
-              "profile-version-conflict", "profile-not-verified", "profile-login-required"
+              "LIMIT_STEPS",
+              "LIMIT_TIME",
+              "LIMIT_BUDGET",
+              "MODEL_ERROR",
+              "MODEL_OUTPUT_INVALID",
+              "MODEL_THROTTLED",
+              "SESSION_LOST",
+              "SESSION_EXPIRED",
+              "REJECTED_TWICE",
+              "USER_STOP",
+              "LOGIN_REQUIRED",
+              "INTERNAL",
+              "OBSERVATION_STALE",
+              "SESSION_STATE_CONFLICT",
+              "STALE_REF",
+              "ACTION_FAILED",
+              "OBSERVE_FAILED",
+              "profile-version-conflict",
+              "profile-not-verified",
+              "profile-login-required"
             ],
             "description": "值域按 type 分派：agent.observe→StepErrorCode(5) 那一套；run.finished→RunFailReason(12) 那一套；run.waiting_config→C5 的 profile 三码。同一事件只能取它自己那一套里的码；三套值域互不相交，但 enum 只能校验「值在并集内」，校验不了「这个值配这个 type」——跨套用错靠 switch(type) 分流 + code review 拦，不要指望类型系统。同理禁止做全局字符串匹配：两套命名风格不同（LOGIN_REQUIRED 大写 vs profile-login-required kebab），语义也不同（前者终态、后者可恢复），不可互相替代"
           },
-          "errorMessage": { "type": "string", "nullable": true, "maxLength": 512, "description": "已脱敏的人话说明；与 errorCode 同现同缺" },
-          "screenshotKey": { "type": "string", "nullable": true, "description": "C4 MinIO 对象 key（证据帧，来自 M2 createSnapshot）" },
-          "payload": { "type": "object", "additionalProperties": true, "nullable": true, "description": "按 type 区分结构：agent.action 带 args/latencyMs/usage{inputTokens,cachedTokens,outputTokens}；agent.observe 带 ok/tempScreenshotKey/pageChanged；run.finished 带 result/steps/durationMs/tokensUsed/failureSeq。无内容时显式写 null，不省略字段（与其余可选字段同一套三态规则：要么进 required，要么 nullable，不留第三种）。**不得在此重复 errorCode/errorMessage/screenshotKey**" }
+          "errorMessage": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 512,
+            "description": "已脱敏的人话说明；与 errorCode 同现同缺"
+          },
+          "screenshotKey": {
+            "type": "string",
+            "nullable": true,
+            "description": "C4 MinIO 对象 key（证据帧，来自 M2 createSnapshot）"
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": true,
+            "nullable": true,
+            "description": "按 type 区分结构：agent.action 带 args/latencyMs/usage{inputTokens,cachedTokens,outputTokens}；agent.observe 带 ok/tempScreenshotKey/pageChanged；run.finished 带 result/steps/durationMs/tokensUsed/failureSeq。无内容时显式写 null，不省略字段（与其余可选字段同一套三态规则：要么进 required，要么 nullable，不留第三种）。**不得在此重复 errorCode/errorMessage/screenshotKey**"
+          }
         }
       },
       "RunTaskResponse": {
         "type": "object",
-        "required": ["taskId", "runId", "status"],
+        "required": [
+          "taskId",
+          "runId",
+          "status"
+        ],
         "properties": {
-          "taskId": { "type": "string", "format": "uuid" },
-          "runId": { "type": "string", "format": "uuid", "description": "后续所有 run 相关操作都用它" },
-          "status": { "$ref": "#/components/schemas/RunStatus" },
-          "createdAt": { "type": "integer", "format": "int64" }
+          "taskId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "runId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "后续所有 run 相关操作都用它"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RunStatus"
+          },
+          "createdAt": {
+            "type": "integer",
+            "format": "int64"
+          }
         },
         "description": "POST /runs 的 202 响应体。**提交即返回、不等执行**；进入 QUEUED 后由 M3 自己的队列调度"
       },
       "InputEventPayload": {
         "type": "object",
         "description": "一次人工输入的具体内容。坐标一律用视口 CSS 像素（0–1280 / 0–720），不是 canvas 像素，缩放由前端换算。",
-        "required": ["kind"],
+        "required": [
+          "kind"
+        ],
         "properties": {
           "kind": {
             "type": "string",
-            "enum": ["mouse", "key", "wheel", "text"],
+            "enum": [
+              "mouse",
+              "key",
+              "wheel",
+              "text"
+            ],
             "description": "text 用于直接插入文本（中文等无法用键码表达）"
           },
           "action": {
             "type": "string",
-            "enum": ["move", "down", "up", "click", "double", "press", "type", "insert", "scroll"],
+            "enum": [
+              "move",
+              "down",
+              "up",
+              "click",
+              "double",
+              "press",
+              "type",
+              "insert",
+              "scroll"
+            ],
             "description": "mouse 用 move/down/up/click/double；key 用 press/type；text 用 insert；wheel 用 scroll"
           },
-          "x": { "type": "integer" },
-          "y": { "type": "integer" },
-          "button": { "type": "string", "enum": ["left", "right", "middle"], "default": "left" },
-          "clickCount": { "type": "integer", "default": 1, "description": "double 等于 clickCount=2，但显式给 clickCount 可以表达三击" },
-          "key": { "type": "string", "description": "如 Enter / Tab / Backspace" },
-          "text": { "type": "string", "description": "action=type 或 insert 时的内容" },
-          "modifiers": { "type": "array", "items": { "type": "string", "enum": ["Alt", "Control", "Meta", "Shift"] } },
-          "deltaX": { "type": "integer" },
-          "deltaY": { "type": "integer" }
+          "x": {
+            "type": "integer"
+          },
+          "y": {
+            "type": "integer"
+          },
+          "button": {
+            "type": "string",
+            "enum": [
+              "left",
+              "right",
+              "middle"
+            ],
+            "default": "left"
+          },
+          "clickCount": {
+            "type": "integer",
+            "default": 1,
+            "description": "double 等于 clickCount=2，但显式给 clickCount 可以表达三击"
+          },
+          "key": {
+            "type": "string",
+            "description": "如 Enter / Tab / Backspace"
+          },
+          "text": {
+            "type": "string",
+            "description": "action=type 或 insert 时的内容"
+          },
+          "modifiers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "Alt",
+                "Control",
+                "Meta",
+                "Shift"
+              ]
+            }
+          },
+          "deltaX": {
+            "type": "integer"
+          },
+          "deltaY": {
+            "type": "integer"
+          }
         }
       },
       "RunDetail": {
@@ -2832,114 +5151,205 @@
           }
         }
       },
-    "RegisterRequest": {
-      "type": "object",
-      "required": ["email", "password"],
-      "properties": {
-        "email": { "type": "string", "format": "email", "maxLength": 255, "description": "登录邮箱，统一小写存储" },
-        "password": {
-          "type": "string",
-          "minLength": 8,
-          "maxLength": 72,
-          "pattern": "^[!-~]{8,72}$",
-          "description": "仅允许 ASCII 可见字符（0x21–0x7E，不含空格），8–72 位。每字符占 1 字节，故字符数 = 字节数，与 BCrypt 的 72 字节上限一致。含空格、中文等非 ASCII 字符或长度越界返回 400 invalid-argument"
-        },
-        "displayName": { "type": "string", "maxLength": 50, "description": "显示昵称，可选" }
-      }
-    },
-    "LoginRequest": {
-      "type": "object",
-      "required": ["email", "password"],
-      "properties": {
-        "email": {
-          "type": "string",
-          "format": "email",
-          "maxLength": 255,
-          "description": "登录邮箱；比对时服务端统一转小写再比对，避免大小写不同导致查不到人（注册侧为统一小写存储）"
-        },
-        "password": {
-          "type": "string",
-          "description": "此处不做长度校验，由服务端比对哈希；校验失败一律 401 auth-invalid-credentials，不区分邮箱是否存在"
+      "RegisterRequest": {
+        "type": "object",
+        "required": [
+          "email",
+          "password"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 255,
+            "description": "登录邮箱，统一小写存储"
+          },
+          "password": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 72,
+            "pattern": "^[!-~]{8,72}$",
+            "description": "仅允许 ASCII 可见字符（0x21–0x7E，不含空格），8–72 位。每字符占 1 字节，故字符数 = 字节数，与 BCrypt 的 72 字节上限一致。含空格、中文等非 ASCII 字符或长度越界返回 400 invalid-argument"
+          },
+          "displayName": {
+            "type": "string",
+            "maxLength": 50,
+            "description": "显示昵称，可选"
+          }
         }
-      }
-    },
-    "LoginResponse": {
-      "type": "object",
-      "required": ["token", "tokenType", "expiresIn", "user"],
-      "properties": {
-        "token": { "type": "string", "description": "JWT，HS256 签名，只含 sub/iat/exp" },
-        "tokenType": {
-          "type": "string",
-          "enum": ["Bearer"]
-        },
-        "expiresIn": {
-          "type": "integer",
-          "format": "int64",
-          "description": "有效期（秒），当前 7200，可配置；一期无 refresh token"
-        },
-        "user": { "$ref": "#/components/schemas/UserSummary" }
-      }
-    },
-    "UserSummary": {
-      "type": "object",
-      "required": ["id", "email", "displayName"],
-      "properties": {
-        "id": { "type": "integer", "format": "int64", "description": "用户主键；只在 token 的 sub 里出现，不进 URL" },
-        "email": { "type": "string", "format": "email" },
-        "displayName": { "type": "string", "nullable": true }
-      }
-    },
-    "ProjectSummary": {
-      "type": "object",
-      "required": ["id", "name", "role"],
-      "properties": {
-        "id": { "type": "string", "description": "项目 ID，UUID v4。不可枚举 —— 自增整数会让 /projects/1 能猜别人项目" },
-        "name": { "type": "string" },
-        "role": {
-          "type": "string",
-          "enum": ["OWNER", "MEMBER"],
-          "description": "仅用于界面展示。服务端不基于 role 做任何鉴权判断 —— 一期所有成员权限完全相同（方案 §9：细粒度权限与完整审计日志留迭代）"
+      },
+      "LoginRequest": {
+        "type": "object",
+        "required": [
+          "email",
+          "password"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 255,
+            "description": "登录邮箱；比对时服务端统一转小写再比对，避免大小写不同导致查不到人（注册侧为统一小写存储）"
+          },
+          "password": {
+            "type": "string",
+            "description": "此处不做长度校验，由服务端比对哈希；校验失败一律 401 auth-invalid-credentials，不区分邮箱是否存在"
+          }
         }
-      }
-    },
-    "ProjectList": {
-      "type": "object",
-      "required": ["items"],
-      "description": "列表统一包装。与 SessionList 风格一致，后续加分页字段不破坏调用方。",
-      "properties": {
-        "items": {
-          "type": "array",
-          "items": { "$ref": "#/components/schemas/ProjectSummary" },
-          "description": "当前用户是成员的项目；跨用户不可见"
+      },
+      "LoginResponse": {
+        "type": "object",
+        "required": [
+          "token",
+          "tokenType",
+          "expiresIn",
+          "user"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "JWT，HS256 签名，只含 sub/iat/exp"
+          },
+          "tokenType": {
+            "type": "string",
+            "enum": [
+              "Bearer"
+            ]
+          },
+          "expiresIn": {
+            "type": "integer",
+            "format": "int64",
+            "description": "有效期（秒），当前 7200，可配置；一期无 refresh token"
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserSummary"
+          }
         }
-      }
-    },
-    "CreateProjectRequest": {
-      "type": "object",
-      "required": ["name"],
-      "properties": {
-        "name": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目名称，去首尾空格后不能为空" }
-      }
-    },
+      },
+      "UserSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "email",
+          "displayName"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "用户主键；只在 token 的 sub 里出现，不进 URL"
+          },
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "displayName": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "ProjectSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "role"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "项目 ID，UUID v4。不可枚举 —— 自增整数会让 /projects/1 能猜别人项目"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "OWNER",
+              "MEMBER"
+            ],
+            "description": "仅用于界面展示。服务端不基于 role 做任何鉴权判断 —— 一期所有成员权限完全相同（方案 §9：细粒度权限与完整审计日志留迭代）"
+          }
+        }
+      },
+      "ProjectList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "description": "列表统一包装。与 SessionList 风格一致，后续加分页字段不破坏调用方。",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectSummary"
+            },
+            "description": "当前用户是成员的项目；跨用户不可见"
+          }
+        }
+      },
+      "CreateProjectRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "项目名称，去首尾空格后不能为空"
+          }
+        }
+      },
       "ProfileConflictError": {
         "description": "Profile 冲突（409）。allOf ErrorBody，额外带回版本上下文，供调用方决定「重新拉最新版本再建会话」。code 只能取三个值（已在本 schema 内用 enum 收窄）：profile-version-conflict（profileRef 的版本已不是最新）/ profile-login-required（profile 需要人工重新登录）/ profile-not-verified（登录态未通过校验）。M2 返此错误时未创建可执行会话、不占用并发额度，响应体不含 sessionId，调用方不需要调 stopSession。**本 schema 的唯一所有者是 C2 真源**；C5 契约里的同名列必须与本定义逐键一致，不得各自演化。**透传规则**：M2 把 C5 的 409 原样映射过来时，只允许改 status，type / title / detail / code / profileId / currentVersion / profileStatus 一律保留，不重新生成 type、不重写 detail。",
         "allOf": [
-          { "$ref": "#/components/schemas/ErrorBody" },
+          {
+            "$ref": "#/components/schemas/ErrorBody"
+          },
           {
             "type": "object",
-            "required": ["profileId", "currentVersion", "profileStatus"],
+            "required": [
+              "profileId",
+              "currentVersion",
+              "profileStatus"
+            ],
             "properties": {
               "code": {
                 "type": "string",
-                "enum": ["profile-version-conflict", "profile-not-verified", "profile-login-required"],
+                "enum": [
+                  "profile-version-conflict",
+                  "profile-not-verified",
+                  "profile-login-required"
+                ],
                 "description": "与 ErrorBody.code 取交集，把 409 的可用码收窄成这三个。写在这里是为了让生成类型直接是字面量联合，调用方 switch 能穷尽"
               },
-              "profileId": { "type": "string", "maxLength": 64, "description": "冲突的 profile 标识。maxLength 与 RunTaskRequest.profileId 同一约束" },
-              "requestedVersion": { "type": "integer", "format": "int64", "description": "调用方请求的版本（从 profileRef@v<N> 解析而来）。**只在 code=profile-version-conflict 时出现**，其余两个 code 不带，故不进 required；调用方不得假设它一定存在" },
-              "currentVersion": { "type": "integer", "format": "int64", "description": "当前最新版本。调用方据此重试；缺失会导致多一次 GET /profiles/{id} 往返，故必填" },
+              "profileId": {
+                "type": "string",
+                "maxLength": 64,
+                "description": "冲突的 profile 标识。maxLength 与 RunTaskRequest.profileId 同一约束"
+              },
+              "requestedVersion": {
+                "type": "integer",
+                "format": "int64",
+                "description": "调用方请求的版本（从 profileRef@v<N> 解析而来）。**只在 code=profile-version-conflict 时出现**，其余两个 code 不带，故不进 required；调用方不得假设它一定存在"
+              },
+              "currentVersion": {
+                "type": "integer",
+                "format": "int64",
+                "description": "当前最新版本。调用方据此重试；缺失会导致多一次 GET /profiles/{id} 往返，故必填"
+              },
               "profileStatus": {
                 "type": "string",
-                "enum": ["UNVERIFIED", "VALID", "EXPIRED", "LOGGED_OUT"],
+                "enum": [
+                  "UNVERIFIED",
+                  "VALID",
+                  "EXPIRED",
+                  "LOGGED_OUT"
+                ],
                 "description": "Profile 当前状态（取值由 C5 定义）。映射：UNVERIFIED → code=profile-not-verified；EXPIRED / LOGGED_OUT → code=profile-login-required（两者客户端动作都是「回 /profiles 重新登录」，故共用一码，但保留状态值以便 M6 区分「会话过期」与「凭据被撤销」）；VALID + 409 只可能是 profile-version-conflict"
               }
             }
@@ -2949,7 +5359,10 @@
       "LoadProfileRequest": {
         "type": "object",
         "description": "M2 调 C5 `POST /profiles/load` 的请求体。**本 schema 的唯一所有者是 C2 真源**：C5 overlay 不得再定义同名列（同名会整份覆盖，不是字段合并，反向漂移会被静默吞掉），只能引用。profileRef 不透明，任何一方都不解析内容、不落库、不打日志。",
-        "required": ["profileRef", "sessionId"],
+        "required": [
+          "profileRef",
+          "sessionId"
+        ],
         "properties": {
           "profileRef": {
             "type": "string",
@@ -2957,10 +5370,16 @@
             "pattern": "^prf_[A-Za-z0-9_]+@v[1-9][0-9]*$",
             "description": "不透明引用，形如 prf_<profileId>@v<N>，约束与 CreateSessionRequest.profileRef 一致。C5 内部解析版本并校验是否仍为最新"
           },
-          "sessionId": { "type": "string", "description": "目标会话：加载完成后该会话的浏览器携带此登录态。C5 只把它当幂等键，不校验该 session 是否已落库——M2 在收到 409 前尚未落会话，ID 是内存预生成、失败即弃" },
+          "sessionId": {
+            "type": "string",
+            "description": "目标会话：加载完成后该会话的浏览器携带此登录态。C5 只把它当幂等键，不校验该 session 是否已落库——M2 在收到 409 前尚未落会话，ID 是内存预生成、失败即弃"
+          },
           "purpose": {
             "type": "string",
-            "enum": ["run", "verify"],
+            "enum": [
+              "run",
+              "verify"
+            ],
             "default": "run",
             "description": "加载用途，与 CreateSessionRequest.purpose 同一枚举、同一语义。run=正常执行任务，C5 只对 status=VALID 签发 ref；verify=M6 验证登录态的唯一通道，C5 对 UNVERIFIED 放行一次、ref 只用于加载页面、不进 run 记录。不传按 run 处理。**M2 原样透传，不自行改写、也不因 profileRef 为空而省略**。C5 的幂等键是 (sessionId, profileRef, purpose) 三元组，漏传 purpose 会让 verify 与 run 复用同一个 ref"
           }
@@ -2968,24 +5387,377 @@
       },
       "RecordingFrame": {
         "type": "object",
-        "required": ["offsetMs", "frameKey", "url"],
+        "required": [
+          "offsetMs",
+          "frameKey",
+          "url"
+        ],
         "properties": {
           "offsetMs": {
             "type": "integer",
             "format": "int64",
             "description": "相对 Recording.startedAt 的毫秒偏移，与 manifest 的 frames[].offsetMs 同值"
           },
-          "frameKey": { "type": "string", "description": "对象 key，用于归档与日志定位" },
-          "url": { "type": "string", "description": "预签名 GET 地址，1 小时有效，可直接用于 <img src>" }
+          "frameKey": {
+            "type": "string",
+            "description": "对象 key，用于归档与日志定位"
+          },
+          "url": {
+            "type": "string",
+            "description": "预签名 GET 地址，1 小时有效，可直接用于 <img src>"
+          }
         }
       },
       "RecordingFramesPage": {
         "type": "object",
-        "required": ["items", "hasMore"],
+        "required": [
+          "items",
+          "hasMore"
+        ],
         "properties": {
-          "items": { "type": "array", "items": { "$ref": "#/components/schemas/RecordingFrame" } },
-          "nextAfterOffsetMs": { "type": "integer", "format": "int64", "description": "下一页游标，等于本页最后一条的 offsetMs 原值（不 +1）；hasMore=false 时省略" },
-          "hasMore": { "type": "boolean" }
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecordingFrame"
+            }
+          },
+          "nextAfterOffsetMs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "下一页游标，等于本页最后一条的 offsetMs 原值（不 +1）；hasMore=false 时省略"
+          },
+          "hasMore": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CreateProfileRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "展示名，例如 淘宝-主账号"
+          },
+          "site": {
+            "type": "string",
+            "description": "目标站点域名，仅展示/统计"
+          }
+        },
+        "description": "项目归属只从 X-Project-Id 取，body 不接受 projectId（C1）；createdBy 从 JWT sub 取，body 不接受（D7）。"
+      },
+      "ProfileMeta": {
+        "type": "object",
+        "required": [
+          "profileId",
+          "profileRef",
+          "name",
+          "status",
+          "currentVersion"
+        ],
+        "properties": {
+          "profileId": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^prof_[A-Za-z0-9_]+$"
+          },
+          "profileRef": {
+            "type": "string",
+            "maxLength": 96,
+            "pattern": "^prf_[A-Za-z0-9_]+@v[1-9][0-9]*$",
+            "description": "不透明引用，格式固定 prf_<profileId>@v<version>；M2 只透传、不解析；M3 可解析 @v；C5 解析并校验"
+          },
+          "name": {
+            "type": "string"
+          },
+          "site": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "UNVERIFIED",
+              "VALID",
+              "EXPIRED",
+              "LOGGED_OUT"
+            ]
+          },
+          "currentVersion": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "从 1 开始，每次成功写入 +1"
+          },
+          "keyVersion": {
+            "type": "integer"
+          },
+          "lastVerifiedAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lastUsedAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "createdAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "retentionUntil": {
+            "type": "integer",
+            "format": "int64",
+            "description": "版本元数据保留截止；max(被取代/删除后 30d, evidenceRetentionUntil)"
+          }
+        },
+        "description": "不返回 projectId：项目归属由 X-Project-Id 唯一决定，避免双来源。"
+      },
+      "ProfileList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProfileMeta"
+            },
+            "description": "ProfileMeta 数组（必须是 array，不是 type:object 伪数组）"
+          },
+          "total": {
+            "type": "integer"
+          }
+        }
+      },
+      "UpdateStorageRefRequest": {
+        "type": "object",
+        "required": [
+          "storageStateCipher",
+          "keyVersion",
+          "expectedVersion",
+          "sha256"
+        ],
+        "properties": {
+          "storageStateCipher": {
+            "type": "string",
+            "description": "AES-GCM 密文（base64）；明文永不出服务边界"
+          },
+          "keyVersion": {
+            "type": "integer",
+            "description": "密钥版本，支持轮换"
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "CAS：必须等于 currentVersion，否则 409"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "密文字节（base64 解码后）的 SHA-256 hex；写入校验、兑换回显、worker 解密前校验"
+          }
+        }
+      },
+      "StorageRefResponse": {
+        "type": "object",
+        "required": [
+          "profileId",
+          "profileVersion",
+          "storageRef",
+          "expiresAt",
+          "status"
+        ],
+        "properties": {
+          "profileId": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^prof_[A-Za-z0-9_]+$"
+          },
+          "profileVersion": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "storageRef": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "一次性短期凭据；只给 worker，不得进 URL/query/日志/事件/前端"
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "UTC 毫秒，TTL 600s"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "VALID",
+              "UNVERIFIED"
+            ],
+            "description": "run 正常仅 VALID；purpose=verify 可为 UNVERIFIED"
+          }
+        }
+      },
+      "RedeemStorageRefRequest": {
+        "type": "object",
+        "required": [
+          "storageRef"
+        ],
+        "properties": {
+          "storageRef": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "只放 body；不得放 URL/query"
+          }
+        }
+      },
+      "RedeemStorageRefResponse": {
+        "type": "object",
+        "required": [
+          "profileId",
+          "profileVersion",
+          "storageStateCipher",
+          "keyVersion",
+          "sha256",
+          "redeemedAt"
+        ],
+        "properties": {
+          "profileId": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^prof_[A-Za-z0-9_]+$"
+          },
+          "profileVersion": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "storageStateCipher": {
+            "type": "string",
+            "description": "密文原样返回，不解密"
+          },
+          "keyVersion": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "redeemedAt": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "VerifyProfileResult": {
+        "type": "object",
+        "required": [
+          "profileId",
+          "profileVersion",
+          "result",
+          "profileStatus",
+          "checkedAt"
+        ],
+        "properties": {
+          "profileId": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^prof_[A-Za-z0-9_]+$"
+          },
+          "profileVersion": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "result": {
+            "type": "string",
+            "enum": [
+              "LOGGED_IN",
+              "LOGIN_REQUIRED",
+              "UNKNOWN"
+            ],
+            "description": "原始探测结论"
+          },
+          "profileStatus": {
+            "type": "string",
+            "enum": [
+              "UNVERIFIED",
+              "VALID",
+              "EXPIRED",
+              "LOGGED_OUT"
+            ]
+          },
+          "checkedAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "latencyMs": {
+            "type": "integer"
+          }
+        }
+      },
+      "ProfileObservationRequest": {
+        "type": "object",
+        "required": [
+          "profileVersion",
+          "result",
+          "runId",
+          "stepIndex",
+          "observedAt"
+        ],
+        "properties": {
+          "profileVersion": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "观测的版本；仅等于 currentVersion 时改 status"
+          },
+          "result": {
+            "type": "string",
+            "enum": [
+              "LOGGED_IN",
+              "LOGIN_REQUIRED",
+              "UNKNOWN"
+            ]
+          },
+          "runId": {
+            "type": "string"
+          },
+          "stepIndex": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "0=Agent 尚未动作即撞登录墙；>0=运行中登出"
+          },
+          "observedAt": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ProfileObservationAck": {
+        "type": "object",
+        "required": [
+          "stored",
+          "profileStatus"
+        ],
+        "properties": {
+          "stored": {
+            "type": "boolean",
+            "description": "true=全部字段已落库且需要时 status 已改；false=接受但未改状态（旧版本/UNKNOWN/幂等重放）"
+          },
+          "profileStatus": {
+            "type": "string",
+            "enum": [
+              "UNVERIFIED",
+              "VALID",
+              "EXPIRED",
+              "LOGGED_OUT"
+            ]
+          }
         }
       }
     },
@@ -2998,7 +5770,11 @@
       }
     }
   },
-  "security": [{ "bearerAuth": [] }],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
   "x-contracts": {
     "C1": "JWT + X-Project-Id，服务端强制按 projectId 过滤",
     "C2": "会话生命周期；同一 Session 同时只允许 1 个控制方，冲突直接拒绝不排队",
