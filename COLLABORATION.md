@@ -22,9 +22,15 @@
 1. **只建自己的页面组件**：放进 `views/M{你的模块}/`，比如 M3 在 `views/M3/TaskList.vue`。
 2. **不要改 `router/index.ts`**：这是全局文件，六个人一起改必然冲突。
    组件写好后私信组长：组件路径 + 对应哪条路由，由组长统一替换 `component`。
+   **例外**：登录守卫由 M1 统一加（见第 4 条），其他模块不要动这个文件。
 3. **不要改公共文件**：`App.vue`、`main.ts`、`api/client.ts`、`components/PagePlaceholder.vue`
    是全体共用的，要改先提 issue 说明，别直接动手。
-4. 页面里要调后端接口，用 `api/client.ts` 的 `request()`；不要自己 new 一个 fetch 客户端。
+4. **鉴权三件套由 M1 维护，其他人只读**（2026-12-09 组长授权）：
+   - `apps/web/src/api/auth.ts`（新建）：token 存取，导出 `getToken / setToken / clearToken / isTokenExpired`；
+   - `apps/web/src/api/client.ts`：统一注入 `Authorization`；`X-Project-Id` **有当前项目才带**，不要一律硬加；
+   - `apps/web/src/router/index.ts`：登录守卫。
+   三处合并成一个 PR 提交、组长 review。其他模块**不要另写 fetch 客户端或 token 存储**，直接用 `request()`。
+5. 页面里要调后端接口，用 `api/client.ts` 的 `request()`；不要自己 new 一个 fetch 客户端。
 
 ## 3. 后端怎么改
 
@@ -75,4 +81,5 @@ git push origin feature/v0.1/你的名字
 | M3 的事件 M4 也要读 | M4 走 C3 读接口，不 import m3 的类 |
 | 你的接口需要别人加字段 | 在契约 PR 里 @ 对方，别自己偷偷改对方代码 |
 | 拉下来跑不起来 | 先看 README 的"环境准备"和"已验证"；还不行把报错截图发群里 |
-| 想改公共文件（App.vue 等） | 先在群里说，组长同意后由组长改 |
+| 想改公共文件（App.vue 等） | 先在群里说，组长同意后由组长改；**鉴权三件套是例外**，见第 2 节第 4 条，由 M1 统一改 |
+| 要带 token 调接口 | 直接用 `api/client.ts` 的 `request()`，注入已由 M1 统一做，别自己拼 header |
