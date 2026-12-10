@@ -36,7 +36,13 @@
 
 1. **只写自己包下的类**：`com.minibrowser.server.m{你的模块}`，不要往别的包里塞文件。
 2. **不要改启动类和健康检查**：`ServerApplication.java`、`controller/HealthController.java` 是公共的，别动。
-3. 需要新建表：写在你自己模块的包下，用 JPA 实体；迁移脚本放 `src/main/resources/db/`（Week 1 后补）。
+3. **新建/改表：只改 `apps/server/src/main/resources/db/schema.sql`，就这一处。**
+
+   - 它是**唯一**会被自动执行的建表脚本：`spring.sql.init.schema-locations: classpath:db/schema.sql` + `mode: always`，每次启动跑一遍；全部是 `CREATE TABLE IF NOT EXISTS`，重复执行无副作用。
+   - **不要新建 `V1__xxx.sql` / `V2__xxx.sql` 这类文件。** 项目里没有 Flyway 也没有 Liquibase（`pom.xml` 里 grep 结果为 0），`db/Vn__*.sql` 不会被执行——名字长得像迁移，实际只是文档，改完不生效。
+   - **先改 `schema.sql`，再改实体**：`ddl-auto=validate` 会在启动时校验实体与表是否一致，不一致直接报 missing table / wrong column，起不来。
+   - 遵守 `schema.sql` 文件头那 5 条 H2 / PostgreSQL 兼容约束：不用 JSONB（JSON 存 `VARCHAR(4000)`）、不用 `AUTO_INCREMENT`、不建物理外键、**枚举不加 CHECK**、时间统一 `TIMESTAMP`。枚举值域写进契约的 `enum`，不要写进 DDL——DB 的 CHECK 只在 PostgreSQL 有，H2 跑不到，本地测试永远测不出来。
+   - `schema.sql` 是六个人共写的同一个文件：**只追加自己的块，不改别人已有的表和索引**。顺序 M1 → M6 → M2 补索引（谁后合谁把冲突解在文件尾部）。
 4. 跨模块要数据：走契约调接口，**不要直接 new 别人的 Service**。
    比如 M4 要任务事件，调 C3 的读接口，不要 import `m3` 包里的类。
 
@@ -80,6 +86,8 @@ git push origin feature/v0.1/你的名字
 | 两人都想改 `router/index.ts` | 都不改，私信组长要加的路由，组长统一改 |
 | M3 的事件 M4 也要读 | M4 走 C3 读接口，不 import m3 的类 |
 | 你的接口需要别人加字段 | 在契约 PR 里 @ 对方，别自己偷偷改对方代码 |
+| 要加表 / 加列 | 改 `apps/server/src/main/resources/db/schema.sql`，**不要新建 `Vn__*.sql`**（没有 Flyway，不会执行）。先改 SQL 再改实体，否则 `ddl-auto=validate` 让你起不来 |
+| 加了一个枚举值 | 改契约里的 `enum`，**不要加 DB 的 CHECK 约束**（H2 上不生效，本地测不出来） |
 | 拉下来跑不起来 | 先看 README 的"环境准备"和"已验证"；还不行把报错截图发群里 |
 | 想改公共文件（App.vue 等） | 先在群里说，组长同意后由组长改；**鉴权三件套是例外**，见第 2 节第 4 条，由 M1 统一改 |
 | 要带 token 调接口 | 直接用 `api/client.ts` 的 `request()`，注入已由 M1 统一做，别自己拼 header |
