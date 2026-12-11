@@ -812,7 +812,6 @@ export interface Workflow {
   maxSteps: number
   deadlineSeconds: number
   budgetTokens: number
-  enabled: boolean
   /** UTC 毫秒 */
   createdAt: number
   updatedAt?: number | null
@@ -822,7 +821,6 @@ export interface WorkflowSummary {
   id: string
   name: string
   description?: string | null
-  enabled: boolean
   createdAt: number
   updatedAt?: number | null
 }

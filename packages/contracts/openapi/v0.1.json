@@ -156,36 +156,6 @@
         }
       }
     },
-    "/workflows/{workflowId}/clone": {
-      "post": {
-        "tags": ["M5 工作流"],
-        "operationId": "cloneWorkflow",
-        "summary": "复制流程模板",
-        "description": "读旧模板，用新 id 新建一份（name 加「副本」后缀，其余字段原样复制）。",
-        "parameters": [
-          { "$ref": "#/components/parameters/ProjectId" },
-          { "$ref": "#/components/parameters/WorkflowIdPath" }
-        ],
-        "responses": {
-          "201": {
-            "description": "Created",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Workflow" } } }
-          },
-          "401": {
-            "description": "JWT 缺失或过期",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
-          },
-          "403": {
-            "description": "X-Project-Id 缺失或与 token 不匹配，或模板属别的项目",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
-          },
-          "404": {
-            "description": "workflow-not-found",
-            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
-          }
-        }
-      }
-    },
     "/workflows/{workflowId}/run": {
       "post": {
         "tags": ["M5 工作流"],
@@ -4145,7 +4115,7 @@
       },
       "Workflow": {
         "type": "object",
-        "required": ["id", "name", "goalTemplate", "startUrlTemplate", "maxSteps", "deadlineSeconds", "budgetTokens", "enabled", "createdAt"],
+        "required": ["id", "name", "goalTemplate", "startUrlTemplate", "maxSteps", "deadlineSeconds", "budgetTokens", "createdAt"],
         "description": "工作流模板详情。M5 只存 profileId/profileVersion 引用并透传，不解析 profile 内容。",
         "properties": {
           "id": { "type": "string", "format": "uuid" },
@@ -4160,19 +4130,17 @@
           "maxSteps": { "type": "integer" },
           "deadlineSeconds": { "type": "integer" },
           "budgetTokens": { "type": "integer" },
-          "enabled": { "type": "boolean" },
           "createdAt": { "type": "integer", "format": "int64", "description": "UTC 毫秒" },
           "updatedAt": { "type": "integer", "format": "int64", "nullable": true }
         }
       },
       "WorkflowSummary": {
         "type": "object",
-        "required": ["id", "name", "enabled", "createdAt"],
+        "required": ["id", "name", "createdAt"],
         "properties": {
           "id": { "type": "string", "format": "uuid" },
           "name": { "type": "string" },
           "description": { "type": "string", "nullable": true },
-          "enabled": { "type": "boolean" },
           "createdAt": { "type": "integer", "format": "int64" },
           "updatedAt": { "type": "integer", "format": "int64", "nullable": true }
         }
