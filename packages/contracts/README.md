@@ -44,6 +44,7 @@
 | `event-` | M3 | 预留（事件校验类），暂无 |
 | `artifact-` | M4 | `artifact-not-found` |
 | `recording-` | M4 | `recording-not-found` |
+| `workflow-` | M5 | `workflow-not-found` |
 | `profile-` | M6 产出；其中 409 的三个码由 **C2 真源**定义 | `profile-version-invalid`、`profile-not-found`、`profile-deleted`、`profile-version-conflict`、`profile-login-required`、`profile-not-verified`、`profile-ref-invalid`、`profile-storage-invalid` |
 | `storage-` | M6 | `storage-ref-expired`、`storage-ref-consumed`、`storage-ref-invalid` |
 | `eval-` | M6 | 预留（评测），暂无 |
@@ -62,6 +63,7 @@
 | `task-not-found` | 404 | taskId 在本项目内不存在，或已过保留期被清理 | 回任务列表刷新；不要用旧 taskId 重试 |
 | `artifact-not-found` | 404 | 该 seq 在**该 run 内**没有产物（run 本身存在） | 显示占位图并跳过该帧；**不要**当成 run 消失而退出回放 |
 | `recording-not-found` | 404 | 录像未启用 / 记录不存在 / 已过 30 天留存期。**与 session 是否存在无关**——会话回收后 30 天内仍应能查到 | 不显示播放器，展示 `detail` 文案；**不要**因此去重建会话 |
+| `workflow-not-found` | 404 | 工作流模板在本项目内不存在，或已被删除 | 回工作流列表刷新；不要用旧 workflowId 重试 |
 | `session-state-conflict` | 409 | 当前状态不允许该动作（如对 STOPPED 会话 act） | 重新拉 `GET /sessions/{id}` 再用新状态决定 |
 | `session-version-conflict` | 409 | 控制权 CAS 的 `expectedVersion` 与实际不符 | 重新拉状态，让用户或调度器重新决定；**禁止**盲目用新版本重放动作 |
 | `observation-stale` | 409 | 上报的 observation 基于已过期的快照（`staleRef`） | 重新拉一次 `GET /observation` 再上报，重试上限 2 次 |

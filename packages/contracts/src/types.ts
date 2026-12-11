@@ -13,7 +13,7 @@ export interface ErrorBody {
 }
 
 /** 全组错误码，封闭枚举。规则见 packages/contracts/README.md「错误码规则」：只追加、不删除、不改名；kebab-case 且带域前缀；调用方按 code 分支，不要按 HTTP 状态猜。各模块在自己的前缀下追加。 */
-export type ErrorCode = 'invalid-argument' | 'unauthenticated' | 'project-mismatch' | 'session-not-found' | 'session-state-conflict' | 'session-version-conflict' | 'observation-stale' | 'worker-capacity-exhausted' | 'worker-unavailable' | 'queue-full' | 'media-url-invalid' | 'media-not-found' | 'internal' | 'auth-email-taken' | 'auth-invalid-credentials' | 'auth-too-many-attempts' | 'profile-version-invalid' | 'profile-not-found' | 'profile-deleted' | 'run-not-found' | 'task-not-found' | 'artifact-not-found' | 'profile-version-conflict' | 'profile-login-required' | 'profile-not-verified' | 'recording-not-found' | 'profile-ref-invalid' | 'profile-storage-invalid' | 'storage-ref-expired' | 'storage-ref-consumed' | 'storage-ref-invalid'
+export type ErrorCode = 'invalid-argument' | 'unauthenticated' | 'project-mismatch' | 'session-not-found' | 'session-state-conflict' | 'session-version-conflict' | 'observation-stale' | 'worker-capacity-exhausted' | 'worker-unavailable' | 'queue-full' | 'media-url-invalid' | 'media-not-found' | 'internal' | 'auth-email-taken' | 'auth-invalid-credentials' | 'auth-too-many-attempts' | 'profile-version-invalid' | 'profile-not-found' | 'profile-deleted' | 'run-not-found' | 'task-not-found' | 'artifact-not-found' | 'profile-version-conflict' | 'profile-login-required' | 'profile-not-verified' | 'recording-not-found' | 'profile-ref-invalid' | 'profile-storage-invalid' | 'storage-ref-expired' | 'storage-ref-consumed' | 'storage-ref-invalid' | 'workflow-not-found'
 
 export interface Viewport {
   /** 默认 1280 */
@@ -758,4 +758,118 @@ export interface ProfileObservationAck {
   /** true=全部字段已落库且需要时 status 已改；false=接受但未改状态（旧版本/UNKNOWN/幂等重放） */
   stored: boolean
   profileStatus: 'UNVERIFIED' | 'VALID' | 'EXPIRED' | 'LOGGED_OUT'
+}
+
+/** 工作流模板的单个参数定义。模板里的 {name} 占位符在运行时用该参数的值替换。一期不做强 schema 校验，type 仅作展示。 */
+export interface WorkflowInputParam {
+  /** 参数名，即 goalTemplate/startUrlTemplate 里的 {占位符} key */
+  name: string
+  /** 参数类型；一期渲染一律按字符串替换；默认 "string" */
+  type?: 'string' | 'number' | 'boolean'
+  /** 默认值（字符串表示），运行时未显式填该参数时使用 */
+  default?: string | null
+  /** 是否必填；运行时缺失必填参数返 400 invalid-argument；默认 false */
+  required?: boolean
+}
+
+/** 创建/更新工作流模板的请求体（PUT 整量替换）。projectId 走 X-Project-Id 头，body 不接受。 */
+export interface WorkflowUpsertRequest {
+  /** 模板名，列表页显示 */
+  name: string
+  /** 模板用途说明 */
+  description?: string
+  /** 任务说明模板，含 {参数名} 占位符；渲染后需落在 RunTaskRequest.goal 的 2000 上限内 */
+  goalTemplate: string
+  /** 起始页模板，含 {参数名} 占位符；渲染后需为 http/https URL */
+  startUrlTemplate: string
+  /** 参数定义列表 */
+  inputParams?: WorkflowInputParam[]
+  /** C5 Profile 引用，M5 只透传不解析；约束与 ProfileMeta.profileId 一致 */
+  profileId?: string
+  /** 与 profileId 成对的版本快照；成对出现，只给一个返 400 invalid-argument */
+  profileVersion?: number
+  /** 输出格式说明 */
+  outputFormat?: string
+  /** 默认步骤上限，运行时可按参数覆盖；默认 30 */
+  maxSteps?: number
+  /** 默认时长上限（秒）；默认 600 */
+  deadlineSeconds?: number
+  /** 默认 token 预算；默认 200000 */
+  budgetTokens?: number
+}
+
+/** 工作流模板详情。M5 只存 profileId/profileVersion 引用并透传，不解析 profile 内容。 */
+export interface Workflow {
+  id: string
+  name: string
+  description?: string | null
+  goalTemplate: string
+  startUrlTemplate: string
+  inputParams?: WorkflowInputParam[] | null
+  profileId?: string | null
+  profileVersion?: number | null
+  outputFormat?: string | null
+  maxSteps: number
+  deadlineSeconds: number
+  budgetTokens: number
+  enabled: boolean
+  /** UTC 毫秒 */
+  createdAt: number
+  updatedAt?: number | null
+}
+
+export interface WorkflowSummary {
+  id: string
+  name: string
+  description?: string | null
+  enabled: boolean
+  createdAt: number
+  updatedAt?: number | null
+}
+
+export interface WorkflowList {
+  items: WorkflowSummary[]
+  page: number
+  size: number
+  /** 当前过滤条件下的总数，用于分页器 */
+  total: number
+}
+
+/** 运行工作流的入参。渲染在 M5 服务端完成，前端只传参数值。 */
+export interface RunWorkflowRequest {
+  /** 参数值 map，key 对应模板 inputParams 里的 name，value 为字符串；缺失必填参数返 400 invalid-argument */
+  params?: Record<string, unknown>
+}
+
+export interface RunWorkflowResponse {
+  /** M5 运行记录主键（workflow_run.id），用于追溯 M5 自己的留痕 */
+  workflowRunId: number
+  /** M3 返回的 taskId */
+  taskId: string
+  /** M3 返回的 runId，跳 M3 详情用它 */
+  runId: string
+}
+
+/** 一次工作流运行的历史留痕。不复制 run 状态，状态真源在 M3（用 runId 跳详情）。 */
+export interface WorkflowRun {
+  /** 运行记录自增主键 */
+  id: number
+  workflowId: string
+  taskId: string
+  runId: string
+  /** 渲染后的最终 goal 留痕；模板日后改了，历史仍是当时跑的字面值 */
+  renderedGoal: string
+  /** 渲染后的最终 startUrl 留痕 */
+  renderedStartUrl: string
+  /** 本次实际填的参数值快照，value 为字符串 */
+  paramsSnapshot?: Record<string, unknown> | null
+  /** 运行发起时间，UTC 毫秒 */
+  createdAt: number
+}
+
+export interface WorkflowRunList {
+  items: WorkflowRun[]
+  page: number
+  size: number
+  total: number
 }
