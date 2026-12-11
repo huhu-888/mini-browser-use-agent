@@ -60,20 +60,24 @@ public class ProfileService {
 
     @Transactional(readOnly = true)
     public ProfileDtos.ProfileMeta get(String projectId, String profileId) {
-        return toMeta(requireOwned(projectId, profileId));
+        ProfileEntity p = requireOwned(projectId, profileId);
+        if (p.isDeleted()) {
+            throw new ApiException(410, "profile-deleted", "Profile 已删除");
+        }
+        return toMeta(p);
     }
 
     /**
      * 软删：写 deletedAt，profileId 永不复用。
      *
-     * <p>重复删除返回 410 而不是 404：调用方需要知道“这条确实存在过、已经删了”，
-     * 才能决定是刷新列表还是提示用户。
+     * <p>DELETE 是幂等的：成功删除与重复删除均返回 204；重复删除直接返回原
+     * deletedAt，不抛 410。调用方刷新列表即可，不需要把“已删”当异常。
      */
     @Transactional
     public Instant delete(String projectId, String profileId) {
         ProfileEntity p = requireOwned(projectId, profileId);
         if (p.isDeleted()) {
-            throw new ApiException(410, "profile-deleted", "Profile 已删除");
+            return p.getDeletedAt();
         }
         Instant now = Instant.now();
         p.setDeletedAt(now);
@@ -86,11 +90,9 @@ public class ProfileService {
         ProfileEntity p = repo.findById(profileId)
                 .orElseThrow(() -> new ApiException(404, "profile-not-found", "Profile 不存在"));
         if (!projectId.equals(p.getProjectId())) {
-            // 跨项目不暴露“存在但无权”，统一按不存在处理
-            throw new ApiException(404, "profile-not-found", "Profile 不存在");
-        }
-        if (p.isDeleted()) {
-            throw new ApiException(410, "profile-deleted", "Profile 已删除");
+            // 全组锁定：跨项目统一 403 project-mismatch，不返 404。
+            // 404 会让调用方误以为“Profile 被删了”，而不是“不属于你”。
+            throw new ApiException(403, "project-mismatch", "Profile 不属于当前项目");
         }
         return p;
     }

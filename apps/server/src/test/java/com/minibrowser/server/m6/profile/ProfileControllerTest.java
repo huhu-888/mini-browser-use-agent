@@ -56,6 +56,10 @@ class ProfileControllerTest {
         mvc.perform(delete("/api/profiles/" + id).header("X-Project-Id", PROJECT))
                 .andExpect(status().isNoContent());
 
+        // DELETE 是幂等的：重复删除仍返回 204，不能把“已删”当异常
+        mvc.perform(delete("/api/profiles/" + id).header("X-Project-Id", PROJECT))
+                .andExpect(status().isNoContent());
+
         mvc.perform(get("/api/profiles/" + id).header("X-Project-Id", PROJECT))
                 .andExpect(status().isGone())
                 .andExpect(jsonPath("$.code").value("profile-deleted"));
@@ -82,11 +86,14 @@ class ProfileControllerTest {
     }
 
     @Test
-    void crossProjectIsNotFound() throws Exception {
+    void crossProjectIsForbidden() throws Exception {
         String id = create("private");
         mvc.perform(get("/api/profiles/" + id).header("X-Project-Id", "other-project"))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code").value("profile-not-found"));
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("project-mismatch"));
+        mvc.perform(delete("/api/profiles/" + id).header("X-Project-Id", "other-project"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("project-mismatch"));
     }
 
     private String create(String name) throws Exception {
