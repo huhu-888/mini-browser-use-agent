@@ -35,7 +35,4 @@ public final class ProfileDtos {
 
     public record ProfileList(List<ProfileMeta> items, long total) {
     }
-
-    public record DeleteProfileResponse(String profileId, Instant deletedAt) {
-    }
 }
