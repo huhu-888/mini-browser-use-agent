@@ -216,7 +216,6 @@ CREATE TABLE IF NOT EXISTS workflow (
   max_steps          INT           NOT NULL DEFAULT 30,
   deadline_seconds   INT           NOT NULL DEFAULT 600,
   budget_tokens      INT           NOT NULL DEFAULT 200000,
-  enabled            BOOLEAN       NOT NULL DEFAULT TRUE,
   created_at         TIMESTAMP     NOT NULL,
   updated_at         TIMESTAMP,
   CONSTRAINT pk_workflow PRIMARY KEY (id)
