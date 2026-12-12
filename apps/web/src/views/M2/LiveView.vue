@@ -157,8 +157,9 @@ const tickTimer = window.setInterval(() => {
   nowTick.value = Date.now()
 }, 1000)
 
-/** 连接建立时刻，用于算「已连接 Ns」 */
-let openedAt = 0
+/** 连接建立时刻，用于算「已连接 Ns」。用 ref 而不是普通 let：它在 ws.onopen 里赋值， 
+ *  普通 let 赋值不会通知视图，只能等下一次 nowTick 才被动刷新。 */
+const openedAt = ref(0)
 
 const isOpen = computed(() => connState.value === 'open')
 const isConnecting = computed(() => connState.value === 'connecting')
@@ -195,14 +196,29 @@ const stageHint = computed(() => {
   }
 })
 
+/**
+ * 这两个 computed 都必须**先无条件读一次 nowTick.value**，再判断要不要返回 0/null。
+ *
+ * 原因：computed 的依赖是在求值过程中现收集的。如果写成
+ *   if (!openedAt) return 0
+ *   return Math.floor((nowTick.value - openedAt) / 1000)
+ * 首次求值时 openedAt 还是 0，走的是提前 return，`nowTick` 一次都没被读到，
+ * 于是它压根不在依赖表里。之后 openedAt 被赋成真实时间（它是普通 let，不响应式），
+ * 没有任何响应式依赖发生变化 → 这个 computed 永远不重算，一直返回缓存的 0。
+ * 表现就是「已连接」永久停在 0s。这不是节流，是依赖没被收集。
+ */
 const connectedSeconds = computed(() => {
-  if (!openedAt) return 0
-  return Math.max(0, Math.floor((nowTick.value - openedAt) / 1000))
+  const now = nowTick.value
+  const since = openedAt.value
+  if (!since) return 0
+  return Math.max(0, Math.floor((now - since) / 1000))
 })
 
 const sinceFrameSeconds = computed(() => {
-  if (lastFrameAt.value === null) return null
-  return Math.max(0, Math.floor((nowTick.value - lastFrameAt.value) / 1000))
+  const now = nowTick.value
+  const at = lastFrameAt.value
+  if (at === null) return null
+  return Math.max(0, Math.floor((now - at) / 1000))
 })
 
 function readQuery(key: string): string {
@@ -269,7 +285,7 @@ function openSocket(sid: string, ticket: WsTicket): void {
 
   ws.onopen = () => {
     if (socket !== ws) return
-    openedAt = Date.now()
+    openedAt.value = Date.now()
     connState.value = 'open'
   }
 
