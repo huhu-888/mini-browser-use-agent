@@ -2561,7 +2561,7 @@
             }
           },
           "403": {
-            "description": "服务令牌的 project scope 与 profileId 归属不一致（code = project-mismatch）。**不是 `X-Project-Id` 不匹配**——本接口不读该头，缺头也不会 403",
+            "description": "服务令牌的 project scope 与 profileId 归属不一致（code = project-mismatch）。scope 取自令牌在部署时绑定的 projectId，**不是 `X-Project-Id`**——本接口不读该头，缺头也不会 403。单项目部署下本分支不会出现；本项目归属取自 Profile 记录，不取自请求。",
             "content": {
               "application/problem+json": {
                 "schema": { "$ref": "#/components/schemas/ErrorBody" }
@@ -5238,7 +5238,7 @@
       "serviceAuth": {
         "type": "http",
         "scheme": "bearer",
-        "description": "服务令牌（非用户 JWT）。部署期注入的静态令牌，header 仍然是 Authorization，与用户 JWT 靠令牌形态区分，不另开 header。只有两个服务间接口用它：M3 的 POST /profiles/{profileId}/observations（回写登录墙观测）、M2 worker 的 POST /storage-refs/redeem（兑换一次性密文）。**这两个接口都不读 X-Project-Id**：归属由 profileId / storageRef 自身绑定，服务令牌只证明「调用方是内部模块」，不携带用户项目上下文。用户在不可信进程里拿到服务令牌等于拿到内部写权限，所以只许部署注入，不许由客户端请求头透传。令牌未配置时 M3 降级为不上报并打 warn，不因此让 run 失败。签发方与 header 前缀（如 Bearer 之外的自定义前缀）由 M1 + M3 于 2026-12-13 定稿；本节只锁「静态、部署注入、Authorization」三条，形态定稿不改结构，只回写 description。"
+        "description": "服务令牌（非用户 JWT）。部署期注入的静态令牌，header 仍然是 Authorization，与用户 JWT 靠**令牌前缀**区分（前缀字面由 M1 + M3 定稿），不另开 header：过滤器先按前缀分流，`svc_` 之外的串一律走 JWT 解析；**禁止「先按 JWT 解析、失败后再当服务令牌」的兜底**，否则任何畸形串都会进入服务分支。只有两个服务间接口用它：M3 的 POST /profiles/{profileId}/observations（回写登录墙观测）、M2 worker 的 POST /storage-refs/redeem（兑换一次性密文）。**这两个接口都不读 X-Project-Id**：归属由 profileId / storageRef 自身绑定，鉴权只看令牌。令牌在部署时**必须绑定一个 projectId**，该绑定即 403 判定所用的 scope；未绑定时 403 分支不可达，属部署配置错误而非契约留空。用户在不可信进程里拿到服务令牌等于拿到内部写权限，所以只许部署注入，不许由客户端请求头透传。令牌未配置时 M3 降级为不上报并打 warn，不因此让 run 失败。令牌字面（前缀 + 随机串）、环境变量名、worker 侧注入方式由 M1 + M3 于 2026-12-13 定稿；本节只锁「静态、部署注入、Authorization、绑定 projectId」四条，形态定稿不改结构，只回写 description。分流规则见 `docs/对接确认/07-服务令牌形态-一期方向-2026-12-12.md`。"
       }
     }
   },
