@@ -625,7 +625,7 @@ onBeforeUnmount(() => {
   background: #1f1f1f;
   border-radius: 6px;
   overflow: hidden;
-  min-height: 320px;
+  min-height: 200px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -633,8 +633,13 @@ onBeforeUnmount(() => {
 
 .stage-canvas {
   display: block;
-  width: 100%;
-  max-width: 1280px;
+  /* 宽高都不写死，只给上限，让 canvas 按 1280x720 的原比例自己缩。
+     只限宽度是不够的：16:9 的图按容器宽度撑开后，在宽屏上高度会超过一屏，
+     把下面的状态栏（帧率 / 帧延迟 / frameId）整个挤到视口外——而那几个数字
+     正是挂着看的时候唯一要盯的东西。留 360px 给顶部两张卡片和状态栏。 */
+  max-width: 100%;
+  max-height: calc(100vh - 360px);
+  width: auto;
   height: auto;
 }
 
