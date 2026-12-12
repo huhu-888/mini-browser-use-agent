@@ -528,13 +528,22 @@ public class SessionService {
 
         // act 是"人/agent 在动这个页面"，算活跃，续期空闲计时。
         // 这跟 observe 不续期不矛盾：看一眼不等于在用，动一下才算。
+        //
+        // **必须用定向 UPDATE，不能 repo.save(e)**：本方法没有 @Transactional，e 是游离实体，
+        // save 走 merge → 全字段 UPDATE。而上面那次 worker.act 花了多久是不确定的（几百毫秒到
+        // 十几秒），这段时间里 reaper 完全可能已经把 status 写成 STOPPING 并关掉了浏览器。
+        // 全字段 UPDATE 会把它冲回 READY、清掉 stop_reason —— 库里多一条幽灵会话，
+        // 浏览器却已经没了。理由的完整版在 BrowserSessionRepository#touchActivity 上。
         Instant now = Instant.now();
-        e.setLastActiveAt(now);
-        e.setIdleSince(now);
-        if (out.url() != null && !out.url().isBlank()) {
-            e.setCurrentUrl(out.url());
+        if (repo.touchActivity(sessionId, now) == 0) {
+            // 动作确实在页面上执行过（结果照实返回，调用方需要知道这一步点没点上），
+            // 只是不该再把会话写回 READY —— 它正在被回收，或者已经终态了。
+            log.warn("M2 会话 {} 动作已执行，但续期时状态已非 READY（可能正被回收），跳过续期", sessionId);
         }
-        repo.save(e);
+        if (out.url() != null && !out.url().isBlank()) {
+            // current_url 也单独一条定向 UPDATE，同样带 status='READY'，不混回整实体。
+            repo.updateCurrentUrl(sessionId, out.url());
+        }
 
         return new ActDtos.ActResult(out.ok(), req.action(), durationMs,
                 out.pageChanged(), out.staleRef(), out.url(), controlOf(e), errorOf(out));
@@ -586,10 +595,13 @@ public class SessionService {
 
         // 契约 §6 第 4 行：snapshots 续期。放在成功拿到图之后——截不到图已经抛 503 了，
         // 那种情况调用方什么也没得到，不该算"操作过"。
+        //
+        // 同 act：定向 UPDATE，不 save 整个实体。本方法没有 @Transactional，e 是游离实体，
+        // save 是 merge → 全字段 UPDATE，会把这段窗口里 reaper 写下的 STOPPING 冲回 READY。
         Instant now = Instant.now();
-        e.setLastActiveAt(now);
-        e.setIdleSince(now);
-        repo.save(e);
+        if (repo.touchActivity(sessionId, now) == 0) {
+            log.warn("M2 会话 {} 存证帧已落盘，但续期时状态已非 READY（可能正被回收），跳过续期", sessionId);
+        }
 
         return new SnapshotDtos.SnapshotRef(key, store.url(key), capturedAt);
     }

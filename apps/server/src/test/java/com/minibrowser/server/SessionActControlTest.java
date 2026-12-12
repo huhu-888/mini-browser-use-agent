@@ -32,6 +32,7 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 /**
  * 守住 C2 三件套（control / act / snapshots）里**最容易被"顺手优化"掉**的那几条规则。
@@ -287,6 +288,11 @@ class SessionActControlTest {
     @DisplayName("snapshots 存的是永久 key：前缀带 snap-，且带上 label 与步骤号")
     void snapshotWritesPermanentKey() {
         BrowserSessionEntity e = readySession();
+        // 先塞一个"五分钟前"的基准。原来的断言是 isNotNull()，而夹具初始就是 null，
+        // 随便写一下都能过——它证明不了"刷成了当前时间"，更证明不了"真落了库"。
+        Instant baseline = Instant.now().minusSeconds(300);
+        e.setIdleSince(baseline);
+        e.setLastActiveAt(baseline);
         when(worker.snapshot(eq(SESSION), anyInt())).thenReturn(new byte[]{1, 2, 3});
         when(store.put(anyString(), any(), eq("image/jpeg"))).thenReturn("snap-s-1-step-7-s7-uid.jpg");
         when(store.url(anyString())).thenReturn("http://localhost:8080/api/media/snap-s-1-step-7-s7-uid.jpg");
@@ -299,17 +305,60 @@ class SessionActControlTest {
         assertThat(ref.capturedAt()).isGreaterThan(0);
         // 前缀必须带 label：清理任务按 snap- 前缀豁免，而人按 label 找图
         verify(store).put("snap/s-1/step-7-s7", new byte[]{1, 2, 3}, "image/jpeg");
+
         // 契约 ws/v0.1.md §6 第 4 行：snapshots 是四个续期点之一。
-        // 这条断言原来是反的（"存证不该续期"），2026-12-12 按契约改正：
-        // 存证要求调用方主动判断"这一帧值钱"，是操作行为，不是 observe 那种旁观。
-        // 写反的代价不报错：一个"每步存一张证据"的 agent 会在第 600 秒被回收，
-        // 上层收到 SESSION_EXPIRED，而没人能从日志看出是续期点漏了一个。
-        assertThat(e.getIdleSince()).as("存证要续期空闲计时").isNotNull();
-        assertThat(e.getLastActiveAt()).as("存证要刷新活跃时间").isNotNull();
+        // 断言"传给库的那个时间比基准晚"，而不是"实体字段非空"——续期现在是定向 UPDATE，
+        // 实体本来就不会被改，"非空"既证明不了刷新也证明不了落库。
+        ArgumentCaptor<Instant> renewed = ArgumentCaptor.forClass(Instant.class);
+        verify(repo).touchActivity(eq(SESSION), renewed.capture());
+        assertThat(renewed.getValue())
+                .as("存证要续期空闲计时，且用的是当前时间")
+                .isAfter(baseline);
+
+        // 这条才是防回归的重点：createSnapshot 没有 @Transactional，e 是游离实体。
+        // 一旦有人图省事写回 repo.save(e)，就是 merge → 全字段 UPDATE，
+        // 会把并发回收写下的 status=STOPPING 冲回 READY，造出一条浏览器已经没了的幽灵会话。
+        verify(repo, never()).save(any());
+
         // 归属登记：换签接口靠它判断对象属于哪个项目。漏了这一步不会报错，
         // 只会在几天后有人点开回放、要换签时拿到 404。
         verify(store).putAt("snap-s-1-step-7-s7-uid.jpg.own",
                 "s-1".getBytes(java.nio.charset.StandardCharsets.UTF_8), "text/plain");
+    }
+
+    @Test
+    @DisplayName("control 真实转让成功 → 续期：idleSince / lastActiveAt 被推到当前时间")
+    void controlTransferRenewsIdleClock() {
+        BrowserSessionEntity e = readySession();
+        Instant baseline = Instant.now().minusSeconds(300);
+        e.setIdleSince(baseline);
+        e.setLastActiveAt(baseline);
+        when(repo.casControl(eq(SESSION), eq(3), eq("HUMAN"), any())).thenReturn(1);
+
+        service.transferControl(PROJECT, SESSION,
+                new ControlDtos.ControlRequest("HUMAN", 3, "user_takeover"));
+
+        assertThat(e.getLastActiveAt()).as("真的转了控制权才算「控制方动了」").isAfter(baseline);
+        assertThat(e.getIdleSince()).isAfter(baseline);
+    }
+
+    @Test
+    @DisplayName("control 同一 holder 重复请求不续期：网络抖动重发不能给会话无限续命")
+    void controlSameHolderDoesNotRenewIdleClock() {
+        BrowserSessionEntity e = readySession();
+        Instant baseline = Instant.now().minusSeconds(300);
+        e.setIdleSince(baseline);
+        e.setLastActiveAt(baseline);
+
+        service.transferControl(PROJECT, SESSION,
+                new ControlDtos.ControlRequest("AGENT", 3, "agent_handover"));
+
+        // 这条锁的是 transferControl 里的同 holder 早退。一旦有人把续期提到早退之前，
+        // 一个「请求超时 → 客户端重发 control」的循环就能把会话永久续命，
+        // 正好绕过契约 §6 那句"WS 一直连着不是保活理由"。
+        assertThat(e.getIdleSince()).isEqualTo(baseline);
+        assertThat(e.getLastActiveAt()).isEqualTo(baseline);
+        verify(repo, never()).save(any());
     }
 
     @Test

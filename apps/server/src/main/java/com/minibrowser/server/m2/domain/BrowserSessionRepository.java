@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.Collection;
@@ -67,6 +68,59 @@ public interface BrowserSessionRepository extends JpaRepository<BrowserSessionEn
                    @Param("expectedVersion") int expectedVersion,
                    @Param("holder") String holder,
                    @Param("changedAt") Instant changedAt);
+
+    /**
+     * 「这个会话还有人在用」的唯一写法：**一条带 {@code status='READY'} 条件的定向 UPDATE**。
+     *
+     * <p><b>为什么不能写成 {@code repo.save(entity)}</b>：{@code act} 与 {@code createSnapshot}
+     * 刻意不加 {@code @Transactional}（中间要等 worker 的 HTTP，包在事务里等于拿一条数据库连接
+     * 陪等网络），所以那两个方法里的实体是**游离**的，{@code save} 走的是 {@code merge}
+     * → **全字段 UPDATE**。而这两个方法中间隔着一次 worker 调用（几百毫秒到十几秒），
+     * 这段窗口里空闲回收完全可能已经把 {@code status} 置成 {@code STOPPING}。
+     * 全字段 UPDATE 会把它冲回 {@code READY}、顺手清掉 {@code stop_reason}——
+     * 浏览器已经关了，库里却多出一条永远不会更新画面的幽灵会话，调用方随后拿到的是 503
+     * 或者一条不动的画面，而日志上写着"动作成功"。{@code control_version} 被并发转让推走时同理。
+     *
+     * <p>带上 {@code status='READY'} 还有第二个作用：**把"会话还活着"这个判定留在库里**。
+     * 在 Java 里判完再写下去，那个判定在写的一刻就已经过期了。
+     *
+     * <p><b>为什么这里要写 {@code @Transactional} 而 {@link #casControl} 不用</b>：
+     * 那两个的调用方（{@code transferControl} / {@code reapIdle}）本身带事务，这里没有——
+     * {@code act} / {@code createSnapshot} 都是无事务方法，而 {@code @Modifying} 的批量
+     * UPDATE 没有事务会直接抛 {@code TransactionRequiredException}。所以由这个短事务自己兜住：
+     * 一条 UPDATE，提交即结束，锁窗口就是这条语句的时间。
+     *
+     * @return 受影响行数。0 = 会话已不是 READY（被回收 / 正在停止 / 已终态）。
+     *         调用方记一条 warn 就够，**不要重试**——动作已经在页面上真执行过了，重试等于再点一次
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Transactional
+    @Query("""
+            update BrowserSessionEntity b
+               set b.lastActiveAt = :now,
+                   b.idleSince = :now
+             where b.id = :id and b.status = 'READY'
+            """)
+    int touchActivity(@Param("id") String id, @Param("now") Instant now);
+
+    /**
+     * 动作顺带改的 {@code current_url}，**单独一条定向 UPDATE**，理由同 {@link #touchActivity}。
+     *
+     * <p>为什么不和续期合成一条：{@code out.url()} 可能是 null（点一下没跳转就没有新地址），
+     * 而续期每次都要做。合成一条要么多一个 {@code url == null} 的分支，要么在
+     * {@code set b.currentUrl = :url} 时把地址冲成 null——后者会让前端地址栏在下次 act 之后
+     * 自己清空，而没人会想到是"续期那条 SQL 顺手写的"。
+     *
+     * @return 受影响行数，语义同 {@link #touchActivity}
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Transactional
+    @Query("""
+            update BrowserSessionEntity b
+               set b.currentUrl = :url
+             where b.id = :id and b.status = 'READY'
+            """)
+    int updateCurrentUrl(@Param("id") String id, @Param("url") String url);
 
     /**
      * 空闲回收的候选扫描：**状态对、且"看起来已经不动了"**。真正到期没到期由 Java 判。
