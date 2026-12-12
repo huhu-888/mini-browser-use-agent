@@ -90,9 +90,23 @@
 | `auth-invalid-credentials` | 401 | 登录时邮箱或密码错误（服务端不区分这两者，防账号枚举） | 让用户重填；不要自动重试，连续失败提示找回密码（一期不做找回，仅文案提示） |
 | `auth-too-many-attempts` | 429 | 同一来源（IP 或账号）在统计窗口内登录失败次数过多，已被临时限制 | 停止重试，提示用户稍后再试；不要自动重试，也不要用同一账号继续尝试 |
 
+## 服务间鉴权（`serviceAuth`）
+
+`securitySchemes` 现在有两个方案，**不能混用**：
+
+| scheme | 谁用 | 凭据 | 项目上下文 |
+|---|---|---|---|
+| `bearerAuth` | 用户请求（前端 / M5 / M6 以用户身份调） | 用户 JWT（HS256，`JWT_SECRET` 注入） | 只来自 `X-Project-Id`，JWT 里没有 projectId |
+| `serviceAuth` | 内部模块 | 部署期注入的静态服务令牌，header **同样是 `Authorization`** | **不读 `X-Project-Id`**，归属由 `profileId` / `storageRef` 自身绑定 |
+
+- 只允许两个接口用 `serviceAuth`：`reportProfileObservation`（M3 回写登录墙观测）、`redeemStorageRef`（M2 worker 兑换一次性密文）。这两个都改得到 Profile 状态或吐登录态密文，**一旦接受用户 JWT，任何登录用户都能冒充内部模块**。
+- `serviceAuth` 接口的 `403` 含义是「服务令牌的 project scope 与资源归属不一致」，不是「缺 `X-Project-Id`」——缺头在这些接口上不会 403。写契约时别把两码混着说。
+- 服务令牌由部署注入、不许从客户端请求头透传。**签发方与前缀（是否自定义非 `Bearer` 前缀）定稿于 M1 + M3，2026-12-13**；定稿只回写 `serviceAuth.description`，不改结构、不加码。
+- `check.mjs` 已焊死两条：① op 的 `security` 点到 `securitySchemes` 里没有的名字直接红；② `SERVICE_ONLY_OPS` 白名单里的接口必须挂 `serviceAuth`、且不许同时挂 `bearerAuth`。
+
 ## 当前状态
 
-- ✅ 契约自检脚本（零依赖）：`npm run check:contracts` —— 6 条契约声明齐全，operationId 唯一，全部 4xx/5xx 使用 `application/problem+json` 且 schema 为 `$ref ErrorBody` 或其 `allOf` 扩展体（如 `ProfileConflictError`，`allOf[0]=ErrorBody` 且 ≥2 项），`ErrorCode` 与本文码表一致
+- ✅ 契约自检脚本（零依赖）：`npm run check:contracts` —— 6 条契约声明齐全，operationId 唯一，全部 4xx/5xx 使用 `application/problem+json` 且 schema 为 `$ref ErrorBody` 或其 `allOf` 扩展体（如 `ProfileConflictError`，`allOf[0]=ErrorBody` 且 ≥2 项），`ErrorCode` 与本文码表一致，`security` 引用的 scheme 全部有定义
 - ✅ TS 类型生成：`npm run gen:types` —— 支持 `$ref` / `enum`（生成字面量联合）/ `array` / `nullable` / `oneOf` / `allOf`
 - ✅ C2（会话生命周期 8 个操作）+ C4（证据帧 / 回放清单）已合入真源，2026-12-07
 - ✅ C3 事件模型（`RunStatus`/`RunEventType`/`RunFailReason`/`StepErrorCode`/`ActionType`/`TaskEvent`/`RunTaskResponse`）已合入真源，2026-12-08
