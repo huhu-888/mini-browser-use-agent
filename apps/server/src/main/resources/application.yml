@@ -116,3 +116,7 @@ app:
       cleanup-interval-ms: ${OBJECT_STORE_CLEANUP_INTERVAL_MS:3600000}
       # 启动后先等一会儿再扫，避开启动高峰的磁盘 IO 争抢
       cleanup-initial-delay-ms: ${OBJECT_STORE_CLEANUP_INITIAL_DELAY_MS:300000}
+  m4:
+    # M4 只穿过已冻结的 HTTP 契约读取 C2/C3，不 import 其他模块的 Service/Entity。
+    # 默认指向本机同一个 server；接入网关后只改环境变量 M4_CONTRACT_BASE_URL。
+    contract-base-url: ${M4_CONTRACT_BASE_URL:http://localhost:8080/api}
