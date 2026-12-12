@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import PagePlaceholder from '@/components/PagePlaceholder.vue'
+import M2LiveView from '@/views/M2/LiveView.vue'
 
 /**
  * 12 个页面路由一次建齐，与产品方案第 4 章模块边界一一对应。
@@ -14,7 +15,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/tasks/:id', name: 'task-detail', component: PagePlaceholder, props: { title: '任务详情 · 实时浏览器', owner: 'M3 任务主链路' }, meta: { title: '任务详情', module: 'M3' } },
   { path: '/tasks/:id/approval', name: 'approval', component: PagePlaceholder, props: { title: '人工确认', owner: 'M3 任务主链路' }, meta: { title: '人工确认', module: 'M3' } },
   { path: '/tasks/:id/replay', name: 'replay', component: PagePlaceholder, props: { title: '任务回放', owner: 'M4 录制回放与任务产物' }, meta: { title: '回放', module: 'M4' } },
-  { path: '/browsers', name: 'browsers', component: PagePlaceholder, props: { title: '浏览器管理', owner: 'M2 云浏览器基础设施' }, meta: { title: '浏览器', module: 'M2' } },
+  { path: '/browsers', name: 'browsers', component: M2LiveView, meta: { title: '浏览器', module: 'M2' } },
   { path: '/profiles', name: 'profiles', component: PagePlaceholder, props: { title: 'Profile', owner: 'M6 评测中心 + Profile' }, meta: { title: 'Profile', module: 'M6' } },
   { path: '/workflows', name: 'workflows', component: PagePlaceholder, props: { title: '工作流', owner: 'M5 工作流' }, meta: { title: '工作流', module: 'M5' } },
   { path: '/evaluation', name: 'evaluation', component: PagePlaceholder, props: { title: '评测中心', owner: 'M6 评测中心 + Profile' }, meta: { title: '评测', module: 'M6' } },
