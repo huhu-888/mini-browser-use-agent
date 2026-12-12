@@ -194,6 +194,50 @@ for (const name of ['RunTaskRequest', 'TaskSummary', 'TaskDetail']) {
   }
 }
 
+// ---- security scheme 引用：op 上点到的名字必须在 securitySchemes 里定义 ----
+//
+// 为什么焊死：2026-12-12 审《跨模块契约基线》时发现 `security: [{ serviceAuth: [] }]`
+// 是悬空引用——securitySchemes 只有 bearerAuth，这个名字谁都没定义。当时 check.mjs
+// 全绿，因为它只看错误体、码表、事件码，从来没看过 security。悬空的后果不是「文档
+// 不好看」：生成的客户端不知道凭据怎么带，实现方只能自造 header 名，最后两边对不上，
+// 而这种错不报错、不崩，只在联调时表现为 401 一片。
+//
+// 反过来也查一类真事故：服务间接口误用 bearerAuth。`observations` / `redeem` 会改
+// Profile 状态、吐登录态密文，一旦接受用户 JWT，任何登录用户都能冒充内部模块。
+const securitySchemes = spec.components?.securitySchemes ?? {}
+const OPERATIONS_WITH_SECURITY = Object.entries(spec.paths ?? {}).flatMap(([path, item]) =>
+  Object.entries(item)
+    .filter(([method]) => ['get', 'post', 'put', 'patch', 'delete'].includes(method))
+    .map(([method, op]) => ({ where: `${method.toUpperCase()} ${path}`, op })),
+)
+const danglingSchemes = OPERATIONS_WITH_SECURITY.flatMap(({ where, op }) =>
+  (op.security ?? []).flatMap((req) =>
+    Object.keys(req)
+      .filter((name) => !securitySchemes[name])
+      .map((name) => `${where} → ${name}（securitySchemes 里没有）`),
+  ),
+)
+if (danglingSchemes.length > 0) {
+  fail(`security 引用了未定义的 scheme:\n  - ${danglingSchemes.join('\n  - ')}`)
+}
+
+// 服务间接口白名单：只允许 serviceAuth，且不许同时挂 bearerAuth。
+// 新增服务间接口时把 operationId 加进来，并同时确认它不读 X-Project-Id。
+const SERVICE_ONLY_OPS = ['reportProfileObservation', 'redeemStorageRef']
+const wrongServiceAuth = OPERATIONS_WITH_SECURITY.flatMap(({ where, op }) => {
+  if (!SERVICE_ONLY_OPS.includes(op.operationId)) return []
+  const names = (op.security ?? []).flatMap((req) => Object.keys(req))
+  const problems = []
+  if (!names.includes('serviceAuth')) {
+    problems.push(`${op.operationId}（${where}）必须用 serviceAuth，服务间接口不许走用户 JWT`)
+  }
+  if (names.includes('bearerAuth')) {
+    problems.push(`${op.operationId}（${where}）不许同时挂 bearerAuth——用户凭据能冒充内部模块写状态`)
+  }
+  return problems
+})
+if (wrongServiceAuth.length > 0) fail(`服务间接口鉴权不合规:\n  - ${wrongServiceAuth.join('\n  - ')}`)
+
 // ---- 生成物同步：src/types.ts 必须等于「用真源重新生成」的结果 ----
 //
 // 为什么必须逐字比：这是本周唯一反复出现的事故类型。12-09 C5 那份 patch 改完忘了跑
