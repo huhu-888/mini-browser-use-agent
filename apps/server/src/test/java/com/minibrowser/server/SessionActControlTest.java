@@ -298,9 +298,13 @@ class SessionActControlTest {
         assertThat(ref.capturedAt()).isGreaterThan(0);
         // 前缀必须带 label：清理任务按 snap- 前缀豁免，而人按 label 找图
         verify(store).put("snap/s-1/step-7-s7", new byte[]{1, 2, 3}, "image/jpeg");
-        // 存证不是"我在操作会话"，不该续期空闲计时，否则一个只截图不动的会话永远回收不掉
-        assertThat(e.getIdleSince()).as("存证不该改空闲计时").isNull();
-        assertThat(e.getLastActiveAt()).as("存证不该改活跃时间").isNull();
+        // 契约 ws/v0.1.md §6 第 4 行：snapshots 是四个续期点之一。
+        // 这条断言原来是反的（"存证不该续期"），2026-12-12 按契约改正：
+        // 存证要求调用方主动判断"这一帧值钱"，是操作行为，不是 observe 那种旁观。
+        // 写反的代价不报错：一个"每步存一张证据"的 agent 会在第 600 秒被回收，
+        // 上层收到 SESSION_EXPIRED，而没人能从日志看出是续期点漏了一个。
+        assertThat(e.getIdleSince()).as("存证要续期空闲计时").isNotNull();
+        assertThat(e.getLastActiveAt()).as("存证要刷新活跃时间").isNotNull();
     }
 
     @Test

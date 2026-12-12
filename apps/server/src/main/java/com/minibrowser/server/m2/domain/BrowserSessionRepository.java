@@ -67,4 +67,50 @@ public interface BrowserSessionRepository extends JpaRepository<BrowserSessionEn
                    @Param("expectedVersion") int expectedVersion,
                    @Param("holder") String holder,
                    @Param("changedAt") Instant changedAt);
+
+    /**
+     * 空闲回收的候选扫描：**状态对、且"看起来已经不动了"**。真正到期没到期由 Java 判。
+     *
+     * <p><b>为什么不把 {@code idle_since < now() - idle_timeout_seconds} 写进 SQL</b>：
+     * {@code idle_timeout_seconds} 是**每行可配**的（60~3600，见 {@code SessionService.validate}），
+     * PostgreSQL 得写成 {@code idle_since < now() - (idle_timeout_seconds * interval '1 second')}。
+     * 那是 PG 方言：单测不连 PG，换库就炸；而且它把一个纯业务判据藏进了字符串里，
+     * 改阈值的人只看 Java 会漏掉这行。这里退一步——SQL 只做"READY 且 idle_since 早于现在"，
+     * 逐行比 {@code idleSince.plusSeconds(timeout)} 放在 {@code SessionReaper} 里，
+     * 语义一模一样，还能吃到 {@code idx_bs_reclaim (status, idle_since)} 的索引前缀。
+     *
+     * <p>规模天然有界：READY 的行数被 {@code app.m2.max-sessions}（默认 4）框住，
+     * 不存在"扫全表再过滤"的问题。
+     */
+    @Query("""
+            select b from BrowserSessionEntity b
+             where b.status = 'READY'
+               and b.idleSince is not null
+               and b.idleSince < :now
+            """)
+    List<BrowserSessionEntity> findIdleCandidates(@Param("now") Instant now);
+
+    /**
+     * 空闲回收的抢占：READY → STOPPING。**必须是一条带 {@code status='READY'} 条件的 SQL**。
+     *
+     * <p>这是 reaper 与 {@code POST /stop} 之间唯一的仲裁点。写成"先查后改"，两边都会
+     * 认为自己赢了：reaper 正在关浏览器，用户同时点了停止，结果两次 {@code worker.stop}、
+     * 两条 {@code status} 广播、录像清单写两遍。清单覆盖是幂等的，广播不是——
+     * 前端会收到两次"已结束"，而第二次到达时它已经开始重连了。
+     *
+     * <p>和 {@link #casControl} 一样必须 {@code clearAutomatically}：bulk update 绕过
+     * 持久化上下文，不清的话紧跟着的 {@code findById} 会拿回抢占之前那个对象，
+     * 表现为"抢到了，但读出来还是 READY"，然后照着 READY 的分支继续跑。
+     *
+     * @return 1 = 这次由我负责关；0 = 别人先抢到了（用户点了停止、或另一个实例先扫到），
+     *         调用方直接跳过，不重试
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            update BrowserSessionEntity b
+               set b.status = 'STOPPING',
+                   b.stopReason = :reason
+             where b.id = :id and b.status = 'READY'
+            """)
+    int casClaimStop(@Param("id") String id, @Param("reason") String reason);
 }

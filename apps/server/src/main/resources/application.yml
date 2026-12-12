@@ -116,6 +116,15 @@ app:
       cleanup-interval-ms: ${OBJECT_STORE_CLEANUP_INTERVAL_MS:3600000}
       # 启动后先等一会儿再扫，避开启动高峰的磁盘 IO 争抢
       cleanup-initial-delay-ms: ${OBJECT_STORE_CLEANUP_INITIAL_DELAY_MS:300000}
+    # ---- 空闲会话回收（契约 ws/v0.1.md §6「什么算活跃」）----
+    # 阈值本身不在这里配：它是**每行一个**（browser_session.idle_timeout_seconds，
+    # 建会话时可传 60~3600，默认 600）。全局配一个值会把这个能力抹掉。
+    reaper:
+      # 扫一轮的间隔。契约最小阈值 60s，30s 粒度最坏多活半分钟；再密就是拿查询换几秒精度。
+      interval-ms: ${M2_REAPER_INTERVAL_MS:30000}
+      # 启动后先等 60s：启动那一刻 RecordingService 正在做录像恢复扫描，
+      # 回收任务没必要跟它抢连接和磁盘。
+      initial-delay-ms: ${M2_REAPER_INITIAL_DELAY_MS:60000}
   m4:
     # M4 只穿过已冻结的 HTTP 契约读取 C2/C3，不 import 其他模块的 Service/Entity。
     # 默认指向本机同一个 server；接入网关后只改环境变量 M4_CONTRACT_BASE_URL。
