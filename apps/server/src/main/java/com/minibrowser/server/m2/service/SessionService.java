@@ -8,6 +8,7 @@ import com.minibrowser.server.m2.api.ControlDtos;
 import com.minibrowser.server.m2.api.ObservationDtos;
 import com.minibrowser.server.m2.api.SessionDtos;
 import com.minibrowser.server.m2.api.SnapshotDtos;
+import com.minibrowser.server.m2.storage.MediaOwnership;
 import com.minibrowser.server.m2.storage.ObjectStore;
 import com.minibrowser.server.m2.worker.WorkerGateway;
 import com.minibrowser.server.m2.ws.WsCloseCode;
@@ -67,6 +68,7 @@ public class SessionService {
     private final BrowserSessionRepository repo;
     private final WorkerGateway worker;
     private final ObjectStore store;
+    private final MediaOwnership ownership;
     private final ObservationRegistry observations;
     private final RecordingService recordings;
     private final WsConnectionRegistry viewers;
@@ -79,6 +81,7 @@ public class SessionService {
     public SessionService(BrowserSessionRepository repo,
                           WorkerGateway worker,
                           ObjectStore store,
+                          MediaOwnership ownership,
                           ObservationRegistry observations,
                           RecordingService recordings,
                           WsConnectionRegistry viewers,
@@ -90,6 +93,7 @@ public class SessionService {
         this.repo = repo;
         this.worker = worker;
         this.store = store;
+        this.ownership = ownership;
         this.observations = observations;
         this.recordings = recordings;
         this.viewers = viewers;
@@ -313,6 +317,9 @@ public class SessionService {
         if (cap.jpeg() != null && cap.jpeg().length > 0) {
             try {
                 String key = store.put("obs/" + sessionId, cap.jpeg(), "image/jpeg");
+                // 登记归属：换签时靠它判"这个 key 是不是本项目会话产生的"。
+                // 不能靠切 key 里的 sessionId —— 那串自己含 '-'，s-1 与 s-1-x 会串（见 MediaOwnership）。
+                ownership.record(key, sessionId);
                 shot = new ObservationDtos.Screenshot(key, store.url(key), store.urlTtlSeconds(),
                         cap.shotWidth() > 0 ? cap.shotWidth() : cap.viewportWidth(),
                         cap.shotHeight() > 0 ? cap.shotHeight() : cap.viewportHeight(),
@@ -573,6 +580,8 @@ public class SessionService {
         // label/step 只参与命名，M2 不解释它们的含义（契约原文"仅用于命名"）。
         String prefix = "snap/" + sessionId + "/" + objectLabel(req);
         String key = store.put(prefix, jpeg, "image/jpeg");
+        // 存证帧是换签的主要用户（永久保留、几天后复盘时地址早过期了），归属必须先登记。
+        ownership.record(key, sessionId);
         log.info("M2 会话 {} 存证帧 {}（{} 字节，label={}）", sessionId, key, jpeg.length, objectLabel(req));
 
         // 契约 §6 第 4 行：snapshots 续期。放在成功拿到图之后——截不到图已经抛 503 了，

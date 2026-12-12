@@ -23,6 +23,7 @@ import com.minibrowser.server.m2.domain.BrowserSessionRepository;
 import com.minibrowser.server.m2.service.ObservationRegistry;
 import com.minibrowser.server.m2.service.RecordingService;
 import com.minibrowser.server.m2.service.SessionService;
+import com.minibrowser.server.m2.storage.MediaOwnership;
 import com.minibrowser.server.m2.storage.ObjectStore;
 import com.minibrowser.server.m2.worker.WorkerGateway;
 import com.minibrowser.server.m2.ws.WsConnectionRegistry;
@@ -66,7 +67,7 @@ class SessionActControlTest {
         RecordingService recordings = new RecordingService(repo, store,
                 new com.minibrowser.server.m2.recording.RecordingRegistry(store),
                 new ObjectMapper(), 30, 3600, 2);
-        service = new SessionService(repo, worker, store, observations, recordings,
+        service = new SessionService(repo, worker, store, new MediaOwnership(store), observations, recordings,
                 new WsConnectionRegistry(new ObjectMapper(), 8), new ObjectMapper(),
                 4, 70, 85, 300);
     }
@@ -305,6 +306,10 @@ class SessionActControlTest {
         // 上层收到 SESSION_EXPIRED，而没人能从日志看出是续期点漏了一个。
         assertThat(e.getIdleSince()).as("存证要续期空闲计时").isNotNull();
         assertThat(e.getLastActiveAt()).as("存证要刷新活跃时间").isNotNull();
+        // 归属登记：换签接口靠它判断对象属于哪个项目。漏了这一步不会报错，
+        // 只会在几天后有人点开回放、要换签时拿到 404。
+        verify(store).putAt("snap-s-1-step-7-s7-uid.jpg.own",
+                "s-1".getBytes(java.nio.charset.StandardCharsets.UTF_8), "text/plain");
     }
 
     @Test

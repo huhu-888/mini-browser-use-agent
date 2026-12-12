@@ -17,6 +17,7 @@ import com.minibrowser.server.m2.service.ObservationRegistry;
 import com.minibrowser.server.m2.service.RecordingService;
 import com.minibrowser.server.m2.service.SessionReaper;
 import com.minibrowser.server.m2.service.SessionService;
+import com.minibrowser.server.m2.storage.MediaOwnership;
 import com.minibrowser.server.m2.storage.ObjectStore;
 import com.minibrowser.server.m2.worker.WorkerGateway;
 import com.minibrowser.server.m2.ws.WsConnectionRegistry;
@@ -58,7 +59,8 @@ class SessionReaperTest {
 
         RecordingService recordings = new RecordingService(repo, store,
                 new RecordingRegistry(store), new ObjectMapper(), 30, 3600, 2);
-        sessions = new SessionService(repo, worker, store, new ObservationRegistry(), recordings,
+        sessions = new SessionService(repo, worker, store, new MediaOwnership(store),
+                new ObservationRegistry(), recordings,
                 new WsConnectionRegistry(new ObjectMapper(), 8), new ObjectMapper(),
                 4, 70, 85, 300);
         reaper = new SessionReaper(repo, sessions);
