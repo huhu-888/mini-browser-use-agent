@@ -2507,7 +2507,7 @@
         "tags": ["C5 Profile"],
         "operationId": "reportProfileObservation",
         "summary": "C5 运行结果回写（M3 调用，接口自带幂等键 runId/profileVersion/stepIndex）",
-        "description": "服务间接口：M3 在 run 里撞到登录墙（或运行中登出）后回写观测，C5 据此决定要不要把该 Profile 置失效。谁调、走什么身份、失败了怎么办，三句话锁死：\n\n① **谁调**：只有 M3。用户在页面上点出来的登录态变化走 C5 自己的 verify，不走这里。\n② **什么身份**：服务令牌（`serviceAuth`），**不是用户 JWT，也不读 `X-Project-Id`**。归属由 `profileId` 自身绑定；服务令牌只证明「调用方是内部模块」。因此 `403` 的含义是「服务令牌的 project scope 与 `profileId` 归属不一致」，不是缺头、也不是越权 —— 本接口缺 `X-Project-Id` 不会 403。\n③ **失败怎么办**：best-effort。M3 拿不到令牌或调用失败时降级为不上报并打 warn，**不阻塞 run、不改 run 状态**；C5 侧收到 202 也只代表「已接收」。\n\n幂等键是 `runId + profileVersion + stepIndex`，重复提交不改变结果。**只有 `profileVersion == ProfileMeta.currentVersion` 时才允许改 `status`**：旧版本观测只记事件，不许把已经刷新过的新登录态打成 `EXPIRED`。",
+        "description": "服务间接口：M3 在 run 里撞到登录墙（或运行中登出）后回写观测，C5 据此决定要不要把该 Profile 置失效。谁调、走什么身份、失败了怎么办，三句话锁死：\n\n① **谁调**：只有 M3。用户在页面上点出来的登录态变化走 C5 自己的 verify，不走这里。\n② **什么身份**：服务令牌（`serviceAuth`）—— 请求头是 `X-Service-Token: <token>`，**不带 `Authorization`**；**不是用户 JWT，也不读 `X-Project-Id`**。归属由 `profileId` 自身绑定；服务令牌只证明「调用方是内部模块」。因此 `403` 的含义是「服务令牌的 project scope 与 `profileId` 归属不一致」，不是缺头、也不是越权 —— 本接口缺 `X-Project-Id` 不会 403。\n③ **失败怎么办**：best-effort。M3 拿不到令牌或调用失败时降级为不上报并打 warn，**不阻塞 run、不改 run 状态**；C5 侧收到 202 也只代表「已接收」。\n\n幂等键是 `runId + profileVersion + stepIndex`，重复提交不改变结果。**只有 `profileVersion == ProfileMeta.currentVersion` 时才允许改 `status`**：旧版本观测只记事件，不许把已经刷新过的新登录态打成 `EXPIRED`。",
         "security": [
           {
             "serviceAuth": []

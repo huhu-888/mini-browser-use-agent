@@ -238,6 +238,25 @@ const wrongServiceAuth = OPERATIONS_WITH_SECURITY.flatMap(({ where, op }) => {
 })
 if (wrongServiceAuth.length > 0) fail(`服务间接口鉴权不合规:\n  - ${wrongServiceAuth.join('\n  - ')}`)
 
+// 反向：白名单是双向闸门，凡挂了 serviceAuth 的 op 都必须在白名单里。
+//
+// 为什么只查一个方向不够：上面那条查「白名单内的接口必须用 serviceAuth」，管的是
+// 「该用的没用」；反过来「不该用的用了」它一句话都不说——任何人往普通用户接口上
+// 加一个 serviceAuth，CI 全绿，而生成客户端会同时吐出两种凭据注入方式，实现方按
+// 哪个都说得通，最后联通时表现为「用服务令牌能读别人的数据」。这条断言把白名单变
+// 成闭集：新加服务间接口必须同时改 SERVICE_ONLY_OPS，改不动就说明它本不该用服务令牌。
+const OUTSIDE_WHITELIST_SERVICE_AUTH = OPERATIONS_WITH_SECURITY.flatMap(({ where, op }) => {
+  if (SERVICE_ONLY_OPS.includes(op.operationId)) return []
+  const names = (op.security ?? []).flatMap((req) => Object.keys(req))
+  if (!names.includes('serviceAuth')) return []
+  return [`${op.operationId}（${where}）挂了 serviceAuth，但不在 SERVICE_ONLY_OPS 白名单里`]
+})
+if (OUTSIDE_WHITELIST_SERVICE_AUTH.length > 0) {
+  fail(
+    `serviceAuth 只能用于白名单内的服务间接口，其余一律用 bearerAuth:\n  - ${OUTSIDE_WHITELIST_SERVICE_AUTH.join('\n  - ')}\n  若确属服务间接口，请把 operationId 加进 SERVICE_ONLY_OPS，并确认它不读 X-Project-Id`,
+  )
+}
+
 // ---- 生成物同步：src/types.ts 必须等于「用真源重新生成」的结果 ----
 //
 // 为什么必须逐字比：这是本周唯一反复出现的事故类型。12-09 C5 那份 patch 改完忘了跑

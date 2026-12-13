@@ -102,7 +102,7 @@
 - 只允许两个接口用 `serviceAuth`：`reportProfileObservation`（M3 回写登录墙观测）、`redeemStorageRef`（M2 worker 兑换一次性密文）。这两个都改得到 Profile 状态或吐登录态密文，**一旦接受用户 JWT，任何登录用户都能冒充内部模块**。
 - `serviceAuth` 接口的 `403` 含义是「服务令牌的 project scope 与资源归属不一致」，不是「缺 `X-Project-Id`」——缺头在这些接口上不会 403。写契约时别把两码混着说。
 - 服务令牌由部署注入、不许从客户端请求头透传。**走独立 header `X-Service-Token`，不与 `Authorization` 共用**——两个 scheme 都占 `Authorization` 会让生成的客户端代码互相覆盖，服务分支也只能靠令牌前缀猜测分流。令牌字面与环境变量名由 M1 + M3 定稿（2026-12-13），定稿只回写 `serviceAuth.description`，不改结构、不加码。
-- `check.mjs` 已焊死两条：① op 的 `security` 点到 `securitySchemes` 里没有的名字直接红；② `SERVICE_ONLY_OPS` 白名单里的接口必须挂 `serviceAuth`、且不许同时挂 `bearerAuth`。
+- `check.mjs` 已焊死三条：① op 的 `security` 点到 `securitySchemes` 里没有的名字直接红；② `SERVICE_ONLY_OPS` 白名单里的接口必须挂 `serviceAuth`、且不许同时挂 `bearerAuth`；③ **反向**——凡挂了 `serviceAuth` 的 op 都必须在 `SERVICE_ONLY_OPS` 里，白名单外误挂直接红。②管「该用的没用」，③管「不该用的用了」，缺一条就只堵了一半。
 
 ## 当前状态
 
