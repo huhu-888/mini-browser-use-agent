@@ -22,8 +22,11 @@ import org.springframework.security.web.SecurityFilterChain;
  *       POST /api/storage-refs/redeem，从请求头 X-Service-Token 取服务令牌校验。这两个接口的
  *       调用方（M3、browser-worker）没有用户 JWT，放进用户链会在收紧当天返回 401。
  *       服务链不读 Authorization，用户链也不读 X-Service-Token。</li>
- *   <li>@Order(2)：其余路径走 oauth2ResourceServer(jwt())，匿名白名单为 /api/health、
- *       /api/auth/register、/api/auth/login、/api/media/**、/ws/sessions/**。</li>
+ *   <li>@Order(2)：其余路径走 oauth2ResourceServer(jwt())。匿名白名单：/api/health、
+ *       /api/auth/register、/api/auth/login、GET /api/media/**、/ws/sessions/**。
+ *       只放 GET 版 media：GET /media/{key} 的契约是 security: []，地址自带 exp+sig；
+ *       POST /media/{key}/re-sign 继承顶层 bearerAuth，服务端要反查 key 归属，不能匿名。
+ *       /ws/sessions/** 只用于 WS 升级，鉴权由一次性 ticket 完成，不是漏鉴权。</li>
  * </ol>
  * 契约依据：securitySchemes.serviceAuth 为 apiKey / header / X-Service-Token（契约 PR #33）。
  */
