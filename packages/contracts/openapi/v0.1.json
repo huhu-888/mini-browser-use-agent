@@ -5239,7 +5239,7 @@
         "type": "apiKey",
         "in": "header",
         "name": "X-Service-Token",
-        "description": "服务令牌（非用户 JWT）。部署期注入的静态令牌，走**独立 header `X-Service-Token`**，不与用户 JWT 的 `Authorization` 混用：两个 scheme 若都占 `Authorization`，生成的客户端代码会互相覆盖；而共用同一个 header 时，服务分支只能靠令牌前缀猜测分流，前缀不像就退回 JWT 解析，等于把畸形串都放进服务分支。独立 header 下不需要前缀，令牌字面（随机串）由 M1 定。只有两个服务间接口用它：M3 的 POST /profiles/{profileId}/observations（回写登录墙观测）、M2 worker 的 POST /storage-refs/redeem（兑换一次性密文）。**这两个接口都不读 X-Project-Id**：归属由 profileId / storageRef 自身绑定，鉴权只看令牌。令牌在部署时**必须绑定一个 projectId**，该绑定即 403 判定所用的 scope；未绑定时 403 分支不可达，属部署配置错误而非契约留空。用户在不可信进程里拿到服务令牌等于拿到内部写权限，所以只许部署注入，不许由客户端请求头透传。令牌未配置时 M3 降级为不上报并打 warn，不因此让 run 失败。本节锁定四条：**静态、部署注入、独立 header `X-Service-Token`、绑定 projectId**；令牌字面与环境变量名由 M1 + M3 于 2026-12-13 定稿，形态定稿不改结构，只回写 description。"
+        "description": "服务令牌（非用户 JWT）。部署期注入的静态令牌，走**独立 header `X-Service-Token`**，不与用户 JWT 的 `Authorization` 混用：两个 scheme 若都占 `Authorization`，生成的客户端代码会互相覆盖；而共用同一个 header 时，服务分支只能靠令牌前缀猜测分流，前缀不像就退回 JWT 解析，等于把畸形串都放进服务分支。独立 header 下鉴权不需要前缀（`mbs_` 仅是日志标识，不参与分流），令牌字面（随机串）由 M1 定，见本节末。只有两个服务间接口用它：M3 的 POST /profiles/{profileId}/observations（回写登录墙观测）、M2 worker 的 POST /storage-refs/redeem（兑换一次性密文）。**这两个接口都不读 X-Project-Id**：归属由 profileId / storageRef 自身绑定，鉴权只看令牌。令牌在部署时**必须绑定一个 projectId**，该绑定即 403 判定所用的 scope；未绑定时 403 分支不可达，属部署配置错误而非契约留空。用户在不可信进程里拿到服务令牌等于拿到内部写权限，所以只许部署注入，不许由客户端请求头透传。令牌未配置时 M3 降级为不上报并打 warn，不因此让 run 失败。本节锁定四条：**静态、部署注入、独立 header `X-Service-Token`、绑定 projectId**。**令牌字面与环境变量名已于 2026-12-13 定稿**：环境变量为 `SERVICE_TOKEN`（server 与 worker 必须同一个值），字面为 32 字节随机串的 base64url（43 字符）加日志前缀 `mbs_`（共 47 字符）；前缀仅用于日志识别，校验按整串常量时间比较、不解析前缀。形态定稿不改结构。"
       }
     }
   },
