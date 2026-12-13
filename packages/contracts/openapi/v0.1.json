@@ -5236,9 +5236,10 @@
         "description": "HS256 对称签名。密钥由 server 从环境变量 JWT_SECRET 注入，长度不少于 32 字节；仓库内的默认值仅供本机开发，禁止用于任何共享环境。一期不做自动轮换：更换 secret 需重启 server，所有已签发 token 立即失效，用户需重新登录。M1 与各模块部署于同一个 Spring Boot 应用（apps/server），JWT_SECRET 是同一进程共享的一份环境变量，无需跨服务分发；若后续拆分为独立服务，须改为各自配置同名环境变量或由部署平台统一注入。"
       },
       "serviceAuth": {
-        "type": "http",
-        "scheme": "bearer",
-        "description": "服务令牌（非用户 JWT）。部署期注入的静态令牌，header 仍然是 Authorization，与用户 JWT 靠**令牌前缀**区分（前缀字面由 M1 + M3 定稿），不另开 header：过滤器先按前缀分流，`svc_` 之外的串一律走 JWT 解析；**禁止「先按 JWT 解析、失败后再当服务令牌」的兜底**，否则任何畸形串都会进入服务分支。只有两个服务间接口用它：M3 的 POST /profiles/{profileId}/observations（回写登录墙观测）、M2 worker 的 POST /storage-refs/redeem（兑换一次性密文）。**这两个接口都不读 X-Project-Id**：归属由 profileId / storageRef 自身绑定，鉴权只看令牌。令牌在部署时**必须绑定一个 projectId**，该绑定即 403 判定所用的 scope；未绑定时 403 分支不可达，属部署配置错误而非契约留空。用户在不可信进程里拿到服务令牌等于拿到内部写权限，所以只许部署注入，不许由客户端请求头透传。令牌未配置时 M3 降级为不上报并打 warn，不因此让 run 失败。令牌字面（前缀 + 随机串）、环境变量名、worker 侧注入方式由 M1 + M3 于 2026-12-13 定稿；本节只锁「静态、部署注入、Authorization、绑定 projectId」四条，形态定稿不改结构，只回写 description。分流规则见 `docs/对接确认/07-服务令牌形态-一期方向-2026-12-12.md`。"
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Service-Token",
+        "description": "服务令牌（非用户 JWT）。部署期注入的静态令牌，走**独立 header `X-Service-Token`**，不与用户 JWT 的 `Authorization` 混用：两个 scheme 若都占 `Authorization`，生成的客户端代码会互相覆盖；而共用同一个 header 时，服务分支只能靠令牌前缀猜测分流，前缀不像就退回 JWT 解析，等于把畸形串都放进服务分支。独立 header 下不需要前缀，令牌字面（随机串）由 M1 定。只有两个服务间接口用它：M3 的 POST /profiles/{profileId}/observations（回写登录墙观测）、M2 worker 的 POST /storage-refs/redeem（兑换一次性密文）。**这两个接口都不读 X-Project-Id**：归属由 profileId / storageRef 自身绑定，鉴权只看令牌。令牌在部署时**必须绑定一个 projectId**，该绑定即 403 判定所用的 scope；未绑定时 403 分支不可达，属部署配置错误而非契约留空。用户在不可信进程里拿到服务令牌等于拿到内部写权限，所以只许部署注入，不许由客户端请求头透传。令牌未配置时 M3 降级为不上报并打 warn，不因此让 run 失败。本节锁定四条：**静态、部署注入、独立 header `X-Service-Token`、绑定 projectId**；令牌字面与环境变量名由 M1 + M3 于 2026-12-13 定稿，形态定稿不改结构，只回写 description。"
       }
     }
   },
