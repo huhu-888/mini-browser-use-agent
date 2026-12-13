@@ -330,14 +330,14 @@ export interface RunTaskRequest {
   source?: TaskSource
 }
 
-/** run 状态（9 值闭合）。WAITING_HUMAN＝锁在人手上（页面人工接管）；WAITING_CONFIG＝锁已释放，等用户重选 Profile 配置（版本冲突/未验证/登录失效），二者必须分开；WAITING_CONFIRM＝锁仍在 Agent 手上但循环已 park */
+/** run 状态（9 值闭合）。WAITING_HUMAN＝锁在人手上（页面人工接管）；WAITING_CONFIG＝锁已释放、等用户重选 Profile 配置（版本冲突/未验证/登录失效），二者必须分开；WAITING_CONFIRM＝锁仍在 Agent 手上但循环已 park。**2026-12-13 定稿：WAITING_CONFIG 不可自恢复，判为准终态**——进入后没有任何接口能让原 run 带着新 Profile 继续跑（RunDetail 无 profile 字段、无 PATCH /runs、RunTaskRequest 无 taskId），只能由 M3 在锁释放后置 STOPPED；用户重选后**新建 task + run**。前端文案只能是「重选后重新发起 run」，不许写「改了配置继续跑」。上一次用的登录态由 TaskDetail 的创建时快照（profileId/profileVersion）呈现，不回读 Profile 当前版本 */
 export type RunStatus = 'CREATED' | 'QUEUED' | 'RUNNING' | 'WAITING_HUMAN' | 'WAITING_CONFIG' | 'WAITING_CONFIRM' | 'SUCCEEDED' | 'FAILED' | 'STOPPED'
 
 /** C3 事件类型（11 值闭合）。一期不做 SSE，M4 用 GET /runs/{runId}/events 轮询拉增量 */
 export type RunEventType = 'run.created' | 'run.step.start' | 'agent.action' | 'agent.observe' | 'human.takeover' | 'human.return' | 'confirm.request' | 'confirm.resolved' | 'artifact.screenshot' | 'run.waiting_config' | 'run.finished'
 
-/** run 终态失败码（12 值闭合），只出现在 run.finished 的 errorCode。SESSION_EXPIRED＝会话被 M2 空闲回收（600s 无控制方动作，用户可直接重试），与 SESSION_LOST（会话状态冲突/异常）分开：前者是「等太久」，后者是「出问题」，文案与重试策略不同。LOGIN_REQUIRED 对齐 C5：stepIndex=0 的登录态失效计入评测 invalidTasks，不进成功率分母 */
-export type RunFailReason = 'LIMIT_STEPS' | 'LIMIT_TIME' | 'LIMIT_BUDGET' | 'MODEL_ERROR' | 'MODEL_OUTPUT_INVALID' | 'MODEL_THROTTLED' | 'SESSION_LOST' | 'SESSION_EXPIRED' | 'REJECTED_TWICE' | 'USER_STOP' | 'LOGIN_REQUIRED' | 'INTERNAL'
+/** run 终态失败码（13 值闭合），只出现在 run.finished 的 errorCode。SESSION_EXPIRED＝会话被 M2 空闲回收（600s 无控制方动作，用户可直接重试），与 SESSION_LOST（会话状态冲突/异常）分开：前者是「等太久」，后者是「出问题」，文案与重试策略不同。LOGIN_REQUIRED 对齐 C5：stepIndex=0 的登录态失效计入评测 invalidTasks，不进成功率分母。**PROFILE_DELETED（2026-12-13 新增，第 13 值）＝创建会话时 Profile 已是墓碑**（POST /sessions 返回 410、code=profile-deleted），与 LOGIN_REQUIRED 必须分开：登录态失效能靠重登恢复、按 invalidTasks 归因；Profile 被删后重登一百次也不会回来，只能回 /profiles 重选并新建 task + run。二者文案与重试策略不同，禁止互相替代 */
+export type RunFailReason = 'LIMIT_STEPS' | 'LIMIT_TIME' | 'LIMIT_BUDGET' | 'MODEL_ERROR' | 'MODEL_OUTPUT_INVALID' | 'MODEL_THROTTLED' | 'SESSION_LOST' | 'SESSION_EXPIRED' | 'REJECTED_TWICE' | 'USER_STOP' | 'LOGIN_REQUIRED' | 'PROFILE_DELETED' | 'INTERNAL'
 
 /** 单步失败码（5 值闭合），只出现在 agent.observe 的 errorCode。OBSERVATION_STALE＝act 前 observationId 过期（409，动作未执行，可重取观察重试）；SESSION_STATE_CONFLICT＝session 已停/销毁中（409，转终态）；STALE_REF＝动作已执行但元素消失未命中；ACTION_FAILED＝其他执行失败；OBSERVE_FAILED＝观察/截图失败但可继续。**STALE_REF 不并入 OBSERVATION_STALE**：「执行了没打中」与「没执行」的重试策略完全不同 */
 export type StepErrorCode = 'OBSERVATION_STALE' | 'SESSION_STATE_CONFLICT' | 'STALE_REF' | 'ACTION_FAILED' | 'OBSERVE_FAILED'
@@ -361,8 +361,8 @@ export interface TaskEvent {
   action: ActionType | null
   /** 仅 run.finished 非空，是本次 run 的终态 */
   status: RunStatus | null
-  /** 值域按 type 分派：agent.observe→StepErrorCode(5) 那一套；run.finished→RunFailReason(12) 那一套；run.waiting_config→C5 的 profile 三码。同一事件只能取它自己那一套里的码；三套值域互不相交，但 enum 只能校验「值在并集内」，校验不了「这个值配这个 type」——跨套用错靠 switch(type) 分流 + code review 拦，不要指望类型系统。同理禁止做全局字符串匹配：两套命名风格不同（LOGIN_REQUIRED 大写 vs profile-login-required kebab），语义也不同（前者终态、后者可恢复），不可互相替代 */
-  errorCode: 'LIMIT_STEPS' | 'LIMIT_TIME' | 'LIMIT_BUDGET' | 'MODEL_ERROR' | 'MODEL_OUTPUT_INVALID' | 'MODEL_THROTTLED' | 'SESSION_LOST' | 'SESSION_EXPIRED' | 'REJECTED_TWICE' | 'USER_STOP' | 'LOGIN_REQUIRED' | 'INTERNAL' | 'OBSERVATION_STALE' | 'SESSION_STATE_CONFLICT' | 'STALE_REF' | 'ACTION_FAILED' | 'OBSERVE_FAILED' | 'profile-version-conflict' | 'profile-not-verified' | 'profile-login-required' | null
+  /** 值域按 type 分派：agent.observe→StepErrorCode(5) 那一套；run.finished→RunFailReason(13) 那一套；run.waiting_config→C5 的 profile 三码。同一事件只能取它自己那一套里的码；三套值域互不相交，但 enum 只能校验「值在并集内」，校验不了「这个值配这个 type」——跨套用错靠 switch(type) 分流 + code review 拦，不要指望类型系统。同理禁止做全局字符串匹配：两套命名风格不同（LOGIN_REQUIRED 大写 vs profile-login-required kebab），语义也不同（前者终态、后者可恢复），不可互相替代 */
+  errorCode: 'LIMIT_STEPS' | 'LIMIT_TIME' | 'LIMIT_BUDGET' | 'MODEL_ERROR' | 'MODEL_OUTPUT_INVALID' | 'MODEL_THROTTLED' | 'SESSION_LOST' | 'SESSION_EXPIRED' | 'REJECTED_TWICE' | 'USER_STOP' | 'LOGIN_REQUIRED' | 'PROFILE_DELETED' | 'INTERNAL' | 'OBSERVATION_STALE' | 'SESSION_STATE_CONFLICT' | 'STALE_REF' | 'ACTION_FAILED' | 'OBSERVE_FAILED' | 'profile-version-conflict' | 'profile-not-verified' | 'profile-login-required' | null
   /** 已脱敏的人话说明；与 errorCode 同现同缺 */
   errorMessage: string | null
   /** C4 MinIO 对象 key（证据帧，来自 M2 createSnapshot） */
@@ -554,7 +554,7 @@ export interface TaskDetail {
   createdAt: number
   /** 最近一次 run 的完整详情；没有 run 时为 null。M3 直接复用 RunDetail，不另立 RunSummary 造成两套字段 */
   currentRun?: RunDetail | null
-  /** 只带 runId/status/errorCode/createdAt 四个字段，最多 20 条 */
+  /** 只带 runId/status/errorCode/createdAt 四个字段，最多 20 条。**一期恒为单元素**（2026-12-13 补注）：POST /runs 一次同时创建 task 与 run，RunTaskRequest 里没有 taskId，不存在「给已有 task 追加 run」的入口，所以一条 task 永远只有一个 run。数组形态保留是为二期引入按 taskId 重跑时零结构变更，届时才可能多于一条 */
   history?: TaskHistoryItem[]
   source?: TaskSource
 }
