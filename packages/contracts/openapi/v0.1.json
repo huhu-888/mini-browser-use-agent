@@ -272,7 +272,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
           },
           "404": {
-            "description": "对象不存在或已过 24h 生命周期被清理。code = media-not-found",
+            "description": "code = media-not-found，三种成因必须分开写 detail，客户端动作不同：① **key 形状非法**（`{key}` 只有一个 path 变量，必须单段，带 `/` 必然 404）—— 修代码，不是图丢了；② **临时截图（obs- 前缀）超过 24h 被 ObjectStoreJanitor 清理** —— 重新观察，或再 POST /sessions/{sessionId}/snapshots；③ **存证帧/回放帧（snap- / rec- / recf- 前缀）不存在或 key 拼错** —— 查 key 来源，重试无用。存证帧永久留存（`snap-` 在清理豁免前缀里）、回放帧 30 天，二者都不会「过期」，别把 ② 的文案套到 ③ 上。",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } }
           }
         }
@@ -2507,6 +2507,7 @@
         "tags": ["C5 Profile"],
         "operationId": "reportProfileObservation",
         "summary": "C5 运行结果回写（M3 调用，接口自带幂等键 runId/profileVersion/stepIndex）",
+        "description": "服务间接口：M3 在 run 里撞到登录墙（或运行中登出）后回写观测，C5 据此决定要不要把该 Profile 置失效。谁调、走什么身份、失败了怎么办，三句话锁死：\n\n① **谁调**：只有 M3。用户在页面上点出来的登录态变化走 C5 自己的 verify，不走这里。\n② **什么身份**：服务令牌（`serviceAuth`），**不是用户 JWT，也不读 `X-Project-Id`**。归属由 `profileId` 自身绑定；服务令牌只证明「调用方是内部模块」。因此 `403` 的含义是「服务令牌的 project scope 与 `profileId` 归属不一致」，不是缺头、也不是越权 —— 本接口缺 `X-Project-Id` 不会 403。\n③ **失败怎么办**：best-effort。M3 拿不到令牌或调用失败时降级为不上报并打 warn，**不阻塞 run、不改 run 状态**；C5 侧收到 202 也只代表「已接收」。\n\n幂等键是 `runId + profileVersion + stepIndex`，重复提交不改变结果。**只有 `profileVersion == ProfileMeta.currentVersion` 时才允许改 `status`**：旧版本观测只记事件，不许把已经刷新过的新登录态打成 `EXPIRED`。",
         "security": [
           {
             "serviceAuth": []
@@ -2552,7 +2553,7 @@
             }
           },
           "401": {
-            "description": "service token 缺失、过期或无效",
+            "description": "服务令牌缺失、过期或无效。**用户 JWT 在这里一律视为无效**——两类令牌不能互换，否则用户凭据就能冒充内部模块写 Profile 状态",
             "content": {
               "application/problem+json": {
                 "schema": { "$ref": "#/components/schemas/ErrorBody" }
@@ -2560,7 +2561,7 @@
             }
           },
           "403": {
-            "description": "project 不匹配",
+            "description": "服务令牌的 project scope 与 profileId 归属不一致（code = project-mismatch）。scope 取自令牌在部署时绑定的 projectId，**不是 `X-Project-Id`**——本接口不读该头，缺头也不会 403。单项目部署下本分支不会出现；本项目归属取自 Profile 记录，不取自请求。",
             "content": {
               "application/problem+json": {
                 "schema": { "$ref": "#/components/schemas/ErrorBody" }
@@ -2576,7 +2577,7 @@
             }
           },
           "410": {
-            "description": "Profile 已删除",
+            "description": "Profile 已删除（墓碑）。不存在可改的 status，M3 按 best-effort 收尾：不重试、不阻塞 run",
             "content": {
               "application/problem+json": {
                 "schema": { "$ref": "#/components/schemas/ErrorBody" }
@@ -2599,6 +2600,7 @@
         "tags": ["C5 Profile"],
         "operationId": "redeemStorageRef",
         "summary": "C5 worker 兑换密文（一次性、原子消费；ref 在 body，只回密文）",
+        "description": "服务间接口：M2 worker 拿到 `createSession` 里的一次性 `storageRef` 后，用它换回登录态密文并注入自身 browser context。身份走服务令牌（`serviceAuth`），**不是用户 JWT，也不读 `X-Project-Id`**——归属由 `storageRef` 自身绑定。`ref` 只能消费一次：重复兑换无论并发与否一律 `410 storage-ref-consumed`，不返回密文；同一 ref 内不存在「读两次」的用法。",
         "security": [
           {
             "serviceAuth": []
@@ -2630,7 +2632,7 @@
             }
           },
           "401": {
-            "description": "service token 缺失、过期或无效",
+            "description": "服务令牌缺失、过期或无效。用户 JWT 在这里一律视为无效",
             "content": {
               "application/problem+json": {
                 "schema": { "$ref": "#/components/schemas/ErrorBody" }
@@ -5232,6 +5234,11 @@
         "scheme": "bearer",
         "bearerFormat": "JWT",
         "description": "HS256 对称签名。密钥由 server 从环境变量 JWT_SECRET 注入，长度不少于 32 字节；仓库内的默认值仅供本机开发，禁止用于任何共享环境。一期不做自动轮换：更换 secret 需重启 server，所有已签发 token 立即失效，用户需重新登录。M1 与各模块部署于同一个 Spring Boot 应用（apps/server），JWT_SECRET 是同一进程共享的一份环境变量，无需跨服务分发；若后续拆分为独立服务，须改为各自配置同名环境变量或由部署平台统一注入。"
+      },
+      "serviceAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "服务令牌（非用户 JWT）。部署期注入的静态令牌，header 仍然是 Authorization，与用户 JWT 靠**令牌前缀**区分（前缀字面由 M1 + M3 定稿），不另开 header：过滤器先按前缀分流，`svc_` 之外的串一律走 JWT 解析；**禁止「先按 JWT 解析、失败后再当服务令牌」的兜底**，否则任何畸形串都会进入服务分支。只有两个服务间接口用它：M3 的 POST /profiles/{profileId}/observations（回写登录墙观测）、M2 worker 的 POST /storage-refs/redeem（兑换一次性密文）。**这两个接口都不读 X-Project-Id**：归属由 profileId / storageRef 自身绑定，鉴权只看令牌。令牌在部署时**必须绑定一个 projectId**，该绑定即 403 判定所用的 scope；未绑定时 403 分支不可达，属部署配置错误而非契约留空。用户在不可信进程里拿到服务令牌等于拿到内部写权限，所以只许部署注入，不许由客户端请求头透传。令牌未配置时 M3 降级为不上报并打 warn，不因此让 run 失败。令牌字面（前缀 + 随机串）、环境变量名、worker 侧注入方式由 M1 + M3 于 2026-12-13 定稿；本节只锁「静态、部署注入、Authorization、绑定 projectId」四条，形态定稿不改结构，只回写 description。分流规则见 `docs/对接确认/07-服务令牌形态-一期方向-2026-12-12.md`。"
       }
     }
   },
