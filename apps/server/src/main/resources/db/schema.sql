@@ -194,6 +194,194 @@ CREATE INDEX IF NOT EXISTS idx_eval_result_run_failure
 
 
 -- ============================================================================
+-- M3 · 任务与 run（C3 契约的落地版，基于 v0.1.json @ 6949a20）
+-- 兼容性约定同文件头 5 条：JSON 用 VARCHAR(4000)、IDENTITY、无物理外键、
+-- 枚举不加 CHECK、时间用 TIMESTAMP。全部 IF NOT EXISTS 幂等。
+-- 五张表：agent_case / agent_task / agent_run / agent_run_event / agent_run_artifact。
+-- 三处与"直觉设计"不同的地方，先写在前面：
+--   1. 不存 session_status：M2 空闲回收单方面停会话、不回调，落库快照必然过期。
+--      RunDetail.sessionStatus 由 GET /runs/{id} 现查 M2 填，不在本表冗余。
+--   2. 不建对象清理任务：snap- 证据帧由 M2 ObjectStoreJanitor 的豁免前缀永久保留，
+--      obs- 临时帧 24h 清理也归 M2。M3 只有元数据，没有也不该有第二个删除源。
+--   3. evidence_retention_until 是 M4 展示判断字段，不是删除触发器（见该列注释）。
+-- ============================================================================
+
+-- 案例库：首页模板（GET /cases 的唯一数据来源）。
+-- 只读配置型数据，总数 < 50，不分页；只有 enabled=true 的下发。
+CREATE TABLE IF NOT EXISTS agent_case (
+  id                VARCHAR(64)   NOT NULL,
+  -- 稳定业务标识（如 cheapest-product），前端据它做图标映射，不随标题改
+  code              VARCHAR(64)   NOT NULL,
+  title             VARCHAR(120)  NOT NULL,
+  description       VARCHAR(300),
+  start_url         TEXT          NOT NULL,
+  -- 目标模板，{{key}} 占位由前端用 params 替换（契约明确分工，M3 不渲染）
+  goal_template     TEXT          NOT NULL,
+  -- CaseParam[] 的 JSON：{key,label,type,defaultValue,required,options}
+  -- 不进 JSONB（约定 ①），H2 建不出来
+  params            VARCHAR(4000),
+  icon              VARCHAR(32),
+  sort_order        INT           NOT NULL DEFAULT 0,
+  enabled           BOOLEAN       NOT NULL DEFAULT TRUE,
+  created_at        TIMESTAMP     NOT NULL,
+  CONSTRAINT pk_agent_case PRIMARY KEY (id),
+  CONSTRAINT uq_agent_case_code UNIQUE (code)
+);
+
+-- GET /cases：WHERE enabled = TRUE ORDER BY sort_order, code
+CREATE INDEX IF NOT EXISTS idx_acase_enabled ON agent_case (enabled, sort_order);
+
+
+-- 任务主表：一次「提交任务」一行。task 是容器，状态取自它最近一次 run（不冗余，见设计文档 §五-①）
+CREATE TABLE IF NOT EXISTS agent_task (
+  id                VARCHAR(36)   NOT NULL,
+  project_id        VARCHAR(64)   NOT NULL,
+  title             VARCHAR(200)  NOT NULL,
+  -- TEXT 而不是 VARCHAR(2000)：goal 契约上限 2000，但 M5 模板渲染、C6 用例注入都可能更长
+  goal              TEXT          NOT NULL,
+  start_url         TEXT          NOT NULL,
+  case_id           VARCHAR(64),
+  -- 创建时从 RunTaskRequest 快照下来的 Profile 身份，此后不随 Profile 变化
+  profile_id        VARCHAR(64),
+  profile_version   INT,
+  -- MANUAL | WORKFLOW | EVAL。不进 CHECK：TaskSource 加值要改表就违反约定 ④
+  source            VARCHAR(16)   NOT NULL DEFAULT 'MANUAL',
+  -- 最近一次 run。TaskSummary.currentRunId 直接读它，列表页靠它 join 出状态
+  current_run_id    VARCHAR(36),
+  created_by        VARCHAR(64),
+  created_at        TIMESTAMP     NOT NULL,
+  CONSTRAINT pk_agent_task PRIMARY KEY (id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_at_project_created ON agent_task (project_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_at_project_title ON agent_task (project_id, title);
+
+
+-- run 主表：一个 run 一行，字段与 RunDetail 一一对应（sessionStatus 除外，见文件头）
+CREATE TABLE IF NOT EXISTS agent_run (
+  id                        VARCHAR(36)   NOT NULL,
+  task_id                   VARCHAR(36)   NOT NULL,
+  -- 冗余：按项目统计/隔离不 join task
+  project_id                VARCHAR(64)   NOT NULL,
+  -- 9 值：CREATED/QUEUED/RUNNING/WAITING_HUMAN/WAITING_CONFIG/WAITING_CONFIRM/SUCCEEDED/FAILED/STOPPED
+  status                    VARCHAR(24)   NOT NULL DEFAULT 'CREATED',
+  -- QUEUED 阶段尚未建会话时为 null，终态后永久保留（M4 回放页据它取 C4 录像）
+  session_id                VARCHAR(36),
+  -- 控制锁 CAS 版本。confirm/takeover/return 都拿它比对，不符返 409
+  control_version           INT           NOT NULL DEFAULT 0,
+  -- 同一动作被驳回次数（confirm decision=reject 时 +1），达阈值转 FAILED
+  reject_count              SMALLINT      NOT NULL DEFAULT 0,
+  -- JPA @Version 乐观锁，防并发覆盖；与 control_version 不是一回事（不外传）
+  version                   BIGINT        NOT NULL DEFAULT 0,
+  steps_used                INT           NOT NULL DEFAULT 0,
+  max_steps                 INT           NOT NULL,
+  budget_tokens             INT           NOT NULL,
+  tokens_used               INT           NOT NULL DEFAULT 0,
+  -- = input_tokens + output_tokens；cached_tokens 是 input 的子集，不重复加
+  input_tokens              INT           NOT NULL DEFAULT 0,
+  cached_tokens             INT           NOT NULL DEFAULT 0,
+  output_tokens             INT           NOT NULL DEFAULT 0,
+  duration_ms               INT,
+  -- Agent 产出的结构化结果（object）。超长时截断并置 truncated
+  result                    VARCHAR(4000),
+  result_truncated          BOOLEAN       NOT NULL DEFAULT FALSE,
+  result_summary            VARCHAR(512),
+  -- 值域 RunFailReason（13 值，6949a20 已含 PROFILE_DELETED）。不进 CHECK，加值零改动
+  error_code                VARCHAR(32),
+  error_message             VARCHAR(512),
+  failure_seq               INT,
+  -- 6949a20 已把 WAITING_CONFIG 判为准终态，收敛动作固定 NEW_RUN
+  resume_action             VARCHAR(16),
+  -- StopRunRequest.reason：user | system | deadline
+  stop_reason               VARCHAR(16),
+  started_at                TIMESTAMP,
+  -- createdAt + deadlineSeconds，与 M2 的 idleTimeoutSeconds 是两个概念
+  deadline_at               TIMESTAMP,
+  finished_at               TIMESTAMP,
+  -- 终态写入 = max(finishedAt + EVIDENCE_RETENTION_DAYS(30d), 全部产物 retentionUntil 最大值)。
+  -- 【不是删除触发器】M4 用它判断证据是否还在；对象删除权唯一在 M2 ObjectStoreJanitor：
+  -- snap- 永久豁免、obs- 24h、rec-/recf- 30d。M3 不建第二个 janitor，避免双删除源。
+  evidence_retention_until  TIMESTAMP,
+  created_at                TIMESTAMP     NOT NULL,
+  CONSTRAINT pk_agent_run PRIMARY KEY (id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ar_task_created ON agent_run (task_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ar_project_created ON agent_run (project_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ar_project_status  ON agent_run (project_id, status);
+
+-- 超时扫描：非终态 run 的 deadline_at 到期要置 FAILED(LIMIT_TIME)。
+-- 也是 M2 空闲回收后 run 的兜底感知路径之一（另一条是下一步 act 拿 404/409 映射 SESSION_EXPIRED）
+CREATE INDEX IF NOT EXISTS idx_ar_status_deadline ON agent_run (status, deadline_at);
+
+
+-- 事件表：run 的完整轨迹。M4 回放、失败定位、WS 补发都读它
+CREATE TABLE IF NOT EXISTS agent_run_event (
+  id             BIGINT GENERATED BY DEFAULT AS IDENTITY NOT NULL,
+  run_id         VARCHAR(36)  NOT NULL,
+  -- run 内单调递增，从 1 起。M4 的 failureSeq 指向它
+  seq            INT          NOT NULL,
+  -- 契约 TaskEvent.ts：服务器 UTC 毫秒。点击定位必须用 agent.action 的 ts
+  ts_utc_ms      BIGINT       NOT NULL,
+  -- 11 值：run.created / run.step.start / agent.action / agent.observe /
+  -- human.takeover / human.return / confirm.request / confirm.resolved /
+  -- artifact.screenshot / run.waiting_config / run.finished
+  type           VARCHAR(32)  NOT NULL,
+  actor          VARCHAR(16)  NOT NULL,
+  step           INT,
+  action         VARCHAR(4000),
+  status         VARCHAR(24),
+  -- 按 type 分派：agent.observe→StepErrorCode(5)；run.finished→RunFailReason(13)
+  error_code     VARCHAR(32),
+  error_message  VARCHAR(512),
+  -- C4 MinIO 对象 key（证据帧，来自 M2 createSnapshot）
+  screenshot_key VARCHAR(512),
+  -- 不在此重复 errorCode/errorMessage/screenshotKey（契约明令），三者独立成列
+  payload        VARCHAR(4000),
+  CONSTRAINT pk_agent_run_event PRIMARY KEY (id),
+  CONSTRAINT uq_are_run_seq UNIQUE (run_id, seq)
+);
+
+CREATE INDEX IF NOT EXISTS idx_are_run_seq ON agent_run_event (run_id, seq);
+
+
+-- 产物表：C4 的对象存储清单（截图 / 录像）
+CREATE TABLE IF NOT EXISTS agent_run_artifact (
+  id              BIGINT GENERATED BY DEFAULT AS IDENTITY NOT NULL,
+  run_id          VARCHAR(36)  NOT NULL,
+  -- 产出该产物的那个事件 seq。GET /artifacts?afterSeq= 直接按它分页
+  seq             INT          NOT NULL,
+  -- SCREENSHOT | VIDEO（RunArtifact.kind 2 值）
+  kind            VARCHAR(16)  NOT NULL,
+  step            INT,
+  artifact_key    VARCHAR(512) NOT NULL,
+  file_name       VARCHAR(256) NOT NULL,
+  mime_type       VARCHAR(64)  NOT NULL,
+  size_bytes      BIGINT       NOT NULL,
+  width           INT,
+  height          INT,
+  -- 代理路径（GET /runs/{runId}/artifacts/content 302 用）
+  content_path    VARCHAR(512) NOT NULL,
+  -- 契约 RunArtifact.ts（12 字段里原本就有），不是额外加的列
+  ts_utc_ms       BIGINT       NOT NULL,
+  -- TRUE = snap- 证据帧：retention_until 恒 NULL（永久），由 M2 janitor 豁免前缀保证；
+  -- FALSE = obs- 临时帧：retention_until = created + 24h，由 M2 janitor 删除。
+  -- M3 只用这个标记派生 RunDetail.evidenceScreenshots，不执行任何删除。
+  is_evidence     BOOLEAN      NOT NULL DEFAULT FALSE,
+  -- 上面对应哪种删除档位；snap- 为 NULL 表示永久
+  retention_until TIMESTAMP,
+  CONSTRAINT pk_agent_run_artifact PRIMARY KEY (id),
+  -- 唯一键用 artifact_key（对象存储 key 天然全局唯一），不用 (run_id, seq, kind)：
+  -- 同一次 observe 可产出多张同 seq 同 kind 的图
+  CONSTRAINT uq_ara_key UNIQUE (artifact_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ara_run_seq ON agent_run_artifact (run_id, seq);
+CREATE INDEX IF NOT EXISTS idx_ara_run_kind ON agent_run_artifact (run_id, kind);
+CREATE INDEX IF NOT EXISTS idx_ara_run_evidence ON agent_run_artifact (run_id, is_evidence);
+
+
+-- ============================================================================
 -- M5 工作流 · 建表脚本（模板 / 运行记录两体分离）
 -- 遵守本文件头部 5 条约束：JSON 用 VARCHAR(4000)、IDENTITY、无物理外键、
 -- 枚举不加 CHECK、时间用 TIMESTAMP。全部 IF NOT EXISTS 幂等。
