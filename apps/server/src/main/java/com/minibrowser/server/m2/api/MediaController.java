@@ -1,10 +1,13 @@
 package com.minibrowser.server.m2.api;
 
+import com.minibrowser.server.m2.service.MediaService;
 import com.minibrowser.server.m2.storage.ObjectStore;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -20,15 +23,22 @@ import org.springframework.web.bind.annotation.RestController;
  *
  * <p>**没有签名就没有授权，且不可续**：签名里绑定了 key 和过期时刻，改 key、改时间都会 403。
  * 过期了怎么办？契约已经写好了——重新观察，或调 {@code /snapshots}，拿一条新地址。
+ *
+ * <p><b>本类里唯一需要 {@code X-Project-Id} 的是 {@code /re-sign}</b>，这个不对称是刻意的：
+ * 读对象时"地址本身即凭证"（有签名就说明是服务端签出去的），而换签是**再签一次**，
+ * 服务端必须重新确认"你有资格要这个对象的地址"。不判项目的话，任何人捡到一个别人的 key
+ * 就能无限续命——那和"地址永不过期"没有区别。
  */
 @RestController
 @RequestMapping("/api/media")
 public class MediaController {
 
     private final ObjectStore store;
+    private final MediaService media;
 
-    public MediaController(ObjectStore store) {
+    public MediaController(ObjectStore store, MediaService media) {
         this.store = store;
+        this.media = media;
     }
 
     /**
@@ -70,5 +80,35 @@ public class MediaController {
                 .header("Cache-Control", "private, max-age=" + store.urlTtlSeconds() + ", no-transform")
                 .header("Content-Disposition", "inline")
                 .body(body);
+    }
+
+    /**
+     * 换签：给一个**已经存在**的对象再要一条 300 秒有效的新地址。
+     *
+     * <p>契约：{@code POST /media/{key}/re-sign}，tag 是 C4 产物，<b>实现归 M2</b>——
+     * 签名密钥与对象 key 都在 M2 手里。
+     *
+     * <p>为什么这个接口返回 200 而不是 201：它没有创建任何东西，只是重算了一次签名。
+     * 用 201 会让人以为多了一个对象，"过期了重调就行"这句话也就变得可疑了。
+     *
+     * <p>业务判断全在 {@link MediaService}，这里只做"取头 + 转发"，和 SessionController 一个规矩。
+     */
+    @PostMapping("/{key}/re-sign")
+    public MediaDtos.MediaUrl reSign(
+            @RequestHeader(value = "X-Project-Id", required = false) String projectId,
+            @PathVariable String key) {
+        return media.reSign(requireProject(projectId), key);
+    }
+
+    /**
+     * 缺头返 403 而不是 400，与 SessionController 的口径一致：对客户端来说
+     * "没资格"和"没带资格"是同一件事，而 400 会把他引去改请求体。
+     */
+    private static String requireProject(String projectId) {
+        if (projectId == null || projectId.isBlank()) {
+            throw new ApiException(403, "project-mismatch",
+                    "缺少 X-Project-Id 请求头。换签要判断对象归属，没有这个头无法判断");
+        }
+        return projectId;
     }
 }

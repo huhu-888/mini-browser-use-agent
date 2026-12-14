@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.Collection;
@@ -67,4 +68,103 @@ public interface BrowserSessionRepository extends JpaRepository<BrowserSessionEn
                    @Param("expectedVersion") int expectedVersion,
                    @Param("holder") String holder,
                    @Param("changedAt") Instant changedAt);
+
+    /**
+     * 「这个会话还有人在用」的唯一写法：**一条带 {@code status='READY'} 条件的定向 UPDATE**。
+     *
+     * <p><b>为什么不能写成 {@code repo.save(entity)}</b>：{@code act} 与 {@code createSnapshot}
+     * 刻意不加 {@code @Transactional}（中间要等 worker 的 HTTP，包在事务里等于拿一条数据库连接
+     * 陪等网络），所以那两个方法里的实体是**游离**的，{@code save} 走的是 {@code merge}
+     * → **全字段 UPDATE**。而这两个方法中间隔着一次 worker 调用（几百毫秒到十几秒），
+     * 这段窗口里空闲回收完全可能已经把 {@code status} 置成 {@code STOPPING}。
+     * 全字段 UPDATE 会把它冲回 {@code READY}、顺手清掉 {@code stop_reason}——
+     * 浏览器已经关了，库里却多出一条永远不会更新画面的幽灵会话，调用方随后拿到的是 503
+     * 或者一条不动的画面，而日志上写着"动作成功"。{@code control_version} 被并发转让推走时同理。
+     *
+     * <p>带上 {@code status='READY'} 还有第二个作用：**把"会话还活着"这个判定留在库里**。
+     * 在 Java 里判完再写下去，那个判定在写的一刻就已经过期了。
+     *
+     * <p><b>为什么这里要写 {@code @Transactional} 而 {@link #casControl} 不用</b>：
+     * 那两个的调用方（{@code transferControl} / {@code reapIdle}）本身带事务，这里没有——
+     * {@code act} / {@code createSnapshot} 都是无事务方法，而 {@code @Modifying} 的批量
+     * UPDATE 没有事务会直接抛 {@code TransactionRequiredException}。所以由这个短事务自己兜住：
+     * 一条 UPDATE，提交即结束，锁窗口就是这条语句的时间。
+     *
+     * @return 受影响行数。0 = 会话已不是 READY（被回收 / 正在停止 / 已终态）。
+     *         调用方记一条 warn 就够，**不要重试**——动作已经在页面上真执行过了，重试等于再点一次
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Transactional
+    @Query("""
+            update BrowserSessionEntity b
+               set b.lastActiveAt = :now,
+                   b.idleSince = :now
+             where b.id = :id and b.status = 'READY'
+            """)
+    int touchActivity(@Param("id") String id, @Param("now") Instant now);
+
+    /**
+     * 动作顺带改的 {@code current_url}，**单独一条定向 UPDATE**，理由同 {@link #touchActivity}。
+     *
+     * <p>为什么不和续期合成一条：{@code out.url()} 可能是 null（点一下没跳转就没有新地址），
+     * 而续期每次都要做。合成一条要么多一个 {@code url == null} 的分支，要么在
+     * {@code set b.currentUrl = :url} 时把地址冲成 null——后者会让前端地址栏在下次 act 之后
+     * 自己清空，而没人会想到是"续期那条 SQL 顺手写的"。
+     *
+     * @return 受影响行数，语义同 {@link #touchActivity}
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Transactional
+    @Query("""
+            update BrowserSessionEntity b
+               set b.currentUrl = :url
+             where b.id = :id and b.status = 'READY'
+            """)
+    int updateCurrentUrl(@Param("id") String id, @Param("url") String url);
+
+    /**
+     * 空闲回收的候选扫描：**状态对、且"看起来已经不动了"**。真正到期没到期由 Java 判。
+     *
+     * <p><b>为什么不把 {@code idle_since < now() - idle_timeout_seconds} 写进 SQL</b>：
+     * {@code idle_timeout_seconds} 是**每行可配**的（60~3600，见 {@code SessionService.validate}），
+     * PostgreSQL 得写成 {@code idle_since < now() - (idle_timeout_seconds * interval '1 second')}。
+     * 那是 PG 方言：单测不连 PG，换库就炸；而且它把一个纯业务判据藏进了字符串里，
+     * 改阈值的人只看 Java 会漏掉这行。这里退一步——SQL 只做"READY 且 idle_since 早于现在"，
+     * 逐行比 {@code idleSince.plusSeconds(timeout)} 放在 {@code SessionReaper} 里，
+     * 语义一模一样，还能吃到 {@code idx_bs_reclaim (status, idle_since)} 的索引前缀。
+     *
+     * <p>规模天然有界：READY 的行数被 {@code app.m2.max-sessions}（默认 4）框住，
+     * 不存在"扫全表再过滤"的问题。
+     */
+    @Query("""
+            select b from BrowserSessionEntity b
+             where b.status = 'READY'
+               and b.idleSince is not null
+               and b.idleSince < :now
+            """)
+    List<BrowserSessionEntity> findIdleCandidates(@Param("now") Instant now);
+
+    /**
+     * 空闲回收的抢占：READY → STOPPING。**必须是一条带 {@code status='READY'} 条件的 SQL**。
+     *
+     * <p>这是 reaper 与 {@code POST /stop} 之间唯一的仲裁点。写成"先查后改"，两边都会
+     * 认为自己赢了：reaper 正在关浏览器，用户同时点了停止，结果两次 {@code worker.stop}、
+     * 两条 {@code status} 广播、录像清单写两遍。清单覆盖是幂等的，广播不是——
+     * 前端会收到两次"已结束"，而第二次到达时它已经开始重连了。
+     *
+     * <p>和 {@link #casControl} 一样必须 {@code clearAutomatically}：bulk update 绕过
+     * 持久化上下文，不清的话紧跟着的 {@code findById} 会拿回抢占之前那个对象，
+     * 表现为"抢到了，但读出来还是 READY"，然后照着 READY 的分支继续跑。
+     *
+     * @return 1 = 这次由我负责关；0 = 别人先抢到了（用户点了停止、或另一个实例先扫到），
+     *         调用方直接跳过，不重试
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            update BrowserSessionEntity b
+               set b.status = 'STOPPING',
+                   b.stopReason = :reason
+             where b.id = :id and b.status = 'READY'
+            """)
+    int casClaimStop(@Param("id") String id, @Param("reason") String reason);
 }

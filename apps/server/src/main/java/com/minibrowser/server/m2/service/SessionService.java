@@ -8,6 +8,7 @@ import com.minibrowser.server.m2.api.ControlDtos;
 import com.minibrowser.server.m2.api.ObservationDtos;
 import com.minibrowser.server.m2.api.SessionDtos;
 import com.minibrowser.server.m2.api.SnapshotDtos;
+import com.minibrowser.server.m2.storage.MediaOwnership;
 import com.minibrowser.server.m2.storage.ObjectStore;
 import com.minibrowser.server.m2.worker.WorkerGateway;
 import com.minibrowser.server.m2.ws.WsCloseCode;
@@ -54,9 +55,20 @@ public class SessionService {
     /** 占着 worker 的状态。容量判断只看这几个，终态不占资源。 */
     private static final List<String> OCCUPYING = List.of("CREATING", "READY", "STOPPING");
 
+    /**
+     * 空闲回收写进 {@code stop_reason} 的值。
+     *
+     * <p>契约里 {@code stop_reason} 没有枚举约束（DDL 是 {@code VARCHAR(24)}），
+     * 所以这是 M2 自己的内部约定，**不进 openapi**。值取 {@code IDLE_TIMEOUT}
+     * 而不是 {@code idle}：以后要按它做统计（"每天有多少会话是空闲掉的"）时，
+     * 全大写常量比小写枚举更容易被 grep 到，也不容易和日志里的自然语言混在一起。
+     */
+    public static final String STOP_REASON_IDLE = "IDLE_TIMEOUT";
+
     private final BrowserSessionRepository repo;
     private final WorkerGateway worker;
     private final ObjectStore store;
+    private final MediaOwnership ownership;
     private final ObservationRegistry observations;
     private final RecordingService recordings;
     private final WsConnectionRegistry viewers;
@@ -69,6 +81,7 @@ public class SessionService {
     public SessionService(BrowserSessionRepository repo,
                           WorkerGateway worker,
                           ObjectStore store,
+                          MediaOwnership ownership,
                           ObservationRegistry observations,
                           RecordingService recordings,
                           WsConnectionRegistry viewers,
@@ -80,6 +93,7 @@ public class SessionService {
         this.repo = repo;
         this.worker = worker;
         this.store = store;
+        this.ownership = ownership;
         this.observations = observations;
         this.recordings = recordings;
         this.viewers = viewers;
@@ -183,6 +197,55 @@ public class SessionService {
         e.setStopReason("api");
         repo.save(e);
 
+        completeStop(e);
+    }
+
+    /**
+     * 空闲回收的入口。**只有 {@code SessionReaper} 调它**，Controller 不许调。
+     *
+     * <p><b>为什么不能直接复用 {@link #stop}</b>：那个方法要 projectId 去做归属校验，
+     * 而 reaper 是跨项目扫库的，手里只有 sessionId；更要紧的是 {@code stop_reason}
+     * 必须是 {@code IDLE_TIMEOUT}——这是运维唯一能区分"用户关的"和"系统收的"的字段。
+     * 如果回收也写 {@code api}，出问题时翻库看到一片 api，会以为是有人在批量调停止接口。
+     *
+     * <p><b>为什么先 CAS 而不是先读状态</b>：读出来的 READY 在下一行就可能不是了。
+     * 抢占必须是一条带 {@code status='READY'} 条件的 update（见
+     * {@link BrowserSessionRepository#casClaimStop}），否则和用户手动 stop 撞车时
+     * 会关两次浏览器、广播两次终态。
+     *
+     * @return true = 这一次确实由本方法回收；false = 状态已被别人改走（用户抢先 stop、
+     *         另一个实例先扫到、或行已被删），调用方当作无事发生，不重试
+     */
+    @Transactional
+    public boolean reapIdle(String sessionId) {
+        if (repo.casClaimStop(sessionId, STOP_REASON_IDLE) == 0) {
+            return false;
+        }
+        BrowserSessionEntity e = repo.findById(sessionId).orElse(null);
+        if (e == null) {
+            // 抢到状态却查不到行：只可能是这一秒里有人手工删了库。记一行、跳过，
+            // 不要让一个脏行把整轮回收卡死（reaper 是循环调用，抛异常就整批停）。
+            log.warn("M2 会话 {} 已置 STOPPING 但查不到记录，跳过收尾", sessionId);
+            return false;
+        }
+        log.info("M2 会话 {} 空闲超过 {}s（stop_reason={}），开始回收",
+                sessionId, e.getIdleTimeoutSeconds(), STOP_REASON_IDLE);
+        completeStop(e);
+        return true;
+    }
+
+    /**
+     * 从 STOPPING 走到 STOPPED 的那一段。{@link #stop} 与 {@link #reapIdle} 共用。
+     *
+     * <p>**抽出来是因为回收必须和手动停止走同一条收尾路径**。复制一份到 reaper 里，
+     * 两周后一定会出现"手动停止会写清单、空闲回收不写"这种分叉，而分叉只在
+     * 某次演示前一天才被发现。
+     *
+     * <p>方法内每一步的顺序都不能改，理由逐条写在下面（原本就在 {@code stop} 里）。
+     */
+    private void completeStop(BrowserSessionEntity e) {
+        String sessionId = e.getId();
+
         // 录像先断流、再关浏览器。顺序反了的话，关进程那一两秒里还会冒出新帧，
         // 它们既不在清单里、又会让 frameCount 和 frames.length 对不上。
         recordings.freeze(sessionId);
@@ -254,6 +317,9 @@ public class SessionService {
         if (cap.jpeg() != null && cap.jpeg().length > 0) {
             try {
                 String key = store.put("obs/" + sessionId, cap.jpeg(), "image/jpeg");
+                // 登记归属：换签时靠它判"这个 key 是不是本项目会话产生的"。
+                // 不能靠切 key 里的 sessionId —— 那串自己含 '-'，s-1 与 s-1-x 会串（见 MediaOwnership）。
+                ownership.record(key, sessionId);
                 shot = new ObservationDtos.Screenshot(key, store.url(key), store.urlTtlSeconds(),
                         cap.shotWidth() > 0 ? cap.shotWidth() : cap.viewportWidth(),
                         cap.shotHeight() > 0 ? cap.shotHeight() : cap.viewportHeight(),
@@ -350,6 +416,16 @@ public class SessionService {
         }
 
         BrowserSessionEntity fresh = load(projectId, sessionId);
+
+        // 契约 ws/v0.1.md §6 第 3 行：POST /control 是续期点之一。
+        // **只在 CAS 真的改动时续期**，同 holder 的重复请求在上面就 return 了——那不算
+        // "控制方动了"。否则一个「网络抖动 → 重发 control」的循环，就能把会话永久续命，
+        // 正好绕过契约 §6 那句"我 WS 一直连着不是保活理由"。
+        Instant renewedAt = Instant.now();
+        fresh.setLastActiveAt(renewedAt);
+        fresh.setIdleSince(renewedAt);
+        repo.save(fresh);
+
         log.info("M2 会话 {} 控制权 {} -> {}，version={}，reason={}",
                 sessionId, e.getControlHolder(), fresh.getControlHolder(),
                 fresh.getControlVersion(), req.reason());
@@ -452,13 +528,22 @@ public class SessionService {
 
         // act 是"人/agent 在动这个页面"，算活跃，续期空闲计时。
         // 这跟 observe 不续期不矛盾：看一眼不等于在用，动一下才算。
+        //
+        // **必须用定向 UPDATE，不能 repo.save(e)**：本方法没有 @Transactional，e 是游离实体，
+        // save 走 merge → 全字段 UPDATE。而上面那次 worker.act 花了多久是不确定的（几百毫秒到
+        // 十几秒），这段时间里 reaper 完全可能已经把 status 写成 STOPPING 并关掉了浏览器。
+        // 全字段 UPDATE 会把它冲回 READY、清掉 stop_reason —— 库里多一条幽灵会话，
+        // 浏览器却已经没了。理由的完整版在 BrowserSessionRepository#touchActivity 上。
         Instant now = Instant.now();
-        e.setLastActiveAt(now);
-        e.setIdleSince(now);
-        if (out.url() != null && !out.url().isBlank()) {
-            e.setCurrentUrl(out.url());
+        if (repo.touchActivity(sessionId, now) == 0) {
+            // 动作确实在页面上执行过（结果照实返回，调用方需要知道这一步点没点上），
+            // 只是不该再把会话写回 READY —— 它正在被回收，或者已经终态了。
+            log.warn("M2 会话 {} 动作已执行，但续期时状态已非 READY（可能正被回收），跳过续期", sessionId);
         }
-        repo.save(e);
+        if (out.url() != null && !out.url().isBlank()) {
+            // current_url 也单独一条定向 UPDATE，同样带 status='READY'，不混回整实体。
+            repo.updateCurrentUrl(sessionId, out.url());
+        }
 
         return new ActDtos.ActResult(out.ok(), req.action(), durationMs,
                 out.pageChanged(), out.staleRef(), out.url(), controlOf(e), errorOf(out));
@@ -471,8 +556,12 @@ public class SessionService {
      * 证据帧要留到验收结束（甚至更久）。混在一起的后果只有一个——要么存储被灌满，
      * 要么该留的证据被清理掉，而清理掉之后没人会发现，直到答辩那天要点开录像。
      *
-     * <p>不续期空闲计时、不改 control、不动 observation：存一张图不等于"我在操作会话"，
-     * 它跟 observe 一样是个只读动作（尽管它写了一个新对象）。
+     * <p><b>续期空闲计时</b>（契约 {@code ws/v0.1.md} §6 第 4 行把 snapshots 列为续期点）。
+     * 这一条容易写反：存证看起来像"顺手存一张"，但它要求调用方主动决定"这一帧值钱"，
+     * 是操作行为而不是旁观。写错成不续期不会让任何流程报错，只会让一个正在
+     * "每步存一张证据"的 agent 在第 600 秒被回收，然后报一个谁都看不懂的 SESSION_EXPIRED。
+     *
+     * <p>不改 control、不动 observationId：那两条是别的语义，不该被"存了张图"带偏。
      */
     public SnapshotDtos.SnapshotRef createSnapshot(String projectId, String sessionId,
                                                   SnapshotDtos.SnapshotRequest req) {
@@ -500,7 +589,20 @@ public class SessionService {
         // label/step 只参与命名，M2 不解释它们的含义（契约原文"仅用于命名"）。
         String prefix = "snap/" + sessionId + "/" + objectLabel(req);
         String key = store.put(prefix, jpeg, "image/jpeg");
+        // 存证帧是换签的主要用户（永久保留、几天后复盘时地址早过期了），归属必须先登记。
+        ownership.record(key, sessionId);
         log.info("M2 会话 {} 存证帧 {}（{} 字节，label={}）", sessionId, key, jpeg.length, objectLabel(req));
+
+        // 契约 §6 第 4 行：snapshots 续期。放在成功拿到图之后——截不到图已经抛 503 了，
+        // 那种情况调用方什么也没得到，不该算"操作过"。
+        //
+        // 同 act：定向 UPDATE，不 save 整个实体。本方法没有 @Transactional，e 是游离实体，
+        // save 是 merge → 全字段 UPDATE，会把这段窗口里 reaper 写下的 STOPPING 冲回 READY。
+        Instant now = Instant.now();
+        if (repo.touchActivity(sessionId, now) == 0) {
+            log.warn("M2 会话 {} 存证帧已落盘，但续期时状态已非 READY（可能正被回收），跳过续期", sessionId);
+        }
+
         return new SnapshotDtos.SnapshotRef(key, store.url(key), capturedAt);
     }
 
