@@ -71,6 +71,9 @@ public class ApiException extends RuntimeException {
             case "worker-unavailable" -> "浏览器 worker 不可用";
             case "media-url-invalid" -> "对象地址无效或已过期";
             case "media-not-found" -> "对象不存在或已被清理";
+            case "storage-ref-expired" -> "一次性凭据已过期";
+            case "storage-ref-consumed" -> "一次性凭据已被使用";
+            case "storage-ref-invalid" -> "一次性凭据无效";
             case "internal" -> "服务内部错误";
             default -> code;
         };
