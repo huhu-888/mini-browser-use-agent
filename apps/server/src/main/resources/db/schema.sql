@@ -362,7 +362,8 @@ CREATE TABLE IF NOT EXISTS agent_run_artifact (
   height          INT,
   -- 代理路径（GET /runs/{runId}/artifacts/content 302 用）
   content_path    VARCHAR(512) NOT NULL,
-  -- 契约 RunArtifact.ts（12 字段里原本就有），不是额外加的列
+  -- 契约 RunArtifact.ts（12 字段里原本就有），不是额外加的列；列名带 _utc_ms 是因为
+  -- 本文件时间列统一 TIMESTAMP，毫秒时间戳一律 BIGINT（约定 ⑤）
   ts_utc_ms       BIGINT       NOT NULL,
   -- TRUE = snap- 证据帧：retention_until 恒 NULL（永久），由 M2 janitor 豁免前缀保证；
   -- FALSE = obs- 临时帧：retention_until = created + 24h，由 M2 janitor 删除。
@@ -371,8 +372,11 @@ CREATE TABLE IF NOT EXISTS agent_run_artifact (
   -- 上面对应哪种删除档位；snap- 为 NULL 表示永久
   retention_until TIMESTAMP,
   CONSTRAINT pk_agent_run_artifact PRIMARY KEY (id),
-  -- 唯一键用 artifact_key（对象存储 key 天然全局唯一），不用 (run_id, seq, kind)：
-  -- 同一次 observe 可产出多张同 seq 同 kind 的图
+  -- 唯一键必须是 (run_id, seq)：契约 GET /runs/{runId}/artifacts/content?seq=N 用
+  -- 「先按 seq + run_id 取」定位唯一一张图。若同 seq 允许多行，这个 302 就不知道跳哪张。
+  -- 契约 TaskEvent.screenshotKey 是单值 nullable，一个事件只产一张证据帧，二者一致。
+  CONSTRAINT uq_ara_run_seq UNIQUE (run_id, seq),
+  -- 对象 key 天然全局唯一，额外兜一层防重复写入（不承担接口定位职责）
   CONSTRAINT uq_ara_key UNIQUE (artifact_key)
 );
 
