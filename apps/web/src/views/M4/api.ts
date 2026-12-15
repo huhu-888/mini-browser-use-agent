@@ -3,7 +3,6 @@ import type {
   ReplaySummary,
   RunArtifact,
   RunArtifactPage,
-  RecordingFrame,
   RecordingFramesPage,
   TaskDetail,
   TaskEvent,
@@ -62,26 +61,15 @@ export async function getAllArtifacts(runId: string): Promise<RunArtifact[]> {
   throw new Error(`Artifact 超过 ${MAX_PAGES} 页，疑似分页异常`)
 }
 
-export async function getAllRecordingFrames(sessionId: string): Promise<RecordingFrame[]> {
-  const items: RecordingFrame[] = []
-  let afterOffsetMs = -1
-
-  for (let pageNo = 0; pageNo < MAX_PAGES; pageNo++) {
-    const page = await request<RecordingFramesPage>(
-      `/sessions/${encodeURIComponent(sessionId)}/recording/frames`
-        + `?afterOffsetMs=${afterOffsetMs}&limit=${PAGE_SIZE}`,
-    )
-    items.push(...page.items)
-    if (!page.hasMore) {
-      return items.sort((left, right) => left.offsetMs - right.offsetMs)
-    }
-    const next = page.nextAfterOffsetMs
-    if (next == null || next <= afterOffsetMs) {
-      throw new Error(`关键帧分页游标没有前进：${String(next)}`)
-    }
-    afterOffsetMs = next
-  }
-  throw new Error(`关键帧超过 ${MAX_PAGES} 页，疑似分页异常`)
+export function getRecordingFramesPage(
+  sessionId: string,
+  afterOffsetMs: number,
+  limit: number,
+): Promise<RecordingFramesPage> {
+  return request<RecordingFramesPage>(
+    `/sessions/${encodeURIComponent(sessionId)}/recording/frames`
+      + `?afterOffsetMs=${afterOffsetMs}&limit=${limit}`,
+  )
 }
 
 export interface ReplayStatusMeta {

@@ -76,7 +76,7 @@
         </div>
         <div class="metric">
           <span>关键帧</span>
-          <strong>{{ manifest?.frames.length ?? frames.length }}</strong>
+          <strong>{{ manifest?.frames.length ?? 0 }}</strong>
         </div>
         <div class="metric">
           <span>事件 / 证据</span>
@@ -89,12 +89,14 @@
           <FrameViewer
             :frame="currentFrame"
             :frame-index="selectedFrameIndex"
-            :frame-count="frames.length"
+            :frame-count="manifest?.frames.length ?? 0"
             :can-previous="canPreviousFrame"
             :can-next="canNextFrame"
             :empty-text="frameEmptyText"
+            :loading="framesLoading"
             @previous="selectPreviousFrame"
             @next="selectNextFrame"
+            @frame-error="retryCurrentFrame"
           />
         </el-col>
         <el-col :xs="24" :xl="9">
@@ -123,7 +125,6 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type {
-  RecordingFrame,
   ReplaySummary,
   RunArtifact,
   TaskEvent,
@@ -131,7 +132,7 @@ import type {
 import {
   getAllArtifacts,
   getAllEvents,
-  getAllRecordingFrames,
+  getRecordingFramesPage,
   getReplaySummary,
   getTask,
   readableError,
@@ -144,6 +145,7 @@ import {
   RecordingManifestLoader,
   type RecordingManifest,
 } from './timeline'
+import { RecordingFrameUrlStore } from './frameUrls'
 import EventDetail from './components/EventDetail.vue'
 import EventTimeline from './components/EventTimeline.vue'
 import FrameViewer from './components/FrameViewer.vue'
@@ -167,10 +169,13 @@ const summary = ref<ReplaySummary | null>(null)
 const manifest = ref<RecordingManifest | null>(null)
 const events = ref<TaskEvent[]>([])
 const artifacts = ref<RunArtifact[]>([])
-const frames = ref<RecordingFrame[]>([])
+const frameUrls = ref<Record<string, string>>({})
+const framesLoading = ref(false)
 const selectedSeq = ref<number | null>(null)
 const selectedFrameIndex = ref(-1)
 const manifestLoader = new RecordingManifestLoader()
+const frameStore = new RecordingFrameUrlStore(getRecordingFramesPage)
+const frameRefreshAttempts = new Map<string, number>()
 
 const statusMeta = computed(() => {
   if (!summary.value) {
@@ -197,14 +202,21 @@ const selectedArtifact = computed(() => {
   return artifacts.value.find(item => item.seq === selectedEvent.value?.seq) ?? null
 })
 
-const currentFrame = computed(
-  () => frames.value[selectedFrameIndex.value] ?? null,
-)
+const currentFrame = computed(() => {
+  const frame = manifest.value?.frames[selectedFrameIndex.value]
+  if (!frame) {
+    return null
+  }
+  return {
+    ...frame,
+    url: frameUrls.value[frame.frameKey],
+  }
+})
 
 const canPreviousFrame = computed(() => selectedFrameIndex.value > 0)
 const canNextFrame = computed(
   () => selectedFrameIndex.value >= 0
-    && selectedFrameIndex.value < frames.value.length - 1,
+    && selectedFrameIndex.value < (manifest.value?.frames.length ?? 0) - 1,
 )
 
 const selectedFrameOffset = computed(() => {
@@ -241,12 +253,14 @@ async function load(): Promise<void> {
   manifest.value = null
   events.value = []
   artifacts.value = []
-  frames.value = []
+  frameUrls.value = {}
+  frameRefreshAttempts.clear()
   selectedSeq.value = null
   selectedFrameIndex.value = -1
 
   try {
     manifestLoader.clear()
+    frameStore.clear()
     if (!taskId.value) {
       throw new Error('URL 缺少 taskId')
     }
@@ -295,16 +309,11 @@ async function load(): Promise<void> {
         warnings.value.push('Recording 缺失，无法加载时间轴清单')
       }
 
-      try {
-        frames.value = await getAllRecordingFrames(summary.value.run.sessionId)
-      } catch (reason) {
-        warnings.value.push(`关键帧加载失败：${readableError(reason)}`)
-      }
     }
 
     const initialEvent = initialReplayEvent(events.value, summary.value.run.failureSeq)
     if (initialEvent) {
-      selectEvent(initialEvent)
+      await selectEvent(initialEvent)
     }
   } catch (reason) {
     error.value = readableError(reason)
@@ -313,31 +322,83 @@ async function load(): Promise<void> {
   }
 }
 
-function selectEvent(event: TaskEvent): void {
+async function selectEvent(event: TaskEvent): Promise<void> {
   selectedSeq.value = event.seq
-  if (frames.value.length === 0) {
+  if (!manifest.value || manifest.value.frames.length === 0) {
     selectedFrameIndex.value = -1
     return
   }
   const offsetMs = eventOffsetMs(event, timelineStartedAt.value)
   if (offsetMs == null) {
     selectedFrameIndex.value = 0
+    await ensureFramesAround(selectedFrameIndex.value)
     return
   }
-  const index = nearestPrecedingIndex(frames.value, offsetMs)
+  const index = nearestPrecedingIndex(manifest.value.frames, offsetMs)
   selectedFrameIndex.value = index >= 0 ? index : 0
+  await ensureFramesAround(selectedFrameIndex.value)
 }
 
 function selectPreviousFrame(): void {
   if (canPreviousFrame.value) {
     selectedFrameIndex.value--
+    void ensureFramesAround(selectedFrameIndex.value)
   }
 }
 
 function selectNextFrame(): void {
   if (canNextFrame.value) {
     selectedFrameIndex.value++
+    void ensureFramesAround(selectedFrameIndex.value)
   }
+}
+
+async function ensureFramesAround(index: number): Promise<void> {
+  const recording = summary.value?.recording
+  const sessionId = summary.value?.run.sessionId
+  if (!manifest.value || !recording || !sessionId || index < 0) {
+    return
+  }
+  framesLoading.value = true
+  try {
+    const result = await frameStore.ensureAround(
+      sessionId,
+      manifest.value.frames,
+      index,
+    )
+    frameUrls.value = frameStore.snapshot()
+    for (const warning of result.warnings) {
+      if (!warnings.value.includes(warning)) {
+        warnings.value.push(warning)
+      }
+    }
+  } catch (reason) {
+    const warning = `关键帧 URL 获取失败：${readableError(reason)}`
+    if (!warnings.value.includes(warning)) {
+      warnings.value.push(warning)
+    }
+  } finally {
+    framesLoading.value = false
+  }
+}
+
+async function retryCurrentFrame(): Promise<void> {
+  const frame = currentFrame.value
+  if (!frame || !manifest.value) {
+    return
+  }
+  const attempts = frameRefreshAttempts.get(frame.frameKey) ?? 0
+  if (attempts >= 2) {
+    const warning = `关键帧重新取址后仍无法加载：${frame.frameKey}`
+    if (!warnings.value.includes(warning)) {
+      warnings.value.push(warning)
+    }
+    return
+  }
+  frameRefreshAttempts.set(frame.frameKey, attempts + 1)
+  frameStore.invalidateAround(manifest.value.frames, selectedFrameIndex.value)
+  frameUrls.value = frameStore.snapshot()
+  await ensureFramesAround(selectedFrameIndex.value)
 }
 
 watch([taskId, explicitRunId], load, { immediate: true })
