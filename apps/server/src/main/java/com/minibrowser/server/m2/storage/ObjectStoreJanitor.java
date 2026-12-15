@@ -45,7 +45,12 @@ public class ObjectStoreJanitor {
      * <p>写成常量而不是配置，是因为它对应的是契约语义，不是运维口味：
      * 把它配成可关的开关，等于给了"某天有人改个环境变量就把全组证据删光"的机会。
      */
-    private static final Set<String> PERMANENT_PREFIXES = Set.of("snap-");
+    /**
+     * Profile 密文 key 形如 profile-<profileId>-v<version>.enc。它对应 C5 的
+     * retentionUntil（至少保留 30 天、当前版本不回收），不能套用临时截图 24h 的
+     * 清理档；在专门的 Profile GC 落地前，先按永久对象保护，避免静默丢登录态。
+     */
+    private static final Set<String> PERMANENT_PREFIXES = Set.of("snap-", "profile-");
 
     /**
      * 录像产物的 key 前缀：帧 {@code recf-<sid>-<offset>.jpg}、清单 {@code rec-<sid>-manifest.json}。
