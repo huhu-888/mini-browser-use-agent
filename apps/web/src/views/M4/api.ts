@@ -107,34 +107,6 @@ export function replayStatusMeta(status: ReplayStatus): ReplayStatusMeta {
   }
 }
 
-/**
- * 事件定位到录制时间轴。agent.action.ts 是契约指定的动作定位时刻；
- * 其他事件仍展示在时间轴上，但选择时同样按其服务器时间寻找前置帧。
- */
-export function toRecordingOffset(event: TaskEvent, startedAt?: number): number | null {
-  if (startedAt == null || !Number.isFinite(event.ts)) {
-    return null
-  }
-  return Math.max(0, event.ts - startedAt)
-}
-
-/** 返回 offsetMs 不大于目标偏移的最后一帧；没有前置帧时返回 -1。 */
-export function nearestPrecedingFrame(frames: RecordingFrame[], offsetMs: number): number {
-  let low = 0
-  let high = frames.length - 1
-  let found = -1
-  while (low <= high) {
-    const mid = Math.floor((low + high) / 2)
-    if (frames[mid].offsetMs <= offsetMs) {
-      found = mid
-      low = mid + 1
-    } else {
-      high = mid - 1
-    }
-  }
-  return found
-}
-
 export function formatOffset(offsetMs: number): string {
   const totalSeconds = Math.max(0, offsetMs) / 1000
   const minutes = Math.floor(totalSeconds / 60)

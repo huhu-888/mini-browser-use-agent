@@ -1,4 +1,4 @@
-import type { Recording } from '@contracts/types'
+import type { Recording, TaskEvent } from '@contracts/types'
 
 /** 冻结清单结构。OpenAPI 用 Recording.description 描述它，尚未生成独立 TS schema。 */
 export interface RecordingManifestFrame {
@@ -16,6 +16,18 @@ export interface RecordingManifest {
 export interface ManifestLoadResult {
   manifest: RecordingManifest
   warnings: string[]
+}
+
+export interface TimelineGroup {
+  key: string
+  step: number | null
+  events: TaskEvent[]
+}
+
+export interface TimelineMarker {
+  event: TaskEvent
+  offsetMs: number
+  positionPercent: number
 }
 
 export class ReplayManifestError extends Error {
@@ -109,6 +121,88 @@ export function parseRecordingManifest(
   }
 
   return { manifest, warnings }
+}
+
+/** 事件定位到录制零点后的偏移；录制开始前的 Run 级事件收敛到 0。 */
+export function eventOffsetMs(event: TaskEvent, startedAt?: number | null): number | null {
+  if (startedAt == null || !Number.isFinite(event.ts)) {
+    return null
+  }
+  return Math.max(0, event.ts - startedAt)
+}
+
+/**
+ * 连续同 step 的事件归入一组；step=null 的 Run 级事件保持原顺序独立成组。
+ * 这样 run.created 在顶部、run.finished 在底部，不会被硬塞进最后一个步骤。
+ */
+export function groupEventsByStep(events: readonly TaskEvent[]): TimelineGroup[] {
+  const groups: TimelineGroup[] = []
+  for (const event of events) {
+    const previous = groups[groups.length - 1]
+    if (previous && event.step != null && previous.step === event.step) {
+      previous.events.push(event)
+      continue
+    }
+    groups.push({
+      key: event.step == null ? `run:${event.seq}` : `step:${event.step}`,
+      step: event.step,
+      events: [event],
+    })
+  }
+  return groups
+}
+
+/** 生成时间轴概览标记；位置被限制在 0~100，避免坏时间戳把标记画到轨道外。 */
+export function buildTimelineMarkers(
+  events: readonly TaskEvent[],
+  startedAt: number | null | undefined,
+  durationMs: number | null | undefined,
+): TimelineMarker[] {
+  return events.map(event => {
+    const offsetMs = eventOffsetMs(event, startedAt)
+    const positionPercent = offsetMs == null || durationMs == null || durationMs <= 0
+      ? 0
+      : Math.min(100, Math.max(0, (offsetMs / durationMs) * 100))
+    return {
+      event,
+      offsetMs: offsetMs ?? 0,
+      positionPercent,
+    }
+  })
+}
+
+/** 打开回放时优先定位 failureSeq；找不到时退回第一条事件。 */
+export function initialReplayEvent(
+  events: readonly TaskEvent[],
+  failureSeq?: number | null,
+): TaskEvent | null {
+  if (failureSeq != null) {
+    const failed = events.find(event => event.seq === failureSeq)
+    if (failed) {
+      return failed
+    }
+  }
+  return events[0] ?? null
+}
+
+/** 返回 offsetMs 不大于目标偏移的最后一个下标；没有前置项时返回 -1。 */
+export function nearestPrecedingIndex(
+  items: readonly { offsetMs: number }[],
+  offsetMs: number,
+): number {
+  let low = 0
+  let high = items.length - 1
+  let found = -1
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2)
+    if (items[middle].offsetMs <= offsetMs) {
+      found = middle
+      low = middle + 1
+    } else {
+      high = middle - 1
+    }
+  }
+  return found
 }
 
 /**

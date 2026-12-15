@@ -102,7 +102,8 @@
             :events="events"
             :selected-seq="selectedEvent?.seq ?? null"
             :failure-seq="summary.run.failureSeq"
-            :started-at="summary.recording?.startedAt"
+            :started-at="timelineStartedAt"
+            :duration-ms="timelineDurationMs"
             @select="selectEvent"
           />
         </el-col>
@@ -133,12 +134,13 @@ import {
   getAllRecordingFrames,
   getReplaySummary,
   getTask,
-  nearestPrecedingFrame,
   readableError,
   replayStatusMeta,
-  toRecordingOffset,
 } from './api'
 import {
+  eventOffsetMs,
+  initialReplayEvent,
+  nearestPrecedingIndex,
   RecordingManifestLoader,
   type RecordingManifest,
 } from './timeline'
@@ -181,6 +183,13 @@ const selectedEvent = computed(
   () => events.value.find(event => event.seq === selectedSeq.value) ?? null,
 )
 
+const timelineStartedAt = computed(
+  () => manifest.value?.startedAt ?? summary.value?.recording?.startedAt,
+)
+const timelineDurationMs = computed(
+  () => manifest.value?.durationMs ?? summary.value?.recording?.durationMs,
+)
+
 const selectedArtifact = computed(() => {
   if (!selectedEvent.value) {
     return null
@@ -202,7 +211,7 @@ const selectedFrameOffset = computed(() => {
   if (!selectedEvent.value) {
     return null
   }
-  return toRecordingOffset(selectedEvent.value, summary.value?.recording?.startedAt)
+  return eventOffsetMs(selectedEvent.value, timelineStartedAt.value)
 })
 
 const frameEmptyText = computed(() => {
@@ -293,10 +302,7 @@ async function load(): Promise<void> {
       }
     }
 
-    const failureSeq = summary.value.run.failureSeq
-    const initialEvent = failureSeq == null
-      ? events.value[0]
-      : events.value.find(event => event.seq === failureSeq) ?? events.value[0]
+    const initialEvent = initialReplayEvent(events.value, summary.value.run.failureSeq)
     if (initialEvent) {
       selectEvent(initialEvent)
     }
@@ -313,12 +319,12 @@ function selectEvent(event: TaskEvent): void {
     selectedFrameIndex.value = -1
     return
   }
-  const offsetMs = toRecordingOffset(event, summary.value?.recording?.startedAt)
+  const offsetMs = eventOffsetMs(event, timelineStartedAt.value)
   if (offsetMs == null) {
     selectedFrameIndex.value = 0
     return
   }
-  const index = nearestPrecedingFrame(frames.value, offsetMs)
+  const index = nearestPrecedingIndex(frames.value, offsetMs)
   selectedFrameIndex.value = index >= 0 ? index : 0
 }
 
