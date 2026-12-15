@@ -6,6 +6,7 @@ import M3TaskCreateView from '@/views/M3/TaskCreateView.vue'
 import M3TaskDetailView from '@/views/M3/TaskDetailView.vue'
 import M3ApprovalView from '@/views/M3/ApprovalView.vue'
 import M2SessionsPage from '@/views/M2/SessionsPage.vue'
+import M4ReplayPage from '@/views/M4/ReplayPage.vue'
 import EvaluationPage from '@/views/M6/EvaluationPage.vue'
 import ProfilesPage from '@/views/M6/ProfilesPage.vue'
 import LoginView from '@/views/M1/LoginView.vue'
@@ -24,8 +25,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/tasks/new', name: 'task-create', component: M3TaskCreateView, meta: { title: '创建任务', module: 'M3' } },
   { path: '/tasks/:id', name: 'task-detail', component: M3TaskDetailView, meta: { title: '任务详情', module: 'M3' } },
   { path: '/tasks/:id/approval', name: 'approval', component: M3ApprovalView, meta: { title: '人工确认', module: 'M3' } },
-  { path: '/tasks/:id/replay', name: 'replay', component: PagePlaceholder, props: { title: '任务回放', owner: 'M4 录制回放与任务产物' }, meta: { title: '回放', module: 'M4' } },
-  { path: '/browsers', name: 'browsers', component: M2SessionsPage, meta: { title: '浏览器', module: 'M2' } },
+  { path: '/tasks/:id/replay', name: 'replay', component: M4ReplayPage, meta: { title: '回放', module: 'M4' } },  { path: '/browsers', name: 'browsers', component: M2SessionsPage, meta: { title: '浏览器', module: 'M2' } },
   { path: '/profiles', name: 'profiles', component: ProfilesPage, meta: { title: 'Profile', module: 'M6' } },
   { path: '/workflows', name: 'workflows', component: PagePlaceholder, props: { title: '工作流', owner: 'M5 工作流' }, meta: { title: '工作流', module: 'M5' } },
   { path: '/evaluation', name: 'evaluation', component: EvaluationPage, meta: { title: '评测', module: 'M6' } },
