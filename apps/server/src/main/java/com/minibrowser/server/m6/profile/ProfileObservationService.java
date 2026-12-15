@@ -2,6 +2,7 @@ package com.minibrowser.server.m6.profile;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.minibrowser.server.m2.api.ApiException;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,11 +23,15 @@ public class ProfileObservationService {
 
     private final ProfileRepository profiles;
     private final ProfileObservationRepository observations;
+    private final String serviceProjectId;
 
     public ProfileObservationService(
-            ProfileRepository profiles, ProfileObservationRepository observations) {
+            ProfileRepository profiles,
+            ProfileObservationRepository observations,
+            @Value("${app.security.service-token-project-id:}") String serviceProjectId) {
         this.profiles = profiles;
         this.observations = observations;
+        this.serviceProjectId = serviceProjectId;
     }
 
     @Transactional
@@ -34,6 +39,11 @@ public class ProfileObservationService {
         ParsedObservation req = parse(body);
         ProfileEntity p = profiles.findWithLockById(profileId)
                 .orElseThrow(() -> new ApiException(404, "profile-not-found", "Profile 不存在"));
+        if (serviceProjectId == null || serviceProjectId.isBlank()
+                || !serviceProjectId.equals(p.getProjectId())) {
+            throw new ApiException(403, "project-mismatch",
+                    "服务令牌未绑定到 Profile 所属项目");
+        }
         if (p.isDeleted()) {
             throw new ApiException(410, "profile-deleted", "Profile 已删除");
         }

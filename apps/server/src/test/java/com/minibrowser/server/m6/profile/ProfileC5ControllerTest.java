@@ -26,6 +26,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest(properties = {
         "app.security.service-token=test-service-token",
+        "app.security.service-token-project-id=proj-test",
         "app.profile.ref-store=memory"
 })
 @AutoConfigureMockMvc
@@ -432,9 +433,27 @@ class ProfileC5ControllerTest {
                 .andExpect(jsonPath("$.code").value("profile-deleted"));
     }
 
+    @Test
+    void observationsRejectProfileFromAnotherProject() throws Exception {
+        String id = create("other-project-profile", "proj-other");
+        mvc.perform(post("/api/profiles/" + id + "/observations")
+                        .header("X-Service-Token", SERVICE_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(observationBody(1, "LOGGED_IN", "run-other", 0, 1L)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("project-mismatch"));
+        mvc.perform(get("/api/profiles/" + id).header("X-Project-Id", "proj-other"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UNVERIFIED"));
+    }
+
     private String create(String name) throws Exception {
+        return create(name, PROJECT);
+    }
+
+    private String create(String name, String project) throws Exception {
         String body = mvc.perform(post("/api/profiles")
-                        .header("X-Project-Id", PROJECT)
+                        .header("X-Project-Id", project)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"" + name + "\"}"))
                 .andExpect(status().isCreated())

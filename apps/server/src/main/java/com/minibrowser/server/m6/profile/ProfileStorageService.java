@@ -190,6 +190,10 @@ public class ProfileStorageService {
      * <p>当前进程没有 M2 浏览器探测回调，所以用“当前版本密文对象是否可读”作确定性
      * 探测证据：有密文视为 LOGGED_IN；无密文且仍为 UNVERIFIED 视为 UNKNOWN；其余视为
      * LOGIN_REQUIRED。真实登录态探测由 M2/M3 的验证会话说到底仍要落到这份密文上。
+     *
+     * <p>TODO(M6-C5): 一期口径只检查密文存在，不等于验证了真实登录态；这会导致
+     * “上传密文即可进入 VALID / run”。待 M2/M3 验证会话落地后接入真实探测结果，
+     * 周报中必须注明该已知缺口，不能当作 C5 验证能力已完整交付。
      */
     @Transactional
     public ProfileDtos.VerifyProfileResult verify(String projectId, String profileId) {
