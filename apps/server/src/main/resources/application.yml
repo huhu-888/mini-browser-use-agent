@@ -140,3 +140,7 @@ app:
     # M4 只穿过已冻结的 HTTP 契约读取 C2/C3，不 import 其他模块的 Service/Entity。
     # 默认指向本机同一个 server；接入网关后只改环境变量 M4_CONTRACT_BASE_URL。
     contract-base-url: ${M4_CONTRACT_BASE_URL:http://localhost:8080/api}
+    mock-c3:
+      # 仅本地/联调使用：开启后由 M3MockController 提供 Task/Run/Event/Artifact 契约数据。
+      # 真实 M3 落地后关闭；与真实 M3 同时开启会因相同路径映射在启动时直接冲突，避免静默覆盖。
+      enabled: ${M4_MOCK_C3_ENABLED:false}
