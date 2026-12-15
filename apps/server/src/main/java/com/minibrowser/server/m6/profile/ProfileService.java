@@ -97,7 +97,7 @@ public class ProfileService {
         return p;
     }
 
-    private static ProfileDtos.ProfileMeta toMeta(ProfileEntity p) {
+    static ProfileDtos.ProfileMeta toMeta(ProfileEntity p) {
         return new ProfileDtos.ProfileMeta(
                 p.getId(),
                 p.getProfileRef(),
@@ -106,11 +106,15 @@ public class ProfileService {
                 p.getStatus().name(),
                 p.getCurrentVersion(),
                 p.getKeyVersion(),
-                p.getLastVerifiedAt(),
-                p.getLastUsedAt(),
-                p.getCreatedAt(),
-                p.getUpdatedAt(),
-                p.getRetentionUntil()
+                toMillis(p.getLastVerifiedAt()),
+                toMillis(p.getLastUsedAt()),
+                toMillis(p.getCreatedAt()),
+                toMillis(p.getUpdatedAt()),
+                toMillis(p.getRetentionUntil())
         );
+    }
+
+    private static Long toMillis(Instant value) {
+        return value == null ? null : value.toEpochMilli();
     }
 }

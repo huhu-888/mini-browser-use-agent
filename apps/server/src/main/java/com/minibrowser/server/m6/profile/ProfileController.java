@@ -1,11 +1,14 @@
 package com.minibrowser.server.m6.profile;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.minibrowser.server.m2.api.ApiException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -22,9 +25,16 @@ import org.springframework.web.bind.annotation.RestController;
 public class ProfileController {
 
     private final ProfileService profiles;
+    private final ProfileStorageService storage;
+    private final ProfileObservationService observations;
 
-    public ProfileController(ProfileService profiles) {
+    public ProfileController(
+            ProfileService profiles,
+            ProfileStorageService storage,
+            ProfileObservationService observations) {
         this.profiles = profiles;
+        this.storage = storage;
+        this.observations = observations;
     }
 
     @PostMapping
@@ -53,6 +63,44 @@ public class ProfileController {
             @PathVariable String profileId) {
         profiles.delete(requireProject(projectId), profileId);
         return ResponseEntity.noContent().build();
+    }
+
+    @PutMapping("/{profileId}/storage-ref")
+    public ProfileDtos.ProfileMeta updateStorage(
+            @RequestHeader(value = "X-Project-Id", required = false) String projectId,
+            @PathVariable String profileId,
+            @RequestBody(required = false) JsonNode body) {
+        return storage.updateStorage(requireProject(projectId), profileId, body);
+    }
+
+    @PostMapping("/load")
+    public ResponseEntity<ProfileDtos.StorageRefResponse> load(
+            @RequestHeader(value = "X-Project-Id", required = false) String projectId,
+            @RequestBody(required = false) JsonNode body) {
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .body(storage.load(requireProject(projectId), body));
+    }
+
+    @PostMapping("/{profileId}/verify")
+    public ProfileDtos.VerifyProfileResult verify(
+            @RequestHeader(value = "X-Project-Id", required = false) String projectId,
+            @PathVariable String profileId) {
+        return storage.verify(requireProject(projectId), profileId);
+    }
+
+    /**
+     * serviceAuth 端点：由 SecurityConfig 的 service chain 校验 X-Service-Token，
+     * 不要求 X-Project-Id（契约规定项目归属来自 token，而不是再引入第二个来源）。
+     */
+    @PostMapping("/{profileId}/observations")
+    public ResponseEntity<ProfileDtos.ProfileObservationAck> observe(
+            @PathVariable String profileId,
+            @RequestBody(required = false) JsonNode body) {
+        ProfileObservationService.Outcome outcome = observations.observe(profileId, body);
+        ProfileDtos.ProfileObservationAck ack =
+                new ProfileDtos.ProfileObservationAck(outcome.stored(), outcome.profileStatus());
+        return ResponseEntity.status(outcome.replay() ? 202 : 200).body(ack);
     }
 
     private static String requireProject(String projectId) {
