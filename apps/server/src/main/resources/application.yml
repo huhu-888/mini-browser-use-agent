@@ -40,7 +40,15 @@ management:
 # 敏感信息只从环境变量读，绝不写进仓库（契约 C1）
 app:
   security:
-    jwt-secret: ${JWT_SECRET:change-me-in-local-env}
+    # HS256 硬要求：密钥不少于 256 bit（32 字节）。原来的 22 字节串一构造 SecretKey
+    # 就抛 KeyLengthException。这里的默认值刻意写成一眼能看出是占位的串（≥32 字节），
+    # 只为本机免配启动；容器里由 deploy/docker-compose.yml 用 ${JWT_SECRET:?...} 强制必填，
+    # 漏配直接起不来，不会拿占位串一直跑。
+    jwt-secret: ${JWT_SECRET:dev-only-placeholder-at-least-32-bytes}
+    # 服务间令牌（契约 securitySchemes.serviceAuth，独立请求头 X-Service-Token）。
+    # server 与 browser-worker 必须同值；M2 的 POST /storage-refs/redeem 也读它。
+    # 未配置时 @Order(1) 服务链拒绝一切服务请求（401），不会退化成放行。
+    service-token: ${SERVICE_TOKEN:}
   m2:
     # browser-worker 的地址。容器里是 http://browser-worker:8081，本机跑是 localhost:8081
     worker-url: ${WORKER_BASE_URL:http://localhost:8081}

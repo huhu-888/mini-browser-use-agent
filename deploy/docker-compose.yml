@@ -90,6 +90,14 @@ services:
       OBJECT_STORE_PUBLIC_BASE: ${OBJECT_STORE_PUBLIC_BASE:-http://localhost:8080/api}
       OBJECT_STORE_URL_TTL: '300'
       OBJECT_STORE_SECRET: ${OBJECT_STORE_SECRET:-dev-only-not-for-production}
+      # ---- 鉴权（M1）----
+      # 用 :? 强制必填：漏配或留空直接起不来，避免容器拿 application.yml 的占位串
+      # 一直跑却没人发现。生成方法见 .env.example（openssl rand -base64 32）。
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      # 服务间令牌：server 与 browser-worker 必须同值；worker 侧由 M2 注入。
+      SERVICE_TOKEN: ${SERVICE_TOKEN:?SERVICE_TOKEN is required}
+      # 服务令牌绑定的项目 ID：M2 的 POST /storage-refs/redeem 用它做 403 判定。
+      SERVICE_TOKEN_PROJECT_ID: ${SERVICE_TOKEN_PROJECT_ID:?SERVICE_TOKEN_PROJECT_ID is required}
     volumes:
       # 截图存这里。不挂卷的话容器一重建，24h 生命周期内的图就全没了，
       # 而 M3 的事件轨迹里还留着 key——查历史时点开就是 404。
