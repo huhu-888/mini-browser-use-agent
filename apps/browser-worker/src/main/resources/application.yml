@@ -6,6 +6,13 @@ spring:
     name: mini-browser-worker
 
 worker:
+  # worker 反过来调 server 用（目前只有 storageRef 兑换这一条）。
+  # 不用 localhost 写死：容器里 server 是另一个主机名，写死只在本机跑得通。
+  server:
+    url: ${SERVER_URL:http://localhost:8080}
+    # 兑换是一次 Redis GET + 一次对象读，正常毫秒级；5 秒还没回来就是链路出了问题。
+    # 注意：超时不能被当成"没发生"——ref 可能已经被消费，见 StorageRefClient 注释
+    redeem-timeout-ms: ${REDEEM_TIMEOUT_MS:5000}
   # 一容器一浏览器；真正的并发由容器编排横向扩容，不要单机起多实例（边界）
   chromium:
     headless: ${CHROMIUM_HEADLESS:true}
