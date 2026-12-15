@@ -76,7 +76,7 @@
         </div>
         <div class="metric">
           <span>关键帧</span>
-          <strong>{{ frames.length }}</strong>
+          <strong>{{ manifest?.frames.length ?? frames.length }}</strong>
         </div>
         <div class="metric">
           <span>事件 / 证据</span>
@@ -138,6 +138,10 @@ import {
   replayStatusMeta,
   toRecordingOffset,
 } from './api'
+import {
+  RecordingManifestLoader,
+  type RecordingManifest,
+} from './timeline'
 import EventDetail from './components/EventDetail.vue'
 import EventTimeline from './components/EventTimeline.vue'
 import FrameViewer from './components/FrameViewer.vue'
@@ -158,11 +162,13 @@ const warnings = ref<string[]>([])
 const emptyText = ref('没有可显示的 Run')
 const activeRunId = ref('')
 const summary = ref<ReplaySummary | null>(null)
+const manifest = ref<RecordingManifest | null>(null)
 const events = ref<TaskEvent[]>([])
 const artifacts = ref<RunArtifact[]>([])
 const frames = ref<RecordingFrame[]>([])
 const selectedSeq = ref<number | null>(null)
 const selectedFrameIndex = ref(-1)
+const manifestLoader = new RecordingManifestLoader()
 
 const statusMeta = computed(() => {
   if (!summary.value) {
@@ -223,6 +229,7 @@ async function load(): Promise<void> {
   error.value = ''
   warnings.value = []
   summary.value = null
+  manifest.value = null
   events.value = []
   artifacts.value = []
   frames.value = []
@@ -230,6 +237,7 @@ async function load(): Promise<void> {
   selectedFrameIndex.value = -1
 
   try {
+    manifestLoader.clear()
     if (!taskId.value) {
       throw new Error('URL 缺少 taskId')
     }
@@ -264,6 +272,20 @@ async function load(): Promise<void> {
     }
 
     if (summary.value.replayStatus === 'READY' && summary.value.run.sessionId) {
+      if (summary.value.recording) {
+        try {
+          const loaded = await manifestLoader.load(summary.value.recording)
+          manifest.value = loaded.manifest
+          warnings.value.push(...loaded.warnings)
+        } catch (reason) {
+          warnings.value.push(
+            `时间轴清单无效或加载失败：${readableError(reason)}`,
+          )
+        }
+      } else {
+        warnings.value.push('Recording 缺失，无法加载时间轴清单')
+      }
+
       try {
         frames.value = await getAllRecordingFrames(summary.value.run.sessionId)
       } catch (reason) {
