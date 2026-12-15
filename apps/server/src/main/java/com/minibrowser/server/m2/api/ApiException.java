@@ -74,6 +74,10 @@ public class ApiException extends RuntimeException {
             case "storage-ref-expired" -> "一次性凭据已过期";
             case "storage-ref-consumed" -> "一次性凭据已被使用";
             case "storage-ref-invalid" -> "一次性凭据无效";
+            case "run-not-found" -> "评测批次不存在";
+            case "profile-version-invalid" -> "Profile 版本不存在或不可用";
+            case "eval-run-not-finished" -> "评测批次尚未完成";
+            case "eval-run-state-conflict" -> "评测批次状态不允许此操作";
             case "internal" -> "服务内部错误";
             default -> code;
         };

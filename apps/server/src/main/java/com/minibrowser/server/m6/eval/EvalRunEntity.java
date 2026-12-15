@@ -13,7 +13,7 @@ import java.time.Instant;
  * C6 评测批次。
  *
  * <p>一次提交一行；配置快照存在这里，保证以后能复现。
- * `task_ids` 暂不映射：创建批次时再补 JSON 映射，避免 H2 测试环境不支持 jsonb。
+ * `task_ids` 以 JSON 字符串保存（H2/PostgreSQL 都走 VARCHAR，不用 jsonb）。
  */
 @Entity
 @Table(name = "eval_run")
@@ -38,6 +38,12 @@ public class EvalRunEntity {
     @Column(name = "prompt_version", length = 64, nullable = false)
     private String promptVersion;
 
+    @Column(name = "profile_id", length = 64)
+    private String profileId;
+
+    @Column(name = "profile_version")
+    private Integer profileVersion;
+
     /** dev / formal。 */
     @Column(name = "mode", length = 8, nullable = false)
     private String mode;
@@ -51,6 +57,10 @@ public class EvalRunEntity {
 
     @Column(name = "max_budget", precision = 12, scale = 4)
     private BigDecimal maxBudget;
+
+    /** 显式任务列表的 JSON；null 表示空/未传=整个 subset。 */
+    @Column(name = "task_ids", length = 4000)
+    private String taskIds;
 
     @Column(name = "total_tasks", nullable = false)
     private int totalTasks;
@@ -128,6 +138,22 @@ public class EvalRunEntity {
         this.promptVersion = promptVersion;
     }
 
+    public String getProfileId() {
+        return profileId;
+    }
+
+    public void setProfileId(String profileId) {
+        this.profileId = profileId;
+    }
+
+    public Integer getProfileVersion() {
+        return profileVersion;
+    }
+
+    public void setProfileVersion(Integer profileVersion) {
+        this.profileVersion = profileVersion;
+    }
+
     public String getMode() {
         return mode;
     }
@@ -158,6 +184,14 @@ public class EvalRunEntity {
 
     public void setMaxBudget(BigDecimal maxBudget) {
         this.maxBudget = maxBudget;
+    }
+
+    public String getTaskIds() {
+        return taskIds;
+    }
+
+    public void setTaskIds(String taskIds) {
+        this.taskIds = taskIds;
     }
 
     public int getTotalTasks() {

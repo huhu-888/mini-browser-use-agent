@@ -1,47 +1,138 @@
 package com.minibrowser.server.m1.config;
 
+import com.minibrowser.server.m1.security.ServiceTokenFilter;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpMethod;
+import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
 /**
- * 鉴权过滤器链（过渡态）。
+ * 鉴权：两条独立的过滤器链。
  *
- * <p>本阶段只引入依赖与骨架，所有请求一律放行，接口状态码与响应体与接入前一致：
- * /api/sessions 等已联调接口不会被拦截，也不会触发 Basic Auth 弹框（响应不带 WWW-Authenticate）。
- * 唯一差异是新增了 Spring Security 默认安全响应头（Cache-Control: no-store、X-Frame-Options: DENY 等）。
- * 不能写成「只放行 /api/health、其余 authenticated()」，否则这些接口会立刻 401。
+ * <p><b>为什么要拆两条而不是一条里写条件</b>：服务间接口和用户接口的凭证类型不同
+ * （{@code X-Service-Token} vs {@code Authorization: Bearer}）。放在同一条链里，
+ * 就必须在链内判断"这个请求该用哪种凭证"，判断一错就会拿服务令牌去当 JWT 验签、
+ * 或者反过来。拆成两条后，每条链只认一种凭证，认错即拒绝，不存在"猜对就放行"。
  *
- * <p>下一步（鉴权 PR）在 JwtDecoder（HS256）、AuthenticationEntryPoint（401 + problem+json）、
- * AccessDeniedHandler（403 + problem+json）就绪后拆成两条链，并与前端 token 注入同一天切换：
+ * <p>顺序由 {@code @Order} 决定，小的先匹配：
  * <ol>
- *   <li>@Order(1)：securityMatcher 单独匹配 POST /api/profiles/{profileId}/observations 与
- *       POST /api/storage-refs/redeem，从请求头 X-Service-Token 取服务令牌校验。这两个接口的
- *       调用方（M3、browser-worker）没有用户 JWT，放进用户链会在收紧当天返回 401。
- *       服务链不读 Authorization，用户链也不读 X-Service-Token。</li>
- *   <li>@Order(2)：其余路径走 oauth2ResourceServer(jwt())。匿名白名单：/api/health、
- *       /api/auth/register、/api/auth/login、GET /api/media/**、/ws/sessions/**。
- *       只放 GET 版 media：GET /media/{key} 的契约是 security: []，地址自带 exp+sig；
- *       POST /media/{key}/re-sign 继承顶层 bearerAuth，服务端要反查 key 归属，不能匿名。
- *       /ws/sessions/** 只用于 WS 升级，鉴权由一次性 ticket 完成，不是漏鉴权。</li>
+ *   <li>{@code @Order(1)} 服务链：{@code securityMatcher} 只匹配契约里挂了
+ *       {@code serviceAuth} 的两个 operation，即
+ *       {@code POST /api/profiles/{profileId}/observations} 与 {@code POST /api/storage-refs/redeem}。
+ *       这两个的调用方（M3、browser-worker）没有用户 JWT，放进用户链会在收紧当天 401。</li>
+ *   <li>{@code @Order(2)} 用户链：其余全部，走 {@code oauth2ResourceServer(jwt())}。</li>
  * </ol>
- * 契约依据：securitySchemes.serviceAuth 为 apiKey / header / X-Service-Token（契约 PR #33）。
+ *
+ * <p><b>路径写法注意</b>：{@code securityMatcher} 匹配的是 servlet path，必须带 {@code /api} 前缀；
+ * 且路径变量要写 {@code *} 而不是 {@code {profileId}}——后者是 MVC 的语法，
+ * Spring Security 的 matcher 不认，写成 {@code {profileId}} 会匹配不上，
+ * 服务链等于不存在，两个服务接口会落进用户链并被要求带 JWT。
+ *
+ * <p><b>当前处于「结构已拆、行为未收紧」的过渡状态</b>：用户链末尾仍是
+ * {@code anyRequest().permitAll()}。这是刻意的——收紧会让 M2/M3/M5/M6 的所有请求
+ * 立刻 401，必须与前端 token 注入同一天切换（Week2 开工须知 第六节①）。
+ * 收紧那天只改这一行：{@code .anyRequest().authenticated()}。
  */
 @Configuration
 public class SecurityConfig {
 
+    private final ProblemResponder problemResponder;
+    private final String serviceToken;
+
+    public SecurityConfig(ProblemResponder problemResponder,
+                          @Value("${app.security.service-token:}") String serviceToken) {
+        this.problemResponder = problemResponder;
+        this.serviceToken = serviceToken;
+    }
+
+    /**
+     * 密码哈希。
+     *
+     * <p>strength=10 是工程取舍不是契约要求：BCrypt 默认就是 10，一次哈希约 100ms，
+     * 对登录接口是"够慢到拖住爆破"与"够快到不影响体验"的分界。测试里也用它，
+     * 密码哈希才能稳定复现。
+     */
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    public PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder(10);
+    }
+
+    /**
+     * 服务链：只认 {@code X-Service-Token}，不配 {@code oauth2ResourceServer}。
+     *
+     * <p>这里不读 {@code Authorization}，所以用户 JWT 天然进不来；
+     * 令牌缺失或不匹配一律 401（由 {@link ServiceTokenFilter} 直接产出）。
+     */
+    @Bean
+    @Order(1)
+    public SecurityFilterChain serviceFilterChain(HttpSecurity http) throws Exception {
         http
-                // 纯 API、无 Cookie 会话；不关闭会让注册、登录等 POST 返回 403
+                .securityMatcher("/api/profiles/*/observations", "/api/storage-refs/redeem")
+                // 纯 API，无 Cookie 会话；不关 CSRF 会让这两个 POST 直接 403
                 .csrf(AbstractHttpConfigurer::disable)
-                // JWT 无状态，不创建 HttpSession
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                // 过渡态：全放行，保持现有接口行为不变
-                .authorizeHttpRequests(auth -> auth.anyRequest().permitAll());
+                // 不关的话，未带令牌的请求会被抢答成 401 并跳默认登录页
+                .httpBasic(AbstractHttpConfigurer::disable)
+                .formLogin(AbstractHttpConfigurer::disable)
+                .authorizeHttpRequests(auth -> auth.anyRequest().authenticated())
+                .addFilterBefore(new ServiceTokenFilter(serviceToken, problemResponder),
+                        UsernamePasswordAuthenticationFilter.class)
+                .exceptionHandling(ex -> ex
+                        .authenticationEntryPoint(problemResponder)
+                        .accessDeniedHandler(problemResponder));
+        return http.build();
+    }
+
+    /**
+     * 用户链：其余全部路径。
+     *
+     * <p>匿名白名单只有三类，多一条都要说清理由：
+     * <ol>
+     *   <li>{@code /api/health}、{@code /api/auth/register}、{@code /api/auth/login}——
+     *       健康检查与免登录入口。</li>
+     *   <li>{@code GET /api/media/**}——**只放行 GET**。{@code GET /media/{key}} 契约是
+     *       {@code security: []}，地址自带 {@code exp + sig}，浏览器 {@code <img src>} 能直接加载。
+     *       {@code POST /media/{key}/re-sign} 继承顶层 {@code bearerAuth}，服务端要先知道调用者是谁
+     *       才能反查 key 的归属，放匿名等于任何拿到 key 的人都能换签。</li>
+     *   <li>{@code /ws/sessions/**}——原生 WebSocket 握手，浏览器 {@code WebSocket} API 不支持
+     *       自定义请求头，鉴权走 {@code ?ticket=} 一次性票（{@code ws/v0.1.md} §2.1）。
+     *       本前缀只用于 WS 升级，鉴权由 ticket 完成，不是漏鉴权。</li>
+     * </ol>
+     *
+     * <p>两条服务接口**不在这份白名单里**：它们由 {@code @Order(1)} 单独匹配并校验服务令牌。
+     */
+    @Bean
+    @Order(2)
+    public SecurityFilterChain userFilterChain(HttpSecurity http) throws Exception {
+        http
+                .csrf(AbstractHttpConfigurer::disable)
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .httpBasic(AbstractHttpConfigurer::disable)
+                .formLogin(AbstractHttpConfigurer::disable)
+                .authorizeHttpRequests(auth -> auth
+                        .requestMatchers("/api/health", "/api/auth/register", "/api/auth/login").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/media/**").permitAll()
+                        .requestMatchers("/ws/sessions/**").permitAll()
+                        // M1 自己的三条接口现在就必须认证：它们拿不到用户身份就毫无意义。
+                        // 这不算「收紧」——不涉及任何其他模块的路径，只让本模块的接口要 token。
+                        .requestMatchers("/api/auth/me").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/projects").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/projects").authenticated()
+                        // 过渡状态：其余仍全放行。与前端 token 注入同一天改成 authenticated()
+                        .anyRequest().permitAll())
+                .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()))
+                .exceptionHandling(ex -> ex
+                        .authenticationEntryPoint(problemResponder)
+                        .accessDeniedHandler(problemResponder));
         return http.build();
     }
 }
