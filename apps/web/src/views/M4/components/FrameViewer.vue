@@ -11,17 +11,24 @@
 
     <div class="frame-stage">
       <el-image
-        v-if="frame"
+        v-if="frame?.url"
         :src="frame.url"
         :preview-src-list="[frame.url]"
         fit="contain"
         preview-teleported
         class="frame-image"
+        @error="$emit('frame-error')"
       >
         <template #error>
           <el-empty description="关键帧地址已失效，请刷新回放" />
         </template>
       </el-image>
+      <el-skeleton
+        v-else-if="frame && loading"
+        animated
+        :rows="4"
+        class="frame-skeleton"
+      />
       <el-empty
         v-else
         :description="emptyText"
@@ -49,21 +56,28 @@
 </template>
 
 <script setup lang="ts">
-import type { RecordingFrame } from '@contracts/types'
 import { formatOffset } from '../api'
 
+interface DisplayFrame {
+  offsetMs: number
+  frameKey: string
+  url?: string
+}
+
 defineProps<{
-  frame: RecordingFrame | null
+  frame: DisplayFrame | null
   frameIndex: number
   frameCount: number
   canPrevious: boolean
   canNext: boolean
   emptyText: string
+  loading?: boolean
 }>()
 
 defineEmits<{
   previous: []
   next: []
+  'frame-error': []
 }>()
 </script>
 
@@ -92,6 +106,13 @@ defineEmits<{
 .frame-image {
   width: 100%;
   height: 420px;
+}
+
+.frame-skeleton {
+  width: min(520px, 80%);
+  padding: 24px;
+  background: #fff;
+  border-radius: 8px;
 }
 
 .frame-controls {
