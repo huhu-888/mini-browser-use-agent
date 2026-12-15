@@ -29,12 +29,13 @@ class ProfileRepositoryTest {
         assertThat(repository.existsByProjectIdAndNameAndDeletedAtIsNull("proj_1", "demo")).isTrue();
 
         int updated = repository.casUpdateStorage(
-                "prof_test", 1, 2, ProfileStatus.VALID, Instant.now());
+                "prof_test", 1, 2, ProfileStatus.VALID, "prf_prof_test@v2", Instant.now());
         assertThat(updated).isEqualTo(1);
 
         ProfileEntity after = repository.findById("prof_test").orElseThrow();
         assertThat(after.getCurrentVersion()).isEqualTo(2);
         assertThat(after.getKeyVersion()).isEqualTo(2);
         assertThat(after.getStatus()).isEqualTo(ProfileStatus.VALID);
+        assertThat(after.getProfileRef()).isEqualTo("prf_prof_test@v2");
     }
 }

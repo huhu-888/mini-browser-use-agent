@@ -1,6 +1,8 @@
 package com.minibrowser.server.m6.profile;
 
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -38,6 +40,7 @@ public interface ProfileRepository extends JpaRepository<ProfileEntity, String> 
                set p.currentVersion = p.currentVersion + 1,
                    p.keyVersion = :keyVersion,
                    p.status = :status,
+                   p.profileRef = :profileRef,
                    p.updatedAt = :now
              where p.id = :id
                and p.currentVersion = :expectedVersion
@@ -47,5 +50,14 @@ public interface ProfileRepository extends JpaRepository<ProfileEntity, String> 
                          @Param("expectedVersion") int expectedVersion,
                          @Param("keyVersion") int keyVersion,
                          @Param("status") ProfileStatus status,
+                         @Param("profileRef") String profileRef,
                          @Param("now") Instant now);
+
+    /**
+     * 写新版本前先把同一行锁住，保证“先写对象、再更新行”时不会出现两个并发
+     * PUT 争抢同一个 vN 对象 key，导致落败方覆盖赢家的密文。
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from ProfileEntity p where p.id = :id")
+    Optional<ProfileEntity> findWithLockById(@Param("id") String id);
 }
