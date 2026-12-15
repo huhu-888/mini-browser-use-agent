@@ -6,6 +6,11 @@ spring:
     name: mini-browser-worker
 
 worker:
+  # 登录态密钥**不在这里配**，只从环境变量读：PROFILE_KEY_V1 / PROFILE_KEY_V2 / ...
+  # 值是 base64 编码的 32 字节（AES-256），版本号就是后缀数字。
+  # 不进 yml 是刻意的——yml 会进仓库，密钥进仓库等于泄漏。
+  # 不配也能启动（匿名会话合法），只是带 profileRef 的会话恢复不了登录态。
+  # 写入用"已配置的最大版本"，轮换就是加一个更高版本的环境变量再重启。
   # worker 反过来调 server 用（目前只有 storageRef 兑换这一条）。
   # 不用 localhost 写死：容器里 server 是另一个主机名，写死只在本机跑得通。
   server:
