@@ -1,8 +1,6 @@
 package com.minibrowser.server.m1.domain;
 
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Query;
-import org.springframework.data.repository.query.Param;
 
 import java.util.List;
 
@@ -12,10 +10,11 @@ import java.util.List;
  * <p>这里的方法分成两类，语义完全不同，别混用：
  *
  * <ul>
- *   <li>{@code existsByUserIdAndProjectId} —— **鉴权判据**。项目隔离过滤器只调它，
+ *   <li>{@code existsByUserIdAndProjectId} —— <b>鉴权判据</b>。项目隔离过滤器只调它，
  *       返回 false 就是 403 {@code project-mismatch}。它必须足够快（走唯一键索引），
  *       因为每个带 {@code X-Project-Id} 的请求都会调一次。</li>
- *   <li>{@code findProjectIdsByUserId} —— **列表查询**，给 {@code GET /projects} 用。</li>
+ *   <li>{@code findByUserId} —— <b>列表查询</b>，给 {@code GET /projects} 用。
+ *       返回实体而不是只返回 id：列表要展示 {@code role}，只拿 id 还得再查一次。</li>
  * </ul>
  *
  * <p>不提供「按 projectId 列出全部成员」的方法：契约里没有成员列表接口，
@@ -32,7 +31,6 @@ public interface ProjectMemberRepository extends JpaRepository<ProjectMemberEnti
      */
     boolean existsByUserIdAndProjectId(Long userId, String projectId);
 
-    /** {@code GET /projects} 用：先拿 id 列表，再按 id 查 projects，不写联表 JPQL。 */
-    @Query("select m.projectId from ProjectMemberEntity m where m.userId = :userId")
-    List<String> findProjectIdsByUserId(@Param("userId") Long userId);
+    /** {@code GET /projects} 用：取回该用户的全部成员关系。 */
+    List<ProjectMemberEntity> findByUserId(Long userId);
 }
