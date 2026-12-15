@@ -21,5 +21,8 @@ export async function request<T>(
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}: ${await res.text()}`)
   }
+  if (res.status === 204) {
+    return undefined as T
+  }
   return res.json() as Promise<T>
 }

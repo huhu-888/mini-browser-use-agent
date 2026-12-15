@@ -71,6 +71,10 @@ public class ApiException extends RuntimeException {
             case "worker-unavailable" -> "浏览器 worker 不可用";
             case "media-url-invalid" -> "对象地址无效或已过期";
             case "media-not-found" -> "对象不存在或已被清理";
+            case "run-not-found" -> "评测批次不存在";
+            case "profile-version-invalid" -> "Profile 版本不存在或不可用";
+            case "eval-run-not-finished" -> "评测批次尚未完成";
+            case "eval-run-state-conflict" -> "评测批次状态不允许此操作";
             case "internal" -> "服务内部错误";
             default -> code;
         };

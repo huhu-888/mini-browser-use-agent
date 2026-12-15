@@ -4,6 +4,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
@@ -52,6 +54,20 @@ public class ApiExceptionHandler {
         return handleApi(new ApiException(400, "invalid-argument",
                 "查询参数 " + ex.getName() + " 的取值 " + ex.getValue()
                         + " 不是它该有的类型。请按契约给整数或布尔值"));
+    }
+
+    /** 请求体不是合法 JSON、字段类型不对：按契约 400 invalid-argument，不落 500。 */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<Map<String, Object>> handleUnreadable(HttpMessageNotReadableException ex) {
+        log.debug("M2 请求体不可读: {}", ex.getMessage());
+        return handleApi(new ApiException(400, "invalid-argument", "请求体必须是合法的 JSON，且字段类型符合契约"));
+    }
+
+    /** Bean Validation 失败同样属于 400 invalid-argument。 */
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<Map<String, Object>> handleValidation(MethodArgumentNotValidException ex) {
+        log.debug("M2 请求体校验失败");
+        return handleApi(new ApiException(400, "invalid-argument", "请求参数校验失败，请按契约补齐必填字段并修正取值范围"));
     }
 
     /**

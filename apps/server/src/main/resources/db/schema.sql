@@ -129,6 +129,8 @@ CREATE TABLE IF NOT EXISTS eval_run (
   subset_id         VARCHAR(64)   NOT NULL,
   model_version     VARCHAR(64)   NOT NULL,
   prompt_version    VARCHAR(64)   NOT NULL,
+  profile_id        VARCHAR(64),
+  profile_version   INT,
   mode              VARCHAR(8)    NOT NULL,
   status            VARCHAR(16)   NOT NULL DEFAULT 'QUEUED',
   max_steps         INT,
@@ -142,6 +144,11 @@ CREATE TABLE IF NOT EXISTS eval_run (
   finished_at       TIMESTAMP,
   CONSTRAINT pk_eval_run PRIMARY KEY (id)
 );
+
+-- 已有库补列（CREATE TABLE IF NOT EXISTS 不会改已存在的表）
+ALTER TABLE eval_run ADD COLUMN IF NOT EXISTS profile_id VARCHAR(64);
+ALTER TABLE eval_run ADD COLUMN IF NOT EXISTS profile_version INT;
+ALTER TABLE eval_run ADD COLUMN IF NOT EXISTS task_ids VARCHAR(4000);
 
 CREATE INDEX IF NOT EXISTS idx_eval_run_project_created
   ON eval_run (project_id, created_at DESC);
