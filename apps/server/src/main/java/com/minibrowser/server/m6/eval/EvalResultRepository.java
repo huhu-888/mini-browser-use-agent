@@ -7,4 +7,6 @@ import java.util.List;
 public interface EvalResultRepository extends JpaRepository<EvalResultEntity, String> {
 
     List<EvalResultEntity> findByRunId(String runId);
+
+    long countByRunId(String runId);
 }

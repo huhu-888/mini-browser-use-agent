@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import PagePlaceholder from '@/components/PagePlaceholder.vue'
 import M2LiveView from '@/views/M2/LiveView.vue'
+import EvaluationPage from '@/views/M6/EvaluationPage.vue'
 import ProfilesPage from '@/views/M6/ProfilesPage.vue'
 
 /**
@@ -19,7 +20,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/browsers', name: 'browsers', component: M2LiveView, meta: { title: '浏览器', module: 'M2' } },
   { path: '/profiles', name: 'profiles', component: ProfilesPage, meta: { title: 'Profile', module: 'M6' } },
   { path: '/workflows', name: 'workflows', component: PagePlaceholder, props: { title: '工作流', owner: 'M5 工作流' }, meta: { title: '工作流', module: 'M5' } },
-  { path: '/evaluation', name: 'evaluation', component: PagePlaceholder, props: { title: '评测中心', owner: 'M6 评测中心 + Profile' }, meta: { title: '评测', module: 'M6' } },
+  { path: '/evaluation', name: 'evaluation', component: EvaluationPage, meta: { title: '评测', module: 'M6' } },
   { path: '/settings', name: 'settings', component: PagePlaceholder, props: { title: '项目设置', owner: 'M1 账户·项目·权限' }, meta: { title: '设置', module: 'M1' } },
 ]
 
