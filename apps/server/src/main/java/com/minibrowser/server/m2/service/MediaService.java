@@ -8,6 +8,7 @@ import com.minibrowser.server.m2.storage.MediaOwnership;
 import com.minibrowser.server.m2.storage.ObjectStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -55,10 +56,27 @@ public class MediaService {
     private final ObjectStore store;
     private final MediaOwnership ownership;
 
-    public MediaService(BrowserSessionRepository repo, ObjectStore store, MediaOwnership ownership) {
+    /**
+     * 临时截图（{@code obs-}）的保留小时数，与 {@code ObjectStoreJanitor} 读同一个配置。
+     *
+     * <p><b>为什么不把 24 写死在文案里</b>：保留期是可配的，文案写死之后有人把
+     * {@code retention-hours} 调成 72，报错却还在说"已超过 24 小时"——调用方按这句话
+     * 去估算"那 48 小时前的截图应该还在"，得到的是另一个 404。配置值从同一个 key 读，
+     * 文案就跟着配置走。
+     */
+    private final long retentionHours;
+
+    /** 录像产物（{@code rec-} / {@code recf-}）的保留天数，同样与清理器同源。 */
+    private final long recordingRetentionDays;
+
+    public MediaService(BrowserSessionRepository repo, ObjectStore store, MediaOwnership ownership,
+                        @Value("${app.m2.objectstore.retention-hours:24}") long retentionHours,
+                        @Value("${app.m2.recording.retention-days:30}") long recordingRetentionDays) {
         this.repo = repo;
         this.store = store;
         this.ownership = ownership;
+        this.retentionHours = retentionHours;
+        this.recordingRetentionDays = recordingRetentionDays;
     }
 
     /**
@@ -91,13 +109,56 @@ public class MediaService {
             throw new ApiException(403, "project-mismatch", "这个对象属于别的项目，不能换签");
         }
         if (store.read(key) == null) {
-            throw new ApiException(404, "media-not-found", "对象不存在或已被保留期清理");
+            throw missingObject(key);
         }
 
         long expiresAt = Instant.now().getEpochSecond() + store.urlTtlSeconds();
         String url = store.url(key);
         log.info("M2 对象换签 key={} 会话={} 项目={} 到期={}", key, ownerSessionId, projectId, expiresAt);
         return new MediaDtos.MediaUrl(key, url, expiresAt);
+    }
+
+    /**
+     * 签名验过了、也登记过归属，但对象字节读不到 —— 按 key 前缀说明**为什么**读不到。
+     *
+     * <p><b>为什么要分成因</b>：调用方拿到 404 之后唯一有用的信息是「我该做什么」。
+     * 一句"对象不存在或已被清理"把三件后果完全不同的事糊在了一起：
+     *
+     * <ul>
+     *   <li>{@code obs-} 临时截图：超过保留期被清理，<b>重新观察一次就有新的</b>，重试没意义；</li>
+     *   <li>{@code rec-} / {@code recf-} 录像产物：超过录像保留期被清理，回放这条路已经走不通，<b>只能重录</b>；</li>
+     *   <li>{@code snap-} 存证帧：<b>永不清理</b>，它消失说明有人绕过清理器删了对象或磁盘丢了，
+     *       属于数据事故而不是过期 —— 这条还要落一条 warn，否则就是静默丢证据。</li>
+     * </ul>
+     *
+     * <p>最后兜底给"前缀不在签发白名单"：这种 key 不是服务端签出去的（签名能过说明
+     * 密钥泄露或实现有 bug），提示他改用响应里给的 key，别自己拼。
+     *
+     * <p>错误码**始终是 {@code media-not-found}**：对客户端来说这四件事的结果都是
+     * "这个地址拿不到图"，只是动作不同；分成四个码会让客户端的 switch 多三个永远命中不了的分支。
+     *
+     * @param key 已经过签名校验的对象 key
+     */
+    public ApiException missingObject(String key) {
+        if (key != null && key.startsWith("snap-")) {
+            // 永久保留区的东西不见了，必须留痕：这是唯一一条"不会自愈"的成因
+            log.warn("M2 存证帧丢失 key={}：snap- 前缀按契约永久保留、清理器显式豁免，"
+                    + "读不到说明对象被绕过清理器删除或存储卷丢失", key);
+            return new ApiException(404, "media-not-found",
+                    "存证对象不存在。该前缀永久保留、不会超期清理，属于数据异常，请联系服务端排查");
+        }
+        if (key != null && key.startsWith("obs-")) {
+            return new ApiException(404, "media-not-found",
+                    "观察截图已超过 " + retentionHours + " 小时保留期被清理。重新观察一次即可拿到新截图");
+        }
+        if (key != null && (key.startsWith("rec-") || key.startsWith("recf-"))) {
+            return new ApiException(404, "media-not-found",
+                    "录像产物已超过 " + recordingRetentionDays + " 天保留期被清理。重试无用，需要重新录制");
+        }
+        log.debug("M2 读不到非签发形状的对象 key={}", key);
+        return new ApiException(404, "media-not-found",
+                "对象 key 不是服务端签发的形状（应以 " + String.join(" / ", ISSUED_PREFIXES)
+                        + " 开头），重试无用，请直接用响应里的 url 字段");
     }
 
     private static void requireIssuedKey(String key) {

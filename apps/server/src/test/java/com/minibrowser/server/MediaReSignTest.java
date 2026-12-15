@@ -54,7 +54,9 @@ class MediaReSignTest {
     void setUp() {
         repo = mock(BrowserSessionRepository.class);
         store = mock(ObjectStore.class);
-        service = new MediaService(repo, store, new MediaOwnership(store));
+        // 24 / 30 是两个配置项的默认值：单测不启动 Spring，@Value 不会注入，
+        // 这里显式传默认值，断言文案里的"24 小时""30 天"才有确定含义
+        service = new MediaService(repo, store, new MediaOwnership(store), 24, 30);
     }
 
     private BrowserSessionEntity session(String id, String projectId) {
