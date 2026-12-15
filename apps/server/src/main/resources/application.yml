@@ -49,6 +49,9 @@ app:
     # server 与 browser-worker 必须同值；M2 的 POST /storage-refs/redeem 也读它。
     # 未配置时 @Order(1) 服务链拒绝一切服务请求（401），不会退化成放行。
     service-token: ${SERVICE_TOKEN:}
+    # 登录令牌有效期（秒）。契约 LoginResponse.expiresIn 当前写的是 7200，可配置。
+    # 一期没有 refresh token，到期只能重新登录，所以这个值等于"用户多久要重登一次"。
+    token-ttl-seconds: ${JWT_TTL_SECONDS:7200}
   m2:
     # browser-worker 的地址。容器里是 http://browser-worker:8081，本机跑是 localhost:8081
     worker-url: ${WORKER_BASE_URL:http://localhost:8081}

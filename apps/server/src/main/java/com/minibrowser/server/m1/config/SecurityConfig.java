@@ -10,6 +10,8 @@ import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
@@ -50,6 +52,18 @@ public class SecurityConfig {
                           @Value("${app.security.service-token:}") String serviceToken) {
         this.problemResponder = problemResponder;
         this.serviceToken = serviceToken;
+    }
+
+    /**
+     * 密码哈希。
+     *
+     * <p>strength=10 是工程取舍不是契约要求：BCrypt 默认就是 10，一次哈希约 100ms，
+     * 对登录接口是"够慢到拖住爆破"与"够快到不影响体验"的分界。测试里也用它，
+     * 密码哈希才能稳定复现。
+     */
+    @Bean
+    public PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder(10);
     }
 
     /**
@@ -108,7 +122,12 @@ public class SecurityConfig {
                         .requestMatchers("/api/health", "/api/auth/register", "/api/auth/login").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/media/**").permitAll()
                         .requestMatchers("/ws/sessions/**").permitAll()
-                        // 过渡状态：结构已就位、行为未收紧。与前端 token 注入同一天改成 authenticated()
+                        // M1 自己的三条接口现在就必须认证：它们拿不到用户身份就毫无意义。
+                        // 这不算「收紧」——不涉及任何其他模块的路径，只让本模块的接口要 token。
+                        .requestMatchers("/api/auth/me").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/projects").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/projects").authenticated()
+                        // 过渡状态：其余仍全放行。与前端 token 注入同一天改成 authenticated()
                         .anyRequest().permitAll())
                 .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()))
                 .exceptionHandling(ex -> ex
