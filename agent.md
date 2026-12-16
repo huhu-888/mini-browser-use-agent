@@ -1,8 +1,8 @@
-# agent.md · 团队协作开发文档
+# agent.md · 个人跨智能体上下文
 
-> 本文档面向所有参与本仓库开发的成员与接手的 AI Agent，是「先读什么、在哪写代码、怎么跑、怎么改契约、哪些口径已经拍板」的统一入口。
+> **个人自用**：在 Claude Code、Codex、Cursor、WorkBuddy 等不同智能体平台之间切换时，把项目现状、约束和已拍板口径喂给当前会话，让新 AI 快速接上，不依赖聊天历史。不是团队文档。
 > 核对日期：**2026-12-16**（main `13530f1`）。易变数字（契约计数、表/索引数）以 `npm run check:contracts` 和 PG16 实测为准，不手抄。
-> 优先级：`packages/contracts/openapi/v0.1.json`（契约真源）＞ `COLLABORATION.md`（合并规则）＞ 本文 / `README.md` ＞ `docs/` 旧台账。发现不一致请提 PR 修本文。
+> 优先级：`packages/contracts/openapi/v0.1.json`（契约真源）＞ `COLLABORATION.md`（仓库既有合并规则）＞ 本文 / `README.md` ＞ `docs/` 旧台账。发现本文过时就直接改本文。
 
 ---
 
@@ -35,7 +35,7 @@
 
 ```text
 mini-browser-use-agent/
-├── agent.md                         # 本文（团队协作入口）
+├── agent.md                         # 本文（个人跨平台 AI 上下文，非团队文档）
 ├── COLLABORATION.md                 # 自留地、公共文件、撞车处理、分支规则（改代码前必读）
 ├── README.md                        # 环境准备、三步跑通、已验证记录、已知边界
 ├── apps/
@@ -189,7 +189,9 @@ docker compose -f deploy/docker-compose.yml up -d --build
 
 ---
 
-## 6. 协作规范
+## 6. 项目约束（仓库既有规则，AI 照此执行）
+
+> 以下来自仓库 `COLLABORATION.md` 与契约规范。仓库按模块分工、有公共文件归属；不管当前用哪个智能体平台，进仓库干活都按这套来，别绕。
 
 ### 6.1 分支与提交
 
@@ -203,7 +205,7 @@ git checkout -b feature/v0.1/<你的名字>
 - 旧分支/已合并/废弃的契约分支**不要复用**（如 `feat/m3-contract-service-auth`、`feat/m3-contract-obs-media`、`feat/m3-ddl-schema`），新改动从最新 `main` 新切。
 - 提交风格：`feat:` / `fix:` / `docs:` / `chore:` / `test:`，一句话说清改了什么。
 - 一个 PR 只做一件事；别夹带无关格式化改动（全仓 LF，`.gitattributes` 已约束）。
-- PR 正文写清「改了什么 / 影响谁 / 谁提供、谁消费、缺了会怎样」，@ 受影响的人；等 CI 绿 + 组长 review。
+- PR 正文写清「改了什么 / 影响谁 / 谁提供、谁消费、缺了会怎样」，涉及他人模块时 @ 对方；等 CI 绿 + review。
 - **密钥永不提交**：只放本地 `.env`（已 gitignore）。`.env`、`*.key`、`*.pem`、`application-local.yml` 不入库。
 
 ### 6.2 谁能改什么
@@ -238,7 +240,7 @@ git checkout -b feature/v0.1/<你的名字>
 - **错误码六规则**：只追加不删不改名；kebab-case + 域前缀；`type = "urn:minibrowser:error:" + code`；新增码同步 `README.md` 码表（脚本双向断言）；通用码锁死（`invalid-argument` / `unauthenticated` / `internal`）；一个码固定一个 HTTP status。
 - **加/改 `check.mjs` 断言必须反向验证**（改红一次确认报错指对原因再改回）。
 - **契约计数不手抄**：对外只写「以 `check:contracts` 输出为准」。
-- 文档同步：改契约/表设计等影响面大的，在 `docs/对接确认/` 留带日期文档并可同步团队飞书 wiki（见 §9）。
+- 文档同步：改契约/表设计等影响面大的，在 `docs/对接确认/` 留带日期文档；如需共享再同步飞书 wiki（见 §9）。
 
 ### 6.4 数据库与 `schema.sql` 约定
 
@@ -319,9 +321,9 @@ git checkout -b feature/v0.1/<你的名字>
 
 ---
 
-## 9. 文档地图与协作习惯
+## 9. 文档地图与个人工作习惯
 
-> 说明：`docs/` 位于仓库外的本机工作区根（`D:/browser-use-agent/docs`，与仓库同级），同事 clone 仓库后不会自带；团队共享以飞书知识库为准，仓库内规范看 `COLLABORATION.md` 与 `packages/contracts/*`。
+> 说明：`docs/` 位于仓库外的本机工作区根（`D:/browser-use-agent/docs`，与仓库同级），不在 git 仓库里；换机器/换平台时注意路径，仓库内规范看 `COLLABORATION.md` 与 `packages/contracts/*`。需要跨机器看时再同步飞书 wiki 备份。
 
 | 文档 | 内容 |
 |---|---|
@@ -336,11 +338,11 @@ git checkout -b feature/v0.1/<你的名字>
 | `docs/对接确认/08-M3数据库表设计-2026-12-13.md` | M3 表设计、C5 observations 接入、M2 边界拍板 |
 | `docs/对接确认/` 其余 | 过程台账（回执/验收/审计），**不是当前口径**；以基线文档 + 真源为准 |
 
-协作习惯：
-- 跨模块有结论就落 `docs/对接确认/` 一份带日期文档，写清「原文/实测/修法/待办」，附可直接转发的话术。
-- 重要文档同步团队飞书 wiki（M3 08 文档节点 `PnsqwwrAiibawrkOkMyc9IefnLg`，用 `lark-cli` overwrite）；同步后回读比对关键内容。
-- 汇报、PR 正文不手抄易变计数（契约计数/表数）；写「以 check 输出为准」或注明实测日期。
-- 本地 `.workbuddy/memory/` 记工作日志（项目内，不提交）。
+个人工作习惯：
+- 跨模块有结论就落 `docs/对接确认/` 一份带日期文档，写清「原文/实测/修法/待办」，附可直接转发的话术（需要回复对方时直接复制）。
+- 重要文档按需同步飞书 wiki（M3 08 文档节点 `PnsqwwrAiibawrkOkMyc9IefnLg`，用 `lark-cli` overwrite）；同步后回读比对关键内容。
+- 对外汇报、PR 正文不手抄易变计数（契约计数/表数）；写「以 check 输出为准」或注明实测日期。
+- 本地 `.workbuddy/memory/` 记工作日志（项目内，不提交）；长期偏好放个人 `MEMORY.md`。
 
 ---
 
@@ -386,7 +388,9 @@ git checkout -b feature/v0.1/<你的名字>
 
 ---
 
-## 11. 接手 5 分钟自检
+## 11. 新会话 5 分钟自检
+
+> 换智能体平台 / 开新会话时，先跑这三条确认基线没漂移。
 
 ```bash
 git status -sb && git log --oneline -5 origin/main    # 确认基线
@@ -399,6 +403,6 @@ npm run check:contracts                               # 契约 OK + 当前计数
 - [ ] 改契约：`gen:types` + `check:contracts` + CHANGELOG + PR 三问 + @ 受影响人
 - [ ] 改表：单独 DDL PR + 5 条 schema 约定 + PG16 两遍幂等
 - [ ] 没提交任何密钥
-- [ ] 跨模块口径有变化：同步 `docs/对接确认/` 并通知对方
+- [ ] 跨模块口径有变化：同步 `docs/对接确认/`，需要时知会对方
 
-**本文与真源冲突时以真源为准，并提 PR 修本文。**
+**本文与真源冲突时以真源为准，并顺手改本文。**
