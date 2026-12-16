@@ -71,7 +71,10 @@ public class MediaController {
         }
         byte[] body = store.read(key);
         if (body == null) {
-            throw new ApiException(404, "media-not-found", "对象不存在或已被清理");
+            // 成因（临时截图超期 / 录像超期 / 存证帧丢失 / key 形状不对）由 MediaService 判：
+            // 前缀白名单和保留期配置都在那边，放这里会出现两份会各自漂移的口径。
+            // 错误码仍是 media-not-found，变的只是给调用方的"下一步该做什么"。
+            throw media.missingObject(key);
         }
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(store.contentType(key)))

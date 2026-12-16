@@ -1,5 +1,8 @@
 package com.minibrowser.worker.service;
 
+import com.minibrowser.worker.storage.ProfileCipher;
+import com.minibrowser.worker.storage.RedeemedProfile;
+import com.minibrowser.worker.storage.StorageRefClient;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.BrowserType;
@@ -12,6 +15,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -46,18 +50,33 @@ public class BrowserSessionService {
 
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
     private final boolean headless;
+    private final StorageRefClient refClient;
+    private final ProfileCipher cipher;
 
-    public BrowserSessionService(@Value("${worker.chromium.headless:true}") boolean headless) {
+    public BrowserSessionService(@Value("${worker.chromium.headless:true}") boolean headless,
+                                 StorageRefClient refClient,
+                                 ProfileCipher cipher) {
         this.headless = headless;
+        this.refClient = refClient;
+        this.cipher = cipher;
     }
 
-    public String start(String sessionId, int width, int height) {
+    /**
+     * 起一个会话的浏览器。
+     *
+     * @param storageRef C5 签发的一次性登录态凭据；**为空表示匿名会话**，此时
+     *                   既不兑换也不注入，行为与本参数上线前完全一致。
+     *                   非空时兑换失败一律抛 {@link IllegalStateException}（→ 503），
+     *                   **绝不降级成匿名浏览器**：降级会让调用方以为拿到了已登录会话，
+     *                   实际跑起来是未登录，症状要等到目标站点把人踢出去才暴露。
+     */
+    public String start(String sessionId, int width, int height, String storageRef) {
         if (sessions.containsKey(sessionId)) {
             // 幂等：同一个 sessionId 重复 start 直接返回，不新开一个浏览器。
             // 不这么做的话，server 侧一次重试就会漏一个无人回收的 Chromium。
             return sessionId;
         }
-        Session session = new Session(sessionId, width, height, headless);
+        Session session = new Session(sessionId, width, height, headless, storageRef, refClient, cipher);
         sessions.put(sessionId, session);
         try {
             session.submit(() -> {
@@ -69,7 +88,8 @@ public class BrowserSessionService {
             session.closeQuietly();
             throw new IllegalStateException("启动 Chromium 失败: " + e.getMessage(), e);
         }
-        log.info("worker 已启动会话 {} ({}x{})", sessionId, width, height);
+        log.info("worker 已启动会话 {} ({}x{}){}", sessionId, width, height,
+                storageRef == null || storageRef.isBlank() ? "（匿名）" : "（已注入登录态）");
         return sessionId;
     }
 
@@ -262,6 +282,15 @@ public class BrowserSessionService {
         final boolean headless;
         final ExecutorService exec;
 
+        /**
+         * 一次性登录态凭据，可能为 null（匿名会话）。**兑完即弃**：{@link #init()} 把它
+         * 换成本地变量后不再持有，会话生命周期里也不许再读——它只能消费一次，
+         * 留着只会让后来人以为"还能再用一次"。
+         */
+        final String storageRef;
+        final StorageRefClient refClient;
+        final ProfileCipher cipher;
+
         Playwright playwright;
         Browser browser;
         BrowserContext context;
@@ -273,11 +302,15 @@ public class BrowserSessionService {
          */
         volatile String lastObservationId;
 
-        Session(String sessionId, int width, int height, boolean headless) {
+        Session(String sessionId, int width, int height, boolean headless,
+                String storageRef, StorageRefClient refClient, ProfileCipher cipher) {
             this.sessionId = sessionId;
             this.width = width;
             this.height = height;
             this.headless = headless;
+            this.storageRef = storageRef;
+            this.refClient = refClient;
+            this.cipher = cipher;
             // 线程池必须在构造器里建：放到字段初始化位会先于 sessionId 赋值执行，
             // 而线程名要用 sessionId，编译直接报"可能尚未初始化"。
             this.exec = Executors.newSingleThreadExecutor(r -> {
@@ -288,17 +321,49 @@ public class BrowserSessionService {
         }
 
         void init() {
+            // 兑换放在起浏览器**之前**：redeem 是网络调用（单次上限 5s），失败时连
+            // Chromium 都不必起；反过来先起浏览器再兑换，失败要白关一个进程。
+            // 注意这 5s 与启动共用 start() 那个 20s 预算，别把两层超时当成互不相干。
+            String storageState = loadStorageState();
+
             playwright = Playwright.create();
             browser = playwright.chromium().launch(new BrowserType.LaunchOptions()
                     .setHeadless(headless)
                     // 容器里常见的两个坑：/dev/shm 太小会崩、root 下 sandbox 起不来。
                     // 这两个参数不是"优化"，是能不能跑起来的问题。
                     .setArgs(java.util.List.of("--disable-dev-shm-usage", "--no-sandbox")));
-            context = browser.newContext(new Browser.NewContextOptions()
-                    .setViewportSize(width, height));
+            Browser.NewContextOptions options = new Browser.NewContextOptions()
+                    .setViewportSize(width, height);
+            if (storageState != null) {
+                // storageState 的格式由 Playwright 定义，C5 全程只经手密文、不解析内容，
+                // 所以这里**不做任何字段校验**——校验等于在 worker 里复制一份 Playwright
+                // 的序列化格式，格式一变就要跟着改。
+                options.setStorageState(storageState);
+            }
+            context = browser.newContext(options);
             page = context.newPage();
             page.navigate("about:blank");
             open = true;
+        }
+
+        /**
+         * 兑换 + 解密，得到 Playwright {@code storageState} 的 JSON 文本。
+         *
+         * @return 匿名会话返回 {@code null}；有 ref 时**必定**返回非空，失败即抛
+         */
+        private String loadStorageState() {
+            if (storageRef == null || storageRef.isBlank()) {
+                return null;
+            }
+            RedeemedProfile redeemed = refClient.redeem(storageRef);
+            byte[] plain = cipher.open(redeemed);
+            if (plain == null || plain.length == 0) {
+                // 空明文是个合法的 AES-GCM 输出（认证通过但内容为空），但绝不可能是
+                // 一份 storageState。到这一步说明 C5 存进去的就是空的，属于上游数据问题，
+                // 报出来比让浏览器带着空 context 静默跑要省事得多。
+                throw new IllegalStateException("会话 " + sessionId + " 的登录态密文解密后为空");
+            }
+            return new String(plain, StandardCharsets.UTF_8);
         }
 
         boolean isOpen() {

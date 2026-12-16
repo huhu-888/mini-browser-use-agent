@@ -20,15 +20,20 @@
 ## 2. 前端怎么改（最容易撞车）
 
 1. **只建自己的页面组件**：放进 `views/M{你的模块}/`，比如 M3 在 `views/M3/TaskList.vue`。
-2. **不要改 `router/index.ts`**：这是全局文件，六个人一起改必然冲突。
-   组件写好后私信组长：组件路径 + 对应哪条路由，由组长统一替换 `component`。
-   **例外**：登录守卫由 M1 统一加（见第 4 条），其他模块不要动这个文件。
+2. **只替换 `component`，路径和 meta 一个字都不动**（`router/index.ts` 第 8 行注释就是这口径）。
+   把你认领的那几条路由的 `component` 换成 `views/M{你的模块}/` 下的组件，改完直接提交，不用等组长。
+   **替换时把 `props: { title, owner }` 一起删掉**——那是给 `PagePlaceholder` 用的，
+   换成自己的组件后留着会报「传了未声明的 prop」。`path` / `name` / `meta` 改了就是契约漂移，
+   前端路由和后端接口会对不上。
+   **例外**：登录守卫由 M1 统一加（见第 4 条）；M1 加守卫和自己替换 component **必须分成两个 commit**，
+   守卫是全局的，得单独 review。
 3. **不要改公共文件**：`App.vue`、`main.ts`、`api/client.ts`、`components/PagePlaceholder.vue`
    是全体共用的，要改先提 issue 说明，别直接动手。
 4. **鉴权三件套由 M1 维护，其他人只读**（2026-12-09 组长授权）：
    - `apps/web/src/api/auth.ts`（新建）：token 存取，导出 `getToken / setToken / clearToken / isTokenExpired`；
    - `apps/web/src/api/client.ts`：统一注入 `Authorization`；`X-Project-Id` **有当前项目才带**，不要一律硬加；
-   - `apps/web/src/router/index.ts`：登录守卫。
+   - `apps/web/src/router/index.ts`：**只加登录守卫**（`beforeEach`）。各组替换自己的 `component` 和它不冲突，
+     但守卫作用于所有人，改它要单独一个 commit、单独 review。
    三处合并成一个 PR 提交、组长 review。其他模块**不要另写 fetch 客户端或 token 存储**，直接用 `request()`。
 5. 页面里要调后端接口，用 `api/client.ts` 的 `request()`；不要自己 new 一个 fetch 客户端。
 
@@ -77,7 +82,7 @@ git push origin feature/v0.1/你的名字
 
 | 场景 | 正确做法 |
 |---|---|
-| 两人都想改 `router/index.ts` | 都不改，私信组长要加的路由，组长统一改 |
+| 两人都想改 `router/index.ts` | 各改各的 `component` 即可，改完直接提交；`path`/`name`/`meta` 不动。只有守卫这类全局逻辑（`beforeEach`）才要单独 commit + 组长 review |
 | M3 的事件 M4 也要读 | M4 走 C3 读接口，不 import m3 的类 |
 | 你的接口需要别人加字段 | 在契约 PR 里 @ 对方，别自己偷偷改对方代码 |
 | 拉下来跑不起来 | 先看 README 的"环境准备"和"已验证"；还不行把报错截图发群里 |

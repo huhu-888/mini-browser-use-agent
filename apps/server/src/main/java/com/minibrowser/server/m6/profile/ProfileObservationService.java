@@ -2,8 +2,11 @@ package com.minibrowser.server.m6.profile;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.minibrowser.server.m2.api.ApiException;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.Iterator;
@@ -22,21 +25,38 @@ public class ProfileObservationService {
 
     private final ProfileRepository profiles;
     private final ProfileObservationRepository observations;
+    private final String serviceProjectId;
+    private final TransactionTemplate transactions;
 
     public ProfileObservationService(
-            ProfileRepository profiles, ProfileObservationRepository observations) {
+            ProfileRepository profiles,
+            ProfileObservationRepository observations,
+            @Value("${app.security.service-token-project-id:}") String serviceProjectId,
+            PlatformTransactionManager transactionManager) {
         this.profiles = profiles;
         this.observations = observations;
+        this.serviceProjectId = serviceProjectId;
+        this.transactions = new TransactionTemplate(transactionManager);
     }
 
-    @Transactional
     public Outcome observe(String profileId, JsonNode body) {
         ParsedObservation req = parse(body);
-        ProfileEntity p = profiles.findWithLockById(profileId)
-                .orElseThrow(() -> new ApiException(404, "profile-not-found", "Profile 不存在"));
-        if (p.isDeleted()) {
-            throw new ApiException(410, "profile-deleted", "Profile 已删除");
+        try {
+            return transactions.execute(status -> storeOnce(profileId, req));
+        } catch (DataIntegrityViolationException duplicateKey) {
+            // 幂等查询与插入之间仍可能有并发窗口；唯一约束冲突时不能在
+            // 同一事务里吞异常（事务已 rollback-only），回滚后重新读一次：
+            // 事件确由并发请求写入就按幂等重放返回 202（stored=false）。
+            Outcome replay = transactions.execute(status -> replayIfPresent(profileId, req));
+            if (replay != null) {
+                return replay;
+            }
+            throw duplicateKey;
         }
+    }
+
+    private Outcome storeOnce(String profileId, ParsedObservation req) {
+        ProfileEntity p = lockAndCheck(profileId);
         var existing = observations.findByRunIdAndProfileVersionAndStepIndex(
                 req.runId(), req.profileVersion(), req.stepIndex());
         if (existing.isPresent()) {
@@ -52,7 +72,8 @@ public class ProfileObservationService {
         event.setResult(req.result());
         event.setObservedAt(Instant.ofEpochMilli(req.observedAt()));
         event.setCreatedAt(now);
-        observations.save(event);
+        // 立即 flush 把唯一约束冲突留在当前事务内；不等到 commit 才报。
+        observations.saveAndFlush(event);
 
         boolean stored = false;
         if (p.getCurrentVersion() == req.profileVersion()) {
@@ -74,6 +95,30 @@ public class ProfileObservationService {
             }
         }
         return new Outcome(stored, p.getStatus().name(), false);
+    }
+
+    private Outcome replayIfPresent(String profileId, ParsedObservation req) {
+        ProfileEntity p = lockAndCheck(profileId);
+        var existing = observations.findByRunIdAndProfileVersionAndStepIndex(
+                req.runId(), req.profileVersion(), req.stepIndex());
+        if (existing.isPresent()) {
+            return new Outcome(false, p.getStatus().name(), true);
+        }
+        return null;
+    }
+
+    private ProfileEntity lockAndCheck(String profileId) {
+        ProfileEntity p = profiles.findWithLockById(profileId)
+                .orElseThrow(() -> new ApiException(404, "profile-not-found", "Profile 不存在"));
+        if (serviceProjectId == null || serviceProjectId.isBlank()
+                || !serviceProjectId.equals(p.getProjectId())) {
+            throw new ApiException(403, "project-mismatch",
+                    "服务令牌未绑定到 Profile 所属项目");
+        }
+        if (p.isDeleted()) {
+            throw new ApiException(410, "profile-deleted", "Profile 已删除");
+        }
+        return p;
     }
 
     private static ParsedObservation parse(JsonNode body) {
