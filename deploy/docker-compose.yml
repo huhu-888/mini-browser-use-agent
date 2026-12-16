@@ -125,6 +125,16 @@ services:
     environment:
       # worker 主动向 server 注册；容器内用服务名，不能用 localhost
       SERVER_BASE_URL: http://server:8080
+      # ---- 鉴权（M1 / M2）----
+      # 与 server 侧**必须同值**，否则 redeem 稳定 401（ServiceTokenVerifier 只做字节比较，
+      # 不校验格式、不认前缀）。用 :? 强制必填：漏配直接起不来。
+      # 刻意不用 ${SERVICE_TOKEN:-} —— 给默认空值会让 worker 静默降级成"兑换不了 ref"，
+      # 而失败只表现在"带 profileRef 的会话恢复不了登录态"，极难归因。
+      SERVICE_TOKEN: ${SERVICE_TOKEN:?SERVICE_TOKEN is required}
+      # 登录态 AES-256-GCM 密钥（base64 的 32 字节，后缀数字即 keyVersion）。
+      # **只注入 worker**：加解密两端都在 worker，server/C5 全程只搬密文、不碰密钥材料。
+      # 同理用 :? 强制：空值等于 worker 启动后 writeVersion()=0，登录态永远存不下来。
+      PROFILE_KEY_V1: ${PROFILE_KEY_V1:?PROFILE_KEY_V1 is required}
     depends_on:
       server:
         condition: service_started

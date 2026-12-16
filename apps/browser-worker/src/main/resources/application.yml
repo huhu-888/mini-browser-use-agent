@@ -6,6 +6,18 @@ spring:
     name: mini-browser-worker
 
 worker:
+  # 登录态密钥**不在这里配**，只从环境变量读：PROFILE_KEY_V1 / PROFILE_KEY_V2 / ...
+  # 值是 base64 编码的 32 字节（AES-256），版本号就是后缀数字。
+  # 不进 yml 是刻意的——yml 会进仓库，密钥进仓库等于泄漏。
+  # 不配也能启动（匿名会话合法），只是带 profileRef 的会话恢复不了登录态。
+  # 写入用"已配置的最大版本"，轮换就是加一个更高版本的环境变量再重启。
+  # worker 反过来调 server 用（目前只有 storageRef 兑换这一条）。
+  # 不用 localhost 写死：容器里 server 是另一个主机名，写死只在本机跑得通。
+  server:
+    url: ${SERVER_URL:http://localhost:8080}
+    # 兑换是一次 Redis GET + 一次对象读，正常毫秒级；5 秒还没回来就是链路出了问题。
+    # 注意：超时不能被当成"没发生"——ref 可能已经被消费，见 StorageRefClient 注释
+    redeem-timeout-ms: ${REDEEM_TIMEOUT_MS:5000}
   # 一容器一浏览器；真正的并发由容器编排横向扩容，不要单机起多实例（边界）
   chromium:
     headless: ${CHROMIUM_HEADLESS:true}
