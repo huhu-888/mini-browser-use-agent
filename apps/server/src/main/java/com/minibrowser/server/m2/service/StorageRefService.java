@@ -62,8 +62,19 @@ public class StorageRefService {
     /**
      * 签发一条 ref，600 秒内可兑换一次。
      *
-     * <p>调用方是会话创建（{@code POST /sessions} 带 profileRef 时）与
-     * {@code POST /profiles/load}。签发不校验 profile 是否存在——那是调用方在写 ref 之前
+     * <p><b>当前生产代码零调用</b>——原来的注释说「调用方是会话创建与 {@code POST /profiles/load}」，
+     * 这句是错的：{@code POST /sessions} 带 profileRef 时走的是 C5 的
+     * {@code ProfileStorageService.load()}，ref 由 C5 自己的 {@code issueRef()} 签发；
+     * {@code POST /profiles/load} 同样走 {@code issueRef()}。两套实现落在同一个 Redis 键空间
+     * （{@code m2:ref:<ref>}）、同一份 JSON 结构（{@code profileId} / {@code profileVersion} /
+     * {@code keyVersion}）、同一个 600s TTL 和 {@code :used} 消费标记上，所以 worker 兑换时
+     * 不需要区分签发方。
+     *
+     * <p>本方法目前只被测试使用（{@code StorageRefRedeemTest}），保留它的意义是：M2 不接 C5
+     * 也能自闭环跑通「签发 → 兑换」这条链路，不必为了跑测试去起一整套 C5。真要拿它替代 C5 的
+     * {@code issueRef()} 之前，先确认两边的 TTL 与消费标记语义仍然一致。
+     *
+     * <p>签发不校验 profile 是否存在——那是调用方在写 ref 之前
      * 就该做完的事；这里再查一次库只会把"档案刚被删"和"ref 过期"混成同一个错误码。
      */
     public String issue(String profileId, long profileVersion, int keyVersion) {
