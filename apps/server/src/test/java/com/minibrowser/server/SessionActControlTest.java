@@ -52,6 +52,7 @@ class SessionActControlTest {
 
     private BrowserSessionRepository repo;
     private WorkerGateway worker;
+    private com.minibrowser.server.m6.profile.ProfileStorageService profileStorage;
     private ObjectStore store;
     private ObservationRegistry observations;
     private SessionService service;
@@ -60,6 +61,10 @@ class SessionActControlTest {
     void setUp() {
         repo = mock(BrowserSessionRepository.class);
         worker = mock(WorkerGateway.class);
+        // 绝大多数用例走匿名会话，不会碰它；只有"建会话时向 C5 取 ref"那几条会用。
+        // 用 mock 而不是真实现：真实现要 Redis + 对象存储 + profile 表三件套，
+        // 而这里要证的是"M2 有没有按契约去要、要到了有没有往下传"。
+        profileStorage = mock(com.minibrowser.server.m6.profile.ProfileStorageService.class);
         store = mock(ObjectStore.class);
         // 这几个用例不关心录像，但 SessionService 的构造器要它。列目录给个空表：
         // Mockito 对 List 返回值默认给 null，而 RecordingRegistry 会直接遍历它。
@@ -69,7 +74,7 @@ class SessionActControlTest {
                 new com.minibrowser.server.m2.recording.RecordingRegistry(store),
                 new ObjectMapper(), 30, 3600, 2);
         service = new SessionService(repo, worker, store, new MediaOwnership(store), observations, recordings,
-                new WsConnectionRegistry(new ObjectMapper(), 8), new ObjectMapper(),
+                new WsConnectionRegistry(new ObjectMapper(), 8), profileStorage, new ObjectMapper(),
                 4, 70, 85, 300);
     }
 
@@ -379,7 +384,7 @@ class SessionActControlTest {
     @Test
     @DisplayName("worker 起不来时 create 抛 503 且 message 带会话 id，不再往库里塞一条 FAILED 幽灵行")
     void createFailureDoesNotPersistFailedRow() {
-        when(worker.start(anyString(), anyInt(), anyInt()))
+        when(worker.start(anyString(), anyInt(), anyInt(), any()))
                 .thenThrow(new WorkerGateway.WorkerUnavailableException("chromium 启动超时"));
 
         ApiException ex = catchThrowableOfType(
@@ -396,5 +401,77 @@ class SessionActControlTest {
         // 只有进 try 之前那一次 save。catch 里若再 save 一次，等于"假装落库"：
         // 事务随后照旧回滚，而调用方没有 id，那条 FAILED 行只能靠翻库才发现。
         verify(repo, times(1)).save(any());
+    }
+
+    // ---------------------------------------------------------------------
+    // 建会话时向 C5 取 storageRef：这是"登录态能不能真的进浏览器"的唯一入口。
+    // 三条用例守住三件事：匿名路径不许被打扰、有 ref 时确实要了也传了、
+    // 要不到时不许把会话建出来。
+    // ---------------------------------------------------------------------
+
+    private static com.minibrowser.server.m2.api.SessionDtos.CreateRequest createReq(String profileRef) {
+        return new com.minibrowser.server.m2.api.SessionDtos.CreateRequest(
+                profileRef, null, "run", null, null,
+                // 关掉录像：这几条只关心 create 的编排，录像会去摸对象存储。
+                new com.minibrowser.server.m2.api.SessionDtos.CreateRequest.RecordingOptions(false, null, null),
+                null);
+    }
+
+    @Test
+    @DisplayName("匿名会话不去找 C5 要 ref，worker 收到的 storageRef 为 null")
+    void anonymousSessionDoesNotAskC5ForRef() {
+        when(worker.start(anyString(), anyInt(), anyInt(), any()))
+                .thenReturn(new WorkerGateway.WorkerHandle("w-1", "http://worker:8081"));
+
+        service.create(PROJECT, createReq(null));
+
+        // 一次都不能调：匿名会话是本功能上线前就存在的合法用法，不能因为加了
+        // Profile 支持就让它多一次跨模块调用（那会平白给 create 增加一个失败面）。
+        verifyNoInteractions(profileStorage);
+
+        ArgumentCaptor<String> ref = ArgumentCaptor.forClass(String.class);
+        verify(worker).start(anyString(), anyInt(), anyInt(), ref.capture());
+        assertThat(ref.getValue()).isNull();
+    }
+
+    @Test
+    @DisplayName("带 profileRef 时先向 C5 取 ref，并原样交给 worker")
+    void profileRefTriggersLoadAndForwardsRef() {
+        when(profileStorage.load(eq(PROJECT), any())).thenReturn(
+                new com.minibrowser.server.m6.profile.ProfileDtos.StorageRefResponse(
+                        "p1", 1L, "srf_0123456789abcdef0123456789abcdef", 0L, "VALID"));
+        when(worker.start(anyString(), anyInt(), anyInt(), any()))
+                .thenReturn(new WorkerGateway.WorkerHandle("w-1", "http://worker:8081"));
+
+        service.create(PROJECT, createReq("prf_p1@v1"));
+
+        // 送给 C5 的三个字段都必须原样：profileRef 不许 M2 自己解析（契约写的是
+        // "不透明引用"，解析等于在 M2 里复制一份 ref 格式），sessionId 是幂等键。
+        ArgumentCaptor<com.fasterxml.jackson.databind.JsonNode> body =
+                ArgumentCaptor.forClass(com.fasterxml.jackson.databind.JsonNode.class);
+        verify(profileStorage).load(eq(PROJECT), body.capture());
+        assertThat(body.getValue().get("profileRef").asText()).isEqualTo("prf_p1@v1");
+        assertThat(body.getValue().get("purpose").asText()).isEqualTo("run");
+        assertThat(body.getValue().get("sessionId").asText()).isNotBlank();
+
+        ArgumentCaptor<String> ref = ArgumentCaptor.forClass(String.class);
+        verify(worker).start(anyString(), anyInt(), anyInt(), ref.capture());
+        assertThat(ref.getValue()).isEqualTo("srf_0123456789abcdef0123456789abcdef");
+    }
+
+    @Test
+    @DisplayName("C5 拒绝签发时 create 抛 409 且根本不启动 worker —— 会话对外不存在")
+    void loadRejectionAbortsBeforeStartingWorker() {
+        when(profileStorage.load(eq(PROJECT), any())).thenThrow(
+                new ApiException(409, "profile-not-verified", "Profile 尚未通过登录态校验，不能用于 run"));
+
+        ApiException ex = catchThrowableOfType(
+                () -> service.create(PROJECT, createReq("prf_p1@v1")), ApiException.class);
+
+        assertThat(ex.getStatus()).isEqualTo(409);
+        assertThat(ex.getCode()).isEqualTo("profile-not-verified");
+        // 契约的三条 4xx 都写着"会话未创建、不占并发额度"：只要开了浏览器，
+        // 那台 Chromium 就没人回收（事务回滚不会杀掉进程）。
+        verify(worker, never()).start(anyString(), anyInt(), anyInt(), any());
     }
 }

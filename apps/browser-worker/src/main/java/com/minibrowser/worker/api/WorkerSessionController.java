@@ -43,7 +43,7 @@ public class WorkerSessionController {
         int w = req.viewport() == null || req.viewport().width() == null ? 1280 : req.viewport().width();
         int h = req.viewport() == null || req.viewport().height() == null ? 720 : req.viewport().height();
         try {
-            String workerId = sessions.start(req.sessionId(), w, h);
+            String workerId = sessions.start(req.sessionId(), w, h, req.storageRef());
             return ResponseEntity.status(HttpStatus.CREATED).body(Map.of(
                     "workerId", workerId,
                     "sessionId", req.sessionId(),
@@ -200,7 +200,18 @@ public class WorkerSessionController {
         }
     }
 
-    public record StartRequest(String sessionId, Viewport viewport) {
+    /**
+     * 内部启动请求。
+     *
+     * <p>{@code storageRef} 是 C5 签发的**一次性**登录态凭据，可能为空——会话没绑定
+     * Profile 时就是匿名浏览器，这条路径与本字段上线前完全一样。字段放在末尾而不是
+     * sessionId 后面，是为了让老调用方按位置构造时不受影响。
+     *
+     * <p><b>这里不许把 storageRef 回显进响应或写日志</b>：契约
+     * {@code StorageRefResponse.storageRef} 的 description 明确要求"只给 worker，
+     * 不得进 URL/query/日志/事件/前端"。它在 body 里传一次、兑一次就结束。
+     */
+    public record StartRequest(String sessionId, Viewport viewport, String storageRef) {
         public record Viewport(Integer width, Integer height) {
         }
     }
