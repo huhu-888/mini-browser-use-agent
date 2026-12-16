@@ -23,7 +23,7 @@ export interface Viewport {
 }
 
 export interface CreateSessionRequest {
-  /** C5 Profile 引用，非明文，形如 prf_<profileId>@v<N>。M2 只透传给 worker 加载，不解析、不落日志；版本是否存在由 C5 判定，M2 不查 */
+  /** C5 Profile 引用，非明文，形如 prf_<profileId>@v<N>。**M2 不是把它透传给 worker，而是用它在同进程内向 C5 的 `POST /profiles/load` 换取一次性的 `storageRef`，交给 worker 的是 ref 本身**——worker 全程不收本字段，不要到 worker 侧找它。profileRef 不解析、不落日志、不进 URL/query；版本是否存在、是否仍是最新，全由 C5 判定，M2 不查 */
   profileRef?: string
   /** 调用方的业务标识，M2 **只存不用**：原样落 browser_session.correlation_id，不解析、不校验语义、不参与任何判断、不写日志。M3 建议传自己的 runId——RunDetail 里已有 sessionId 可以正查（run→session），但反查（session→run）目前没有别的路。不传完全正常。**M2 不保证唯一**：不建唯一索引、不查重，同一个值出现在多个会话上是调用方自己的事。 */
   correlationId?: string
