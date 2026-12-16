@@ -123,8 +123,15 @@ services:
     ports:
       - '${WORKER_HOST_PORT:-8081}:8081'
     environment:
-      # worker 主动向 server 注册；容器内用服务名，不能用 localhost
-      SERVER_BASE_URL: http://server:8080
+      # worker 兑换 storageRef 时回连 server。容器内必须用服务名，不能用 localhost
+      # （worker 容器里的 localhost 是它自己，8080 没人监听，兑换会直接连不上）。
+      #
+      # 变量名必须是 SERVER_URL：worker 侧 application.yml 写的是
+      #   worker.server.url: ${SERVER_URL:http://localhost:8080}
+      # 这里原先写的是 SERVER_BASE_URL，两边对不上，容器里拿不到值就回落默认
+      # localhost:8080 —— 表现为「带 profileRef 的会话 503 worker-unavailable，
+      # 匿名会话却正常」，2026-12-16 实机踩到。
+      SERVER_URL: http://server:8080
       # ---- 鉴权（M1 / M2）----
       # 与 server 侧**必须同值**，否则 redeem 稳定 401（ServiceTokenVerifier 只做字节比较，
       # 不校验格式、不认前缀）。用 :? 强制必填：漏配直接起不来。
