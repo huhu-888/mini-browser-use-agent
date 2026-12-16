@@ -48,7 +48,7 @@
             {{ summary.recording?.errorMessage ?? 'Recording 生成失败' }}
           </span>
           <span v-else-if="summary.replayStatus === 'RECORDING'">
-            当前可查看事件，录制完成后再刷新即可播放关键帧。
+            当前可查看事件，页面每 1 秒自动刷新；录制完成后将自动接上关键帧。
           </span>
           <span v-else>
             回放区不可用，但仍保留 Run 与事件审计信息。
@@ -122,7 +122,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type {
   ReplaySummary,
@@ -132,6 +132,8 @@ import type {
 import {
   getAllArtifacts,
   getAllEvents,
+  getArtifactsPage,
+  getEventsPage,
   getRecordingFramesPage,
   getReplaySummary,
   getTask,
@@ -146,6 +148,7 @@ import {
   type RecordingManifest,
 } from './timeline'
 import { RecordingFrameUrlStore } from './frameUrls'
+import { SerialPoller } from './polling'
 import EventDetail from './components/EventDetail.vue'
 import EventTimeline from './components/EventTimeline.vue'
 import FrameViewer from './components/FrameViewer.vue'
@@ -176,6 +179,8 @@ const selectedFrameIndex = ref(-1)
 const manifestLoader = new RecordingManifestLoader()
 const frameStore = new RecordingFrameUrlStore(getRecordingFramesPage)
 const frameRefreshAttempts = new Map<string, number>()
+const poller = new SerialPoller(1_000, pollReplay)
+let pollErrorWarned = false
 
 const statusMeta = computed(() => {
   if (!summary.value) {
@@ -246,6 +251,7 @@ const frameEmptyText = computed(() => {
 })
 
 async function load(): Promise<void> {
+  poller.stop()
   loading.value = true
   error.value = ''
   warnings.value = []
@@ -257,6 +263,7 @@ async function load(): Promise<void> {
   frameRefreshAttempts.clear()
   selectedSeq.value = null
   selectedFrameIndex.value = -1
+  pollErrorWarned = false
 
   try {
     manifestLoader.clear()
@@ -294,32 +301,125 @@ async function load(): Promise<void> {
       warnings.value.push(`证据产物加载失败：${readableError(artifactResult.reason)}`)
     }
 
-    if (summary.value.replayStatus === 'READY' && summary.value.run.sessionId) {
-      if (summary.value.recording) {
-        try {
-          const loaded = await manifestLoader.load(summary.value.recording)
-          manifest.value = loaded.manifest
-          warnings.value.push(...loaded.warnings)
-        } catch (reason) {
-          warnings.value.push(
-            `时间轴清单无效或加载失败：${readableError(reason)}`,
-          )
-        }
-      } else {
-        warnings.value.push('Recording 缺失，无法加载时间轴清单')
-      }
-
+    if (summary.value.replayStatus === 'READY') {
+      await loadReadyManifest(summary.value)
     }
 
     const initialEvent = initialReplayEvent(events.value, summary.value.run.failureSeq)
     if (initialEvent) {
       await selectEvent(initialEvent)
     }
+    if (summary.value.replayStatus === 'RECORDING') {
+      poller.start()
+    }
   } catch (reason) {
     error.value = readableError(reason)
   } finally {
     loading.value = false
   }
+}
+
+async function loadReadyManifest(current: ReplaySummary): Promise<void> {
+  if (manifest.value) {
+    return
+  }
+  if (!current.run.sessionId) {
+    return
+  }
+  if (!current.recording) {
+    const warning = 'Recording 缺失，无法加载时间轴清单'
+    if (!warnings.value.includes(warning)) {
+      warnings.value.push(warning)
+    }
+    return
+  }
+  try {
+    const loaded = await manifestLoader.load(current.recording)
+    manifest.value = loaded.manifest
+    for (const warning of loaded.warnings) {
+      if (!warnings.value.includes(warning)) {
+        warnings.value.push(warning)
+      }
+    }
+  } catch (reason) {
+    const warning = `时间轴清单无效或加载失败：${readableError(reason)}`
+    if (!warnings.value.includes(warning)) {
+      warnings.value.push(warning)
+    }
+  }
+}
+
+async function pollReplay(): Promise<boolean> {
+  const runId = activeRunId.value
+  if (!runId || summary.value?.replayStatus !== 'RECORDING') {
+    return false
+  }
+  try {
+    const next = await getReplaySummary(runId)
+    if (runId !== activeRunId.value) {
+      return false
+    }
+    summary.value = next
+    await refreshIncremental(runId, next.replayStatus !== 'RECORDING')
+    pollErrorWarned = false
+
+    if (next.replayStatus === 'RECORDING') {
+      return true
+    }
+    if (next.replayStatus === 'READY') {
+      await loadReadyManifest(next)
+      const target = selectedEvent.value
+        ?? initialReplayEvent(events.value, next.run.failureSeq)
+      if (target) {
+        await selectEvent(target)
+      }
+    }
+    return false
+  } catch (reason) {
+    if (!pollErrorWarned) {
+      warnings.value.push(`回放自动刷新失败：${readableError(reason)}`)
+      pollErrorWarned = true
+    }
+    return true
+  }
+}
+
+async function refreshIncremental(runId: string, drain: boolean): Promise<void> {
+  let eventCursor = lastSeq(events.value)
+  let artifactCursor = lastSeq(artifacts.value)
+  let continuePaging: boolean
+  do {
+    const previousEventCursor = eventCursor
+    const previousArtifactCursor = artifactCursor
+    const [eventPage, artifactPage] = await Promise.all([
+      getEventsPage(runId, eventCursor),
+      getArtifactsPage(runId, artifactCursor),
+    ])
+    if ((eventPage.hasMore && eventPage.nextAfterSeq <= previousEventCursor)
+        || (artifactPage.hasMore && artifactPage.nextAfterSeq <= previousArtifactCursor)) {
+      throw new Error('增量刷新分页游标没有前进')
+    }
+    events.value = mergeBySeq(events.value, eventPage.items)
+    artifacts.value = mergeBySeq(artifacts.value, artifactPage.items)
+    eventCursor = Math.max(eventCursor, eventPage.nextAfterSeq)
+    artifactCursor = Math.max(artifactCursor, artifactPage.nextAfterSeq)
+    continuePaging = drain && (eventPage.hasMore || artifactPage.hasMore)
+  } while (continuePaging)
+}
+
+function lastSeq(items: readonly { seq: number }[]): number {
+  return items.reduce((maximum, item) => Math.max(maximum, item.seq), 0)
+}
+
+function mergeBySeq<T extends { seq: number }>(current: readonly T[], incoming: readonly T[]): T[] {
+  const bySeq = new Map<number, T>()
+  for (const item of current) {
+    bySeq.set(item.seq, item)
+  }
+  for (const item of incoming) {
+    bySeq.set(item.seq, item)
+  }
+  return [...bySeq.values()].sort((left, right) => left.seq - right.seq)
 }
 
 async function selectEvent(event: TaskEvent): Promise<void> {
@@ -402,6 +502,7 @@ async function retryCurrentFrame(): Promise<void> {
 }
 
 watch([taskId, explicitRunId], load, { immediate: true })
+onBeforeUnmount(() => poller.stop())
 </script>
 
 <style scoped>

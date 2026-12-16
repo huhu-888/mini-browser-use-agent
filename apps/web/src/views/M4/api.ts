@@ -21,14 +21,22 @@ export function getReplaySummary(runId: string): Promise<ReplaySummary> {
   return request<ReplaySummary>(`/runs/${encodeURIComponent(runId)}/replay`)
 }
 
+export function getEventsPage(
+  runId: string,
+  afterSeq: number,
+  limit = PAGE_SIZE,
+): Promise<TaskEventPage> {
+  return request<TaskEventPage>(
+    `/runs/${encodeURIComponent(runId)}/events?afterSeq=${afterSeq}&limit=${limit}`,
+  )
+}
+
 export async function getAllEvents(runId: string): Promise<TaskEvent[]> {
   const items: TaskEvent[] = []
   let afterSeq = 0
 
   for (let pageNo = 0; pageNo < MAX_PAGES; pageNo++) {
-    const page = await request<TaskEventPage>(
-      `/runs/${encodeURIComponent(runId)}/events?afterSeq=${afterSeq}&limit=${PAGE_SIZE}`,
-    )
+    const page = await getEventsPage(runId, afterSeq)
     items.push(...page.items)
     if (!page.hasMore) {
       return items
@@ -41,14 +49,22 @@ export async function getAllEvents(runId: string): Promise<TaskEvent[]> {
   throw new Error(`事件超过 ${MAX_PAGES} 页，疑似分页异常`)
 }
 
+export function getArtifactsPage(
+  runId: string,
+  afterSeq: number,
+  limit = PAGE_SIZE,
+): Promise<RunArtifactPage> {
+  return request<RunArtifactPage>(
+    `/runs/${encodeURIComponent(runId)}/artifacts?afterSeq=${afterSeq}&limit=${limit}`,
+  )
+}
+
 export async function getAllArtifacts(runId: string): Promise<RunArtifact[]> {
   const items: RunArtifact[] = []
   let afterSeq = 0
 
   for (let pageNo = 0; pageNo < MAX_PAGES; pageNo++) {
-    const page = await request<RunArtifactPage>(
-      `/runs/${encodeURIComponent(runId)}/artifacts?afterSeq=${afterSeq}&limit=${PAGE_SIZE}`,
-    )
+    const page = await getArtifactsPage(runId, afterSeq)
     items.push(...page.items)
     if (!page.hasMore) {
       return items
