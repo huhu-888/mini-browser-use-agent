@@ -16,6 +16,15 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import javax.imageio.ImageIO;
+import java.awt.Color;
+import java.awt.Font;
+import java.awt.GradientPaint;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +44,7 @@ public class M3MockController {
 
     private static final MediaType PROBLEM_JSON =
             MediaType.parseMediaType("application/problem+json");
+    private static final byte[] MOCK_JPEG = createMockJpeg();
 
     @GetMapping("/tasks/{taskId}")
     public ResponseEntity<Object> getTask(
@@ -121,6 +131,33 @@ public class M3MockController {
                 runId, page.items(), page.nextAfterSeq(), page.hasMore()));
     }
 
+    /**
+     * Mock 产物内容。真实 M3 返回 302 到预签名地址；Mock 直接返回 JPEG，
+     * 让浏览器能完整验证“带鉴权取 Blob”的客户端路径。
+     */
+    @GetMapping(value = "/runs/{runId}/artifacts/content", produces = "image/jpeg")
+    public ResponseEntity<Object> getArtifactContent(
+            @RequestHeader(value = "X-Project-Id", required = false) String projectId,
+            @PathVariable UUID runId,
+            @RequestParam long seq) {
+        ResponseEntity<Object> problem = requireProject(projectId);
+        if (problem != null) {
+            return problem;
+        }
+        if (M3MockFixtures.findRun(runId).isEmpty()) {
+            return runNotFound(runId);
+        }
+        boolean exists = M3MockFixtures.artifacts(runId).stream()
+                .anyMatch(artifact -> artifact.getSeq() == seq);
+        if (!exists) {
+            return problem(404, "artifact-not-found",
+                    "M3 Mock 中该 Run 的 seq=" + seq + " 没有证据产物");
+        }
+        return ResponseEntity.ok()
+                .contentType(MediaType.IMAGE_JPEG)
+                .body(MOCK_JPEG);
+    }
+
     private static ResponseEntity<Object> requireProject(String projectId) {
         if (projectId == null || projectId.isBlank()) {
             return problem(403, "project-mismatch",
@@ -168,6 +205,7 @@ public class M3MockController {
             case "project-mismatch" -> "资源不属于该项目";
             case "task-not-found" -> "Task 不存在";
             case "run-not-found" -> "Run 不存在";
+            case "artifact-not-found" -> "证据产物不存在";
             default -> code;
         });
         body.put("status", status);
@@ -177,5 +215,34 @@ public class M3MockController {
     }
 
     private record Page<T>(List<T> items, long nextAfterSeq, boolean hasMore) {
+    }
+
+    private static byte[] createMockJpeg() {
+        BufferedImage image = new BufferedImage(640, 360, BufferedImage.TYPE_INT_RGB);
+        Graphics2D graphics = image.createGraphics();
+        try {
+            graphics.setRenderingHint(
+                    RenderingHints.KEY_TEXT_ANTIALIASING,
+                    RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            graphics.setPaint(new GradientPaint(
+                    0, 0, new Color(31, 41, 55),
+                    640, 360, new Color(37, 99, 235)));
+            graphics.fillRect(0, 0, 640, 360);
+            graphics.setColor(Color.WHITE);
+            graphics.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 34));
+            graphics.drawString("M4 MOCK EVIDENCE", 132, 170);
+            graphics.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 20));
+            graphics.drawString("Authenticated artifact content", 160, 210);
+        } finally {
+            graphics.dispose();
+        }
+        try (ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            if (!ImageIO.write(image, "jpg", output)) {
+                throw new IllegalStateException("JDK 未提供 JPEG ImageWriter");
+            }
+            return output.toByteArray();
+        } catch (IOException ex) {
+            throw new IllegalStateException("生成 M3 Mock JPEG 失败", ex);
+        }
     }
 }

@@ -8,7 +8,7 @@ import type {
   TaskEvent,
   TaskEventPage,
 } from '@contracts/types'
-import { request } from '@/api/client'
+import { API_BASE, request, requestBlob } from '@/api/client'
 
 const PAGE_SIZE = 200
 const MAX_PAGES = 100
@@ -72,6 +72,13 @@ export function getRecordingFramesPage(
   )
 }
 
+export function getArtifactBlob(artifact: RunArtifact): Promise<Blob> {
+  const contentPath = artifact.contentPath.startsWith(`${API_BASE}/`)
+    ? artifact.contentPath.slice(API_BASE.length)
+    : artifact.contentPath
+  return requestBlob(contentPath)
+}
+
 export interface ReplayStatusMeta {
   label: string
   tag: 'success' | 'info' | 'warning' | 'danger' | 'primary'
@@ -115,6 +122,8 @@ export function readableError(error: unknown): string {
       return '登录状态无效，请重新登录后再试。'
     case 'internal':
       return '回放服务内部错误，请记录 Run ID 后反馈。'
+    case 'artifact-not-found':
+      return '该事件没有可用的证据截图。'
     default:
       return message
   }

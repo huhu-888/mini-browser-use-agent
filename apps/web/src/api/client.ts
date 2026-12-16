@@ -6,12 +6,9 @@ import { getProjectId, getToken } from './session'
 
 export const API_BASE = '/api'
 
-export async function request<T>(
-  path: string,
-  init?: RequestInit,
-): Promise<T> {
+function authHeaders(init: RequestInit | undefined, json: boolean): Headers {
   const headers = new Headers(init?.headers)
-  if (!headers.has('Content-Type')) {
+  if (json && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
 
@@ -25,8 +22,18 @@ export async function request<T>(
   if (projectId && !headers.has('X-Project-Id')) {
     headers.set('X-Project-Id', projectId)
   }
+  return headers
+}
+
+async function requestResponse(
+  path: string,
+  init: RequestInit | undefined,
+  json: boolean,
+): Promise<Response> {
+  const headers = authHeaders(init, json)
 
   const res = await fetch(`${API_BASE}${path}`, {
+    credentials: 'same-origin',
     ...init,
     headers,
   })
@@ -34,6 +41,14 @@ export async function request<T>(
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}: ${await res.text()}`)
   }
+  return res
+}
+
+export async function request<T>(
+  path: string,
+  init?: RequestInit,
+): Promise<T> {
+  const res = await requestResponse(path, init, true)
   if (res.status === 204) {
     return undefined as T
   }
@@ -47,4 +62,16 @@ export async function request<T>(
     return undefined as T
   }
   return JSON.parse(text) as T
+}
+
+/**
+ * 读取受保护二进制内容。上游 302 到对象存储时由浏览器跟随；
+ * 调用方负责 createObjectURL/revokeObjectURL 的生命周期。
+ */
+export async function requestBlob(
+  path: string,
+  init?: RequestInit,
+): Promise<Blob> {
+  const res = await requestResponse(path, init, false)
+  return res.blob()
 }

@@ -8,6 +8,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import java.util.UUID;
 
 import static org.hamcrest.Matchers.hasSize;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -103,6 +104,30 @@ class M3MockControllerTest {
                 .andExpect(jsonPath("$.items", hasSize(0)))
                 .andExpect(jsonPath("$.nextAfterSeq").value(0))
                 .andExpect(jsonPath("$.hasMore").value(false));
+    }
+
+    @Test
+    void artifactContentReturnsJpegAndMissingSeqUsesArtifactNotFound() throws Exception {
+        byte[] image = mvc.perform(get("/api/runs/{runId}/artifacts/content",
+                                M3MockFixtures.FAILURE_RUN_ID)
+                        .header("X-Project-Id", "demo-project")
+                        .param("seq", "6"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType("image/jpeg"))
+                .andReturn()
+                .getResponse()
+                .getContentAsByteArray();
+        assertThat(image).isNotEmpty();
+        assertThat(image[0] & 0xff).isEqualTo(0xff);
+        assertThat(image[1] & 0xff).isEqualTo(0xd8);
+
+        mvc.perform(get("/api/runs/{runId}/artifacts/content",
+                                M3MockFixtures.FAILURE_RUN_ID)
+                        .header("X-Project-Id", "demo-project")
+                        .param("seq", "99"))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentType("application/problem+json"))
+                .andExpect(jsonPath("$.code").value("artifact-not-found"));
     }
 
     @Test
