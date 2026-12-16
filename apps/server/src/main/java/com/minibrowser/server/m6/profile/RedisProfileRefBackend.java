@@ -1,8 +1,6 @@
 package com.minibrowser.server.m6.profile;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
@@ -10,19 +8,20 @@ import org.springframework.stereotype.Component;
 import java.time.Duration;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 写 M2 redeem 能读的 storageRef；没有 Redis 时保留一份同进程降级副本。
+ * 写 M2 redeem 能读的 storageRef。
  *
  * <p>key 前缀和 JSON 字段名与 M2 {@code RedisStorageRefStore} 对齐：
  * {@code m2:ref:<ref>} -> {profileId, profileVersion, keyVersion}，TTL 600s；
  * 兑换标记为 {@code m2:ref:<ref>:used}。C5 不实现兑换，只签发。
+ *
+ * <p>默认 redis 模式下 Redis 是唯一后端：读写异常直接抛出，不静默退化到进程内 map。
+ * 只有显式配置 {@code app.profile.ref-store=memory}（测试/明确的本机模式）才使用内存。
  */
 @Component
 public class RedisProfileRefBackend implements ProfileRefBackend {
 
-    private static final Logger log = LoggerFactory.getLogger(RedisProfileRefBackend.class);
     private static final String REF_PREFIX = "m2:ref:";
     private static final String USED_SUFFIX = ":used";
 
@@ -30,7 +29,6 @@ public class RedisProfileRefBackend implements ProfileRefBackend {
     private final ObjectMapper mapper;
     private final boolean useRedis;
     private final ConcurrentMap<String, MemoryRef> memoryRefs = new ConcurrentHashMap<>();
-    private final AtomicBoolean warnOnce = new AtomicBoolean(false);
 
     public RedisProfileRefBackend(
             StringRedisTemplate redis,
@@ -43,31 +41,28 @@ public class RedisProfileRefBackend implements ProfileRefBackend {
 
     @Override
     public void putRef(String ref, String profileId, long profileVersion, int keyVersion, long expiresAt) {
-        // 总是留一份内存副本：Redis 不可用时测试/本地仍可工作。Redis 正常时它只是兜底。
-        memoryRefs.put(ref, new MemoryRef(profileId, profileVersion, keyVersion, expiresAt));
         if (!useRedis) {
+            memoryRefs.put(ref, new MemoryRef(profileId, profileVersion, keyVersion, expiresAt));
             return;
         }
+        String json;
         try {
-            String json = mapper.writeValueAsString(new RefPayload(profileId, profileVersion, keyVersion));
-            redis.opsForValue().set(REF_PREFIX + ref, json, Duration.ofSeconds(TTL_SECONDS));
+            json = mapper.writeValueAsString(new RefPayload(profileId, profileVersion, keyVersion));
         } catch (Exception e) {
-            warnOnce(e);
+            throw new IllegalStateException("storageRef payload 序列化失败", e);
         }
+        redis.opsForValue().set(REF_PREFIX + ref, json, Duration.ofSeconds(TTL_SECONDS));
     }
 
     @Override
     public boolean isRefUsable(String ref) {
         if (useRedis) {
-            try {
-                Boolean base = redis.hasKey(REF_PREFIX + ref);
-                if (Boolean.TRUE.equals(base)) {
-                    Boolean used = redis.hasKey(REF_PREFIX + ref + USED_SUFFIX);
-                    return !Boolean.TRUE.equals(used);
-                }
-            } catch (Exception e) {
-                warnOnce(e);
+            Boolean base = redis.hasKey(REF_PREFIX + ref);
+            if (!Boolean.TRUE.equals(base)) {
+                return false;
             }
+            Boolean used = redis.hasKey(REF_PREFIX + ref + USED_SUFFIX);
+            return !Boolean.TRUE.equals(used);
         }
         MemoryRef memory = memoryRefs.get(ref);
         if (memory == null) {
@@ -82,22 +77,12 @@ public class RedisProfileRefBackend implements ProfileRefBackend {
 
     @Override
     public void markRefUsed(String ref) {
-        memoryRefs.remove(ref);
         if (!useRedis) {
+            memoryRefs.remove(ref);
             return;
         }
-        try {
-            redis.opsForValue().set(REF_PREFIX + ref + USED_SUFFIX, "1",
-                    Duration.ofSeconds(TTL_SECONDS));
-        } catch (Exception e) {
-            warnOnce(e);
-        }
-    }
-
-    private void warnOnce(Exception e) {
-        if (warnOnce.compareAndSet(false, true)) {
-            log.warn("storageRef Redis 暂不可用，降级为进程内短期存储: {}", e.getMessage());
-        }
+        redis.opsForValue().set(REF_PREFIX + ref + USED_SUFFIX, "1",
+                Duration.ofSeconds(TTL_SECONDS));
     }
 
     private record MemoryRef(String profileId, long profileVersion, int keyVersion, long expiresAt) {
