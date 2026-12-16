@@ -13,6 +13,7 @@ import org.springframework.web.client.RestClient;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -62,13 +63,21 @@ public class HttpWorkerGateway implements WorkerGateway {
     }
 
     @Override
-    public WorkerHandle start(String sessionId, int width, int height) {
+    public WorkerHandle start(String sessionId, int width, int height, String storageRef) {
         try {
+            // 用 HashMap 而不是 Map.of：Map.of 不接受 null 值，而 storageRef 在匿名会话里
+            // 就是 null。匿名会话不该多发一个 "storageRef": null 的键——worker 那边靠
+            // 缺键和空串都走进匿名分支，但少发一个键能让抓包时一眼看出"这次没带凭据"。
+            Map<String, Object> body = new HashMap<>();
+            body.put("sessionId", sessionId);
+            body.put("viewport", Map.of("width", width, "height", height));
+            if (storageRef != null && !storageRef.isBlank()) {
+                body.put("storageRef", storageRef);
+            }
             WorkerStartResponse res = httpLong.post()
                     .uri("/internal/sessions")
                     .contentType(MediaType.APPLICATION_JSON)
-                    .body(Map.of("sessionId", sessionId,
-                            "viewport", Map.of("width", width, "height", height)))
+                    .body(body)
                     .retrieve()
                     .body(WorkerStartResponse.class);
             if (res == null || res.workerId() == null) {

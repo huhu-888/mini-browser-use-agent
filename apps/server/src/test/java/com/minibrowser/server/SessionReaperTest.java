@@ -61,7 +61,10 @@ class SessionReaperTest {
                 new RecordingRegistry(store), new ObjectMapper(), 30, 3600, 2);
         sessions = new SessionService(repo, worker, store, new MediaOwnership(store),
                 new ObservationRegistry(), recordings,
-                new WsConnectionRegistry(new ObjectMapper(), 8), new ObjectMapper(),
+                new WsConnectionRegistry(new ObjectMapper(), 8), 
+                // 回收用例不碰 Profile，C5 的 load 不会被调到。
+                mock(com.minibrowser.server.m6.profile.ProfileStorageService.class),
+                new ObjectMapper(),
                 4, 70, 85, 300);
         reaper = new SessionReaper(repo, sessions);
     }

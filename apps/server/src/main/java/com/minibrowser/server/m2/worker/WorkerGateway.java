@@ -18,11 +18,16 @@ public interface WorkerGateway {
     /**
      * 起一个浏览器进程并返回 worker 标识。
      *
-     * @param sessionId 会话 id，worker 用它做自己的 key，必须全局唯一
-     * @param width     视口宽（CSS 像素）
-     * @param height    视口高（CSS 像素）
+     * @param sessionId  会话 id，worker 用它做自己的 key，必须全局唯一
+     * @param width      视口宽（CSS 像素）
+     * @param height     视口高（CSS 像素）
+     * @param storageRef C5 签发的一次性登录态凭据；<b>null 表示匿名会话</b>。
+     *                   非空时 worker 会先兑换再注入 {@code storageState}，
+     *                   兑换失败按启动失败处理（抛 {@link WorkerUnavailableException}），
+     *                   不会退化成匿名浏览器——静默降级会让"已登录"这个前提凭空消失。
+     *                   本参数只往下传一次，**不得进日志、不得进响应**。
      */
-    WorkerHandle start(String sessionId, int width, int height);
+    WorkerHandle start(String sessionId, int width, int height, String storageRef);
 
     /** 关掉浏览器进程。幂等：会话已经不在 worker 上时不得抛错。 */
     void stop(String sessionId);

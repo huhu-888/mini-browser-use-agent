@@ -14,7 +14,9 @@ import com.minibrowser.server.m2.worker.WorkerGateway;
 import com.minibrowser.server.m2.ws.WsCloseCode;
 import com.minibrowser.server.m2.ws.WsConnectionRegistry;
 import com.minibrowser.server.m2.ws.WsDownlinkFrames;
+import com.minibrowser.server.m6.profile.ProfileStorageService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -72,6 +74,17 @@ public class SessionService {
     private final ObservationRegistry observations;
     private final RecordingService recordings;
     private final WsConnectionRegistry viewers;
+    /**
+     * C5 的 load，**直接调 bean 而不是自打 HTTP**。
+     *
+     * <p>理由：两者在同一个进程、同一个事务里。自打 HTTP 会（1）绕过事务边界，让
+     * "会话建失败但 binding 留下了"变成可能；（2）多一次网络往返，把 create 的 P95
+     * 往上推；（3）需要自己伪造 {@code X-Project-Id} 头，等于在自己家里做一次身份校验。
+     * 代价是 M2 对 M6 产生了编译期依赖——但这条依赖本来就存在（M6 的
+     * {@code ProfileStorageService} 注入的 {@code ProfileCipherStore} 是 M2 的类），
+     * 单向装作没有反而更容易误导人。
+     */
+    private final ProfileStorageService profileStorage;
     private final ObjectMapper json;
     private final int maxSessions;
     private final int screenshotQuality;
@@ -85,6 +98,7 @@ public class SessionService {
                           ObservationRegistry observations,
                           RecordingService recordings,
                           WsConnectionRegistry viewers,
+                          ProfileStorageService profileStorage,
                           ObjectMapper json,
                           @Value("${app.m2.max-sessions:4}") int maxSessions,
                           @Value("${app.m2.screenshot-quality:70}") int screenshotQuality,
@@ -97,6 +111,7 @@ public class SessionService {
         this.observations = observations;
         this.recordings = recordings;
         this.viewers = viewers;
+        this.profileStorage = profileStorage;
         this.json = json;
         this.maxSessions = maxSessions;
         this.screenshotQuality = screenshotQuality;
@@ -112,6 +127,21 @@ public class SessionService {
         Instant now = Instant.now();
         BrowserSessionEntity e = newEntity(projectId, req, now);
         repo.save(e);
+
+        // 契约 POST /sessions 的 404 / 409 / 410：带 profileRef 时必须先向 C5 取一次性
+        // storageRef，取不到这条会话就建不起来，错误码原样透传（M2 不得为了"让会话开起来"
+        // 静默新建 Profile 或回退匿名）。不带 profileRef 时这里拿到 null，行为与本功能
+        // 上线前完全一致——匿名会话仍是合法用法。
+        //
+        // 为什么放在 repo.save 之后而不是之前：load 会往 C5 的 binding 表插一条记录，
+        // 那张表可能对 browser_session 有外键，先插 binding 会撞约束。而事务提交前
+        // 外部本来就看不到这条 CREATING 会话，契约那句"收到 409 前尚未落会话"说的是
+        // 对外可见性，不是事务内的写入顺序。
+        //
+        // 副作用（已知，可接受）：load 一旦签发成功，ref 就落在 Redis 里（600s TTL），
+        // 而 Redis 不参与下面的回滚。若 worker 随后起不来，会留下一条没人知道 ref 值的
+        // 孤儿记录，到期自清。它无法被兑换——ref 值只存在于本方法的局部变量里。
+        String storageRef = issueStorageRef(projectId, e.getId(), req);
 
         // 起浏览器是唯一会失败的外部调用，且慢。放在保存之后、标 READY 之前：
         // 反过来先起浏览器再落库，进程起来了但库没写进去，那个浏览器就没人能回收。
@@ -129,7 +159,7 @@ public class SessionService {
         // create 的语义从"要么成功、要么没有"改成"半成功"，之后每个 catch 都会照抄。
         try {
             WorkerGateway.WorkerHandle handle = worker.start(
-                    e.getId(), e.getViewportWidth(), e.getViewportHeight());
+                    e.getId(), e.getViewportWidth(), e.getViewportHeight(), storageRef);
             e.setWorkerId(handle.workerId());
             e.setStatus("READY");
             e.setReadyAt(Instant.now());
@@ -1072,6 +1102,33 @@ public class SessionService {
             throw new ApiException(400, "invalid-argument",
                     "recording.fps 必须在 2~10 之间（1fps 达不到按步骤定位的精度）");
         }
+    }
+
+    /**
+     * 向 C5 要一条一次性 storageRef。匿名会话（没有 profileRef）直接返回 {@code null}，
+     * 一次 C5 都不调。
+     *
+     * <p>为什么自己拼 {@code ObjectNode} 而不复用 C5 的 DTO：{@code load} 的入参本来就是
+     * {@code JsonNode}（它同时是 HTTP 接口和 bean 方法），跨模块直调没有序列化环节，
+     * 再套一层 DTO 只会多出一个必须跟契约同步的类。
+     *
+     * <p>purpose 只在调用方显式给了才往上带：C5 不传时默认 run，M2 自己补一个 "run"
+     * 等于把"没表态"写成"明确要求"，而它会进 C5 那条 binding 的幂等键。
+     */
+    private String issueStorageRef(String projectId, String sessionId, SessionDtos.CreateRequest req) {
+        String profileRef = req.profileRef();
+        if (profileRef == null || profileRef.isBlank()) {
+            return null;
+        }
+        ObjectNode body = json.createObjectNode();
+        body.put("profileRef", profileRef);
+        body.put("sessionId", sessionId);
+        if (req.purpose() != null && !req.purpose().isBlank()) {
+            body.put("purpose", req.purpose());
+        }
+        // 只取 storageRef。status / expiresAt 刻意不落 M2 的库：ref 是交给 worker 的，
+        // 是否过期由 C5 在兑换那一刻判定，M2 提前存一份只会多一个会跟人打架的副本。
+        return profileStorage.load(projectId, body).storageRef();
     }
 
     private BrowserSessionEntity newEntity(String projectId, SessionDtos.CreateRequest req, Instant now) {
