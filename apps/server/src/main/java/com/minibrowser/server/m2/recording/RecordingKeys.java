@@ -62,6 +62,17 @@ public final class RecordingKeys {
     }
 
     /**
+     * 录制参数对象（目前只记 fps）：{@code rec-<sessionId>-meta.json}。
+     *
+     * <p>以 {@code rec-} 开头，跟清单、帧一样随录像留存期被清理器认领；不是帧前缀
+     * {@code recf-<sid>-} 的成员，所以不会被 {@link #parseOffset} 误当成帧。
+     * 进程重启后靠它把 fps 恢复到本次录制配置的值，而不是回落到默认值。
+     */
+    public static String meta(String sessionId) {
+        return MANIFEST_PREFIX + sessionId + "-meta.json";
+    }
+
+    /**
      * 从帧 key 反解 offsetMs。**不是本会话的 key 一律返回 empty**，不猜。
      *
      * <p>宽容一点会埋雷：{@code recf-} 前缀是全局的，如果列目录时把别的会话的 key

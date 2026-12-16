@@ -41,7 +41,8 @@ public interface ProfileRepository extends JpaRepository<ProfileEntity, String> 
                    p.keyVersion = :keyVersion,
                    p.status = :status,
                    p.profileRef = :profileRef,
-                   p.updatedAt = :now
+                   p.updatedAt = :now,
+                   p.retentionUntil = :retentionUntil
              where p.id = :id
                and p.currentVersion = :expectedVersion
                and p.deletedAt is null
@@ -51,7 +52,11 @@ public interface ProfileRepository extends JpaRepository<ProfileEntity, String> 
                          @Param("keyVersion") int keyVersion,
                          @Param("status") ProfileStatus status,
                          @Param("profileRef") String profileRef,
-                         @Param("now") Instant now);
+                         @Param("now") Instant now,
+                         @Param("retentionUntil") Instant retentionUntil);
+
+    /** janitor 用：列出全部档案（含已软删的），据 currentVersion / deletedAt / retentionUntil 判断密文对象去留。 */
+    List<ProfileEntity> findAllByOrderByIdAsc();
 
     /**
      * 写新版本前先把同一行锁住，保证“先写对象、再更新行”时不会出现两个并发

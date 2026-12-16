@@ -119,10 +119,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { CreateProfileRequest, ProfileMeta } from '@contracts/types'
+import { asApiError, problemMessage } from '@/api/client'
+import { authState } from '@/stores/auth'
 import { createProfile, deleteProfile, listProfiles } from './api'
 
 /**
@@ -170,7 +172,12 @@ function storeProjectId(value: string): void {
   }
 }
 
-const projectId = ref((firstQueryValue(route.query.projectId) || readStoredProjectId()).trim())
+// 项目上下文以顶部“当前项目”为准：切换项目后 App.vue 会按新 projectId 重新挂载本页，
+// 这里优先取全局当前项目，避免旧链接 ?projectId= 或历史本地值把本页留在旧项目上。
+// 全局尚未选定项目时才回退到旧链接/本地值；仍保留输入框，允许本页临时手输其它项目 ID。
+const projectId = ref(
+  (authState.projectId || firstQueryValue(route.query.projectId) || readStoredProjectId()).trim(),
+)
 const hasProject = computed(() => projectId.value.trim().length > 0)
 const items = ref<ProfileMeta[]>([])
 const loading = ref(false)
@@ -205,7 +212,8 @@ async function load() {
   } catch (err) {
     if (seq !== loadSeq) return
     items.value = []
-    errorText.value = toMessage(err)
+    // 401 由全局回调清理登录态并跳登录页；403 等直接展示 problem.detail/title
+    errorText.value = problemMessage(err)
   } finally {
     if (seq === loadSeq) loading.value = false
   }
@@ -227,21 +235,10 @@ function formatTime(ts?: number): string {
   return Number.isNaN(date.getTime()) ? '-' : date.toLocaleString('zh-CN', { hour12: false })
 }
 
-function toMessage(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err)
-  const brace = raw.indexOf('{')
-  if (brace >= 0) {
-    try {
-      const body = JSON.parse(raw.slice(brace)) as Record<string, unknown>
-      for (const key of ['detail', 'message', 'title', 'error']) {
-        const value = body[key]
-        if (typeof value === 'string' && value.trim()) return value
-      }
-    } catch {
-      /* 不是 problem JSON，保留原始错误 */
-    }
-  }
-  return raw
+/** 弹窗类错误提示：401 已有全局登录提示与跳转，不重复弹；其余错误展示 problem 文案 */
+function notifyError(err: unknown): void {
+  if (asApiError(err)?.status === 401) return
+  ElMessage.error(problemMessage(err))
 }
 
 function openCreate() {
@@ -277,7 +274,7 @@ async function submitCreate() {
     createVisible.value = false
     await load()
   } catch (err) {
-    ElMessage.error(toMessage(err))
+    notifyError(err)
   } finally {
     saving.value = false
   }
@@ -304,7 +301,7 @@ async function removeProfile(row: ProfileMeta) {
     ElMessage.success('已删除')
     await load()
   } catch (err) {
-    ElMessage.error(toMessage(err))
+    notifyError(err)
   } finally {
     deletingId.value = ''
   }
@@ -313,6 +310,11 @@ async function removeProfile(row: ProfileMeta) {
 onMounted(() => {
   storeProjectId(projectId.value)
   if (projectId.value) void load()
+})
+
+onBeforeUnmount(() => {
+  // 卸载（含切换项目导致的重建）后不再接受在途响应
+  loadSeq += 1
 })
 </script>
 

@@ -384,7 +384,7 @@ class SessionActControlTest {
     @Test
     @DisplayName("worker 起不来时 create 抛 503 且 message 带会话 id，不再往库里塞一条 FAILED 幽灵行")
     void createFailureDoesNotPersistFailedRow() {
-        when(worker.start(anyString(), anyInt(), anyInt(), any()))
+        when(worker.start(anyString(), anyInt(), anyInt(), any(), any()))
                 .thenThrow(new WorkerGateway.WorkerUnavailableException("chromium 启动超时"));
 
         ApiException ex = catchThrowableOfType(
@@ -420,7 +420,7 @@ class SessionActControlTest {
     @Test
     @DisplayName("匿名会话不去找 C5 要 ref，worker 收到的 storageRef 为 null")
     void anonymousSessionDoesNotAskC5ForRef() {
-        when(worker.start(anyString(), anyInt(), anyInt(), any()))
+        when(worker.start(anyString(), anyInt(), anyInt(), any(), any()))
                 .thenReturn(new WorkerGateway.WorkerHandle("w-1", "http://worker:8081"));
 
         service.create(PROJECT, createReq(null));
@@ -430,7 +430,7 @@ class SessionActControlTest {
         verifyNoInteractions(profileStorage);
 
         ArgumentCaptor<String> ref = ArgumentCaptor.forClass(String.class);
-        verify(worker).start(anyString(), anyInt(), anyInt(), ref.capture());
+        verify(worker).start(anyString(), anyInt(), anyInt(), ref.capture(), any());
         assertThat(ref.getValue()).isNull();
     }
 
@@ -440,7 +440,7 @@ class SessionActControlTest {
         when(profileStorage.load(eq(PROJECT), any())).thenReturn(
                 new com.minibrowser.server.m6.profile.ProfileDtos.StorageRefResponse(
                         "p1", 1L, "srf_0123456789abcdef0123456789abcdef", 0L, "VALID"));
-        when(worker.start(anyString(), anyInt(), anyInt(), any()))
+        when(worker.start(anyString(), anyInt(), anyInt(), any(), any()))
                 .thenReturn(new WorkerGateway.WorkerHandle("w-1", "http://worker:8081"));
 
         service.create(PROJECT, createReq("prf_p1@v1"));
@@ -455,7 +455,7 @@ class SessionActControlTest {
         assertThat(body.getValue().get("sessionId").asText()).isNotBlank();
 
         ArgumentCaptor<String> ref = ArgumentCaptor.forClass(String.class);
-        verify(worker).start(anyString(), anyInt(), anyInt(), ref.capture());
+        verify(worker).start(anyString(), anyInt(), anyInt(), ref.capture(), any());
         assertThat(ref.getValue()).isEqualTo("srf_0123456789abcdef0123456789abcdef");
     }
 
@@ -472,6 +472,340 @@ class SessionActControlTest {
         assertThat(ex.getCode()).isEqualTo("profile-not-verified");
         // 契约的三条 4xx 都写着"会话未创建、不占并发额度"：只要开了浏览器，
         // 那台 Chromium 就没人回收（事务回滚不会杀掉进程）。
-        verify(worker, never()).start(anyString(), anyInt(), anyInt(), any());
+        verify(worker, never()).start(anyString(), anyInt(), anyInt(), any(), any());
+    }
+
+    // =====================================================================
+    // 修复回归：stop/observe/act 并发、worker 孤儿回收、容量锁、字段长度校验
+    // =====================================================================
+
+    private static WorkerGateway.Capture captureOf(String url) {
+        return new WorkerGateway.Capture(url, "title", 1280, 720, java.util.List.of(), 0, false,
+                null, 0, 0);
+    }
+
+    private static com.minibrowser.server.m2.api.SessionDtos.CreateRequest noRecordingReq(
+            String correlationId, java.util.List<String> allowedDomains) {
+        return new com.minibrowser.server.m2.api.SessionDtos.CreateRequest(
+                null, correlationId, "run", null, allowedDomains,
+                new com.minibrowser.server.m2.api.SessionDtos.CreateRequest.RecordingOptions(false, null, null),
+                null);
+    }
+
+    @Test
+    @DisplayName("observe 遇到并发 stop：条件 UPDATE 落空 → 409，且不会把 observation 放进注册表、不 save 整实体")
+    void observeDoesNotResurrectStoppedSession() {
+        readySession();
+        when(worker.capture(eq(SESSION), anyString(), anyInt(), anyInt()))
+                .thenReturn(captureOf("https://example.com/next"));
+        // 模拟 capture 期间 stop 已把会话写成 STOPPING/STOPPED：updateCurrentUrl 带 status='READY' 条件 → 0 行
+        when(repo.updateCurrentUrl(eq(SESSION), anyString())).thenReturn(0);
+
+        ApiException ex = catchThrowableOfType(
+                () -> service.observe(PROJECT, SESSION), ApiException.class);
+
+        assertThat(ex.getStatus()).isEqualTo(409);
+        assertThat(ex.getCode()).isEqualTo("session-state-conflict");
+        verify(repo, never()).save(any());
+        assertThat(observations.get(SESSION)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("observe 期间会话被全局作废（stop invalidate）→ 新 observation 不得落进注册表")
+    void observeDuringStopInvalidateDoesNotLeaveObservationBehind() {
+        readySession();
+        when(repo.updateCurrentUrl(eq(SESSION), anyString())).thenReturn(1);
+        when(worker.capture(eq(SESSION), anyString(), anyInt(), anyInt()))
+                .thenAnswer(inv -> {
+                    // 模拟 capture 返回前，stop 的收尾已经把会话级凭据作废
+                    observations.invalidate(SESSION);
+                    return captureOf("https://example.com/next");
+                });
+
+        ApiException ex = catchThrowableOfType(
+                () -> service.observe(PROJECT, SESSION), ApiException.class);
+
+        assertThat(ex.getStatus()).isEqualTo(409);
+        assertThat(ex.getCode()).isEqualTo("session-state-conflict");
+        assertThat(observations.get(SESSION)).isEmpty();
+        verify(repo, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("observe 返回写后重读的最新 control 快照，而不是 capture 之前的旧快照")
+    void observeReturnsFreshControlSnapshot() {
+        readySession();
+        when(repo.updateCurrentUrl(eq(SESSION), anyString())).thenReturn(1);
+        when(worker.capture(eq(SESSION), anyString(), anyInt(), anyInt()))
+                .thenReturn(captureOf("https://example.com/next"));
+        // capture 期间并发 transferControl 把控制权推给了 HUMAN，version 3 → 4
+        BrowserSessionEntity after = readySession();
+        after.setControlHolder("HUMAN");
+        after.setControlVersion(4);
+        when(repo.findById(SESSION)).thenReturn(Optional.of(after));
+
+        com.minibrowser.server.m2.api.ObservationDtos.Observation obs =
+                service.observe(PROJECT, SESSION);
+
+        assertThat(obs.control().holder()).isEqualTo("HUMAN");
+        assertThat(obs.control().version()).isEqualTo(4);
+        assertThat(obs.status()).isEqualTo("READY");
+        verify(repo, never()).save(any());
+        assertThat(observations.get(SESSION).orElseThrow().observationId()).isEqualTo(obs.observationId());
+    }
+
+    @Test
+    @DisplayName("applyInput 用条件 UPDATE 续期，不 repo.save 把并发 stop 的 STOPPING 冲回 READY")
+    void applyInputNeverSavesWholeEntity() {
+        BrowserSessionEntity e = readySession();
+        e.setControlHolder("HUMAN");
+        when(repo.touchActivity(eq(SESSION), any(Instant.class))).thenReturn(0);
+        WorkerGateway.InputCommand cmd = new WorkerGateway.InputCommand(
+                "mouse", "click", 10, 20, "left", 1, null, null, null, null, null);
+
+        service.applyInput(PROJECT, SESSION, 3, cmd);
+
+        verify(worker).input(eq(SESSION), any(WorkerGateway.InputCommand.class));
+        verify(repo).touchActivity(eq(SESSION), any(Instant.class));
+        verify(repo, never()).save(any());
+        assertThat(e.getIdleSince()).as("游离实体不应被改成续期后的值").isNull();
+    }
+
+    @Test
+    @DisplayName("并发 act：同一 observationId 已被别的 act 抢先作废 → 后返回者 409 observation-stale，且不误删新帧")
+    void actLosingObservationCasIsStaleAndKeepsNewerFrame() {
+        readySession();
+        observations.put(SESSION, "obs-1", 1L);
+        when(worker.act(eq(SESSION), any())).thenAnswer(inv -> {
+            // 在 worker 执行期间，另一个 act 已凭 obs-1 抢到执行权；随后又有一次新观察写入 obs-2
+            observations.invalidate(SESSION, "obs-1");
+            observations.put(SESSION, "obs-2", 2L);
+            return new WorkerGateway.ActOutcome(true, true, false, "https://example.com", null, null);
+        });
+
+        ApiException ex = catchThrowableOfType(
+                () -> service.act(PROJECT, SESSION, click(3, "obs-1")), ApiException.class);
+
+        assertThat(ex.getStatus()).isEqualTo(409);
+        assertThat(ex.getCode()).isEqualTo("observation-stale");
+        // 新帧 obs-2 不能被这次 act 的条件作废误删
+        assertThat(observations.get(SESSION).orElseThrow().observationId()).isEqualTo("obs-2");
+        verify(repo, never()).touchActivity(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("act 成功返回写后重读的最新 control 快照")
+    void actReturnsFreshControlSnapshot() {
+        BrowserSessionEntity before = readySession();
+        observations.put(SESSION, "obs-1", 1L);
+        when(worker.act(eq(SESSION), any()))
+                .thenReturn(new WorkerGateway.ActOutcome(true, true, false, "https://example.com/next", null, null));
+        when(repo.touchActivity(eq(SESSION), any(Instant.class))).thenReturn(1);
+        when(repo.updateCurrentUrl(eq(SESSION), anyString())).thenReturn(1);
+        // 动作执行期间控制权被并发转给 HUMAN，version 3 → 4
+        BrowserSessionEntity after = readySession();
+        after.setControlHolder("HUMAN");
+        after.setControlVersion(4);
+        // 第一次 findById 是 act 入口的 load()，此时控制权还在 AGENT；写后重读才是转移后的快照。
+        when(repo.findById(SESSION)).thenReturn(Optional.of(before), Optional.of(after));
+
+        ActDtos.ActResult result = service.act(PROJECT, SESSION, click(3, "obs-1"));
+
+        assertThat(result.ok()).isTrue();
+        assertThat(result.control().holder()).isEqualTo("HUMAN");
+        assertThat(result.control().version()).isEqualTo(4);
+        assertThat(observations.get(SESSION)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("ObservationRegistry 条件作废：只移除匹配的当前帧，旧 id 不影响新帧")
+    void registryConditionalInvalidateOnlyMatchesCurrent() {
+        ObservationRegistry reg = new ObservationRegistry();
+        reg.put("s-x", "obs-old", 1L);
+        reg.put("s-x", "obs-new", 2L);
+
+        assertThat(reg.invalidate("s-x", "obs-old")).isFalse();
+        assertThat(reg.get("s-x").orElseThrow().observationId()).isEqualTo("obs-new");
+        assertThat(reg.invalidate("s-x", "obs-new")).isTrue();
+        assertThat(reg.get("s-x")).isEmpty();
+        assertThat(reg.invalidate("s-x", "obs-new")).as("已不在的帧不算移除成功").isFalse();
+        assertThat(reg.invalidate("never-seen", "obs-x")).isFalse();
+    }
+
+    @Test
+    @DisplayName("并发同帧双 act：条件作废只有一个返回 true，另一个按 stale 处理")
+    void registryOnlyOneConcurrentActWins() throws Exception {
+        ObservationRegistry reg = new ObservationRegistry();
+        reg.put("s-y", "obs-1", 1L);
+        java.util.concurrent.atomic.AtomicInteger winners = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            java.util.List<java.util.concurrent.Future<?>> futures = new java.util.ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                futures.add(pool.submit(() -> {
+                    try {
+                        start.await();
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    if (reg.invalidate("s-y", "obs-1")) {
+                        winners.incrementAndGet();
+                    }
+                }));
+            }
+            start.countDown();
+            for (java.util.concurrent.Future<?> f : futures) {
+                f.get();
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(winners.get()).as("同一 observationId 只能有一个 act 抢到执行权").isEqualTo(1);
+        assertThat(reg.get("s-y")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("ObservationRegistry 全局作废推进代数：在途 observe 的 putIfEpoch 被拒，新 observe 重新取代数后可以写入")
+    void registryGlobalInvalidateRejectsInflightPut() {
+        ObservationRegistry reg = new ObservationRegistry();
+        long inflightEpoch = reg.epoch("s-z");
+        reg.invalidate("s-z");
+        assertThat(reg.putIfEpoch("s-z", "obs-inflight", 1L, inflightEpoch)).isFalse();
+        assertThat(reg.get("s-z")).isEmpty();
+
+        long freshEpoch = reg.epoch("s-z");
+        assertThat(reg.putIfEpoch("s-z", "obs-fresh", 2L, freshEpoch)).isTrue();
+        assertThat(reg.get("s-z").orElseThrow().observationId()).isEqualTo("obs-fresh");
+    }
+
+    @Test
+    @DisplayName("create 的 worker.start 之后任何 RuntimeException 都 best-effort 回收 worker（避免孤儿 Chromium）")
+    void createCleansUpWorkerWhenPostStartPersistenceFails() {
+        when(worker.start(anyString(), anyInt(), anyInt(), any(), any()))
+                .thenReturn(new WorkerGateway.WorkerHandle("w-1", "http://worker:8081"));
+        java.util.concurrent.atomic.AtomicInteger saves = new java.util.concurrent.atomic.AtomicInteger();
+        when(repo.save(any())).thenAnswer(inv -> {
+            // 第一次 save（CREATING）成功；worker 起来后的第二次 save（READY）失败
+            if (saves.incrementAndGet() == 2) {
+                throw new RuntimeException("db down after worker started");
+            }
+            return inv.getArgument(0);
+        });
+
+        RuntimeException ex = catchThrowableOfType(
+                () -> service.create(PROJECT, noRecordingReq(null, java.util.List.of("example.com"))),
+                RuntimeException.class);
+
+        assertThat(ex).hasMessage("db down after worker started");
+        ArgumentCaptor<String> sid = ArgumentCaptor.forClass(String.class);
+        verify(worker).stop(sid.capture());
+        assertThat(sid.getValue()).isNotBlank();
+        verify(repo, times(2)).save(any());
+    }
+
+    @Test
+    @DisplayName("create 失败后的 worker.stop 再抛异常只记日志，不顶掉原始异常")
+    void createCleanupFailureDoesNotMaskOriginalError() {
+        when(worker.start(anyString(), anyInt(), anyInt(), any(), any()))
+                .thenReturn(new WorkerGateway.WorkerHandle("w-1", "http://worker:8081"));
+        java.util.concurrent.atomic.AtomicInteger saves = new java.util.concurrent.atomic.AtomicInteger();
+        when(repo.save(any())).thenAnswer(inv -> {
+            if (saves.incrementAndGet() == 2) {
+                throw new IllegalStateException("original failure");
+            }
+            return inv.getArgument(0);
+        });
+        org.mockito.Mockito.doThrow(new WorkerGateway.WorkerUnavailableException("worker 也关了"))
+                .when(worker).stop(anyString());
+
+        IllegalStateException ex = catchThrowableOfType(
+                () -> service.create(PROJECT, noRecordingReq(null, null)),
+                IllegalStateException.class);
+
+        assertThat(ex).hasMessage("original failure");
+        verify(worker).stop(anyString());
+    }
+
+    @Test
+    @DisplayName("worker.start 自己失败时不调用多余的 worker.stop，503 语义不变")
+    void createStartFailureDoesNotCallStop() {
+        when(worker.start(anyString(), anyInt(), anyInt(), any(), any()))
+                .thenThrow(new WorkerGateway.WorkerUnavailableException("worker 起不来"));
+
+        ApiException ex = catchThrowableOfType(
+                () -> service.create(PROJECT, noRecordingReq(null, null)), ApiException.class);
+
+        assertThat(ex.getStatus()).isEqualTo(503);
+        assertThat(ex.getCode()).isEqualTo("worker-unavailable");
+        verify(worker, never()).stop(anyString());
+    }
+
+    @Test
+    @DisplayName("容量已满：429 worker-capacity-exhausted，且先锁项目行再计数、不落库不启 worker")
+    void capacityExhaustedLocksProjectFirst() {
+        when(repo.countByStatusIn(any())).thenReturn(4L);
+
+        ApiException ex = catchThrowableOfType(
+                () -> service.create(PROJECT, noRecordingReq(null, null)), ApiException.class);
+
+        assertThat(ex.getStatus()).isEqualTo(429);
+        assertThat(ex.getCode()).isEqualTo("worker-capacity-exhausted");
+        org.mockito.InOrder inOrder = org.mockito.Mockito.inOrder(repo);
+        inOrder.verify(repo).lockProjectForCapacity(PROJECT);
+        inOrder.verify(repo).countByStatusIn(any());
+        verify(repo, never()).save(any());
+        verify(worker, never()).start(anyString(), anyInt(), anyInt(), any(), any());
+    }
+
+    @Test
+    @DisplayName("profileRef 超过契约 maxLength 96 → 400 invalid-argument，在落库和启动 worker 之前拒绝")
+    void profileRefTooLongIsRejectedBeforePersist() {
+        String longRef = "prf_" + "a".repeat(93);
+        assertThat(longRef).hasSize(97);
+
+        ApiException ex = catchThrowableOfType(
+                () -> service.create(PROJECT, new com.minibrowser.server.m2.api.SessionDtos.CreateRequest(
+                        longRef, null, "run", null, null,
+                        new com.minibrowser.server.m2.api.SessionDtos.CreateRequest.RecordingOptions(false, null, null),
+                        null)),
+                ApiException.class);
+
+        assertThat(ex.getStatus()).isEqualTo(400);
+        assertThat(ex.getCode()).isEqualTo("invalid-argument");
+        verify(repo, never()).save(any());
+        verifyNoInteractions(profileStorage);
+        verify(worker, never()).start(anyString(), anyInt(), anyInt(), any(), any());
+    }
+
+    @Test
+    @DisplayName("correlationId 超过契约 maxLength 64 → 400 invalid-argument，不落库")
+    void correlationIdTooLongIsRejectedBeforePersist() {
+        String longCorrelation = "c".repeat(65);
+
+        ApiException ex = catchThrowableOfType(
+                () -> service.create(PROJECT, noRecordingReq(longCorrelation, null)),
+                ApiException.class);
+
+        assertThat(ex.getStatus()).isEqualTo(400);
+        assertThat(ex.getCode()).isEqualTo("invalid-argument");
+        verify(repo, never()).save(any());
+        verify(worker, never()).start(anyString(), anyInt(), anyInt(), any(), any());
+    }
+
+    @Test
+    @DisplayName("create 把会话的 allowedDomains 解析后随 worker.start 下发")
+    void createForwardsAllowedDomainsToWorker() {
+        when(worker.start(anyString(), anyInt(), anyInt(), any(), any()))
+                .thenReturn(new WorkerGateway.WorkerHandle("w-1", "http://worker:8081"));
+        java.util.List<String> domains = java.util.List.of("example.com", "sub.example.org");
+
+        service.create(PROJECT, noRecordingReq(null, domains));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<java.util.List<String>> cap = ArgumentCaptor.forClass(java.util.List.class);
+        verify(worker).start(anyString(), anyInt(), anyInt(), any(), cap.capture());
+        assertThat(cap.getValue()).containsExactly("example.com", "sub.example.org");
     }
 }

@@ -84,6 +84,10 @@ public class RecordingPump {
 
     private void capture(RecordingRecorder rec, long capturedAtMillis) {
         try {
+            if (!rec.isActive()) {
+                // 任务排进池子之后、真正开始之前录制就被冻结了（stop 抢先）：连截图都不必做。
+                return;
+            }
             // 偏移先定、再截图：见 RecordingRecorder.reserveOffset 的注释。
             long offsetMs = rec.reserveOffset(capturedAtMillis);
             byte[] jpeg = worker.snapshot(rec.sessionId(), quality);
@@ -91,14 +95,12 @@ public class RecordingPump {
                 // 页面在导航 / 渲染超时。不写空文件——那会在清单里留下一个永远裂图的帧。
                 return;
             }
-            if (!rec.isActive()) {
-                // 会话在截图这段时间里被 stop 了。此时清单已经按目录重算过（或者马上要算），
-                // 再写进去就是一份清单之外的孤儿文件，frameCount 也会和 frames.length 对不上。
-                return;
-            }
-            String key = store.putAt(RecordingKeys.frame(rec.sessionId(), offsetMs), jpeg, "image/jpeg");
-            rec.commit();
-            if (log.isTraceEnabled()) {
+            String key = RecordingKeys.frame(rec.sessionId(), offsetMs);
+            // 关键：写盘 + 记账必须在 commitIfActive 的同一个临界区里做完，与 deactivate() 互斥。
+            // 旧实现是"先判 isActive() 再 putAt 再 commit()"：stub 的 finish 可能在 putAt 之前就把目录列完了，
+            // 这一帧于是成了清单之外的孤儿（frameCount 与 frames.length 也会差 1）。
+            boolean committed = rec.commitIfActive(() -> store.putAt(key, jpeg, "image/jpeg"));
+            if (committed && log.isTraceEnabled()) {
                 log.trace("M2 会话 {} 录像帧 {}（offsetMs={}，{} 字节）", rec.sessionId(), key, offsetMs, jpeg.length);
             }
         } catch (RuntimeException e) {

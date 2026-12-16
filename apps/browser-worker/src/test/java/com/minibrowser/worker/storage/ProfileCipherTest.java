@@ -24,6 +24,9 @@ class ProfileCipherTest {
             {"cookies":[{"name":"sid","value":"abc","domain":".example.com"}],"origins":[]}
             """;
 
+    /** 测试档案 ID：AAD 绑定值，必须和 seal/open 时一致。 */
+    private static final String PROFILE = "prof_01HX";
+
     /** 造一把形状合法（32 字节）的测试密钥。<b>只用于测试</b>，不是任何环境的真密钥。 */
     private static String key(int seed) {
         byte[] raw = new byte[32];
@@ -43,8 +46,8 @@ class ProfileCipherTest {
         ProfileCipher cipher = cipherTwoVersions();
         byte[] plain = PLAINTEXT.getBytes(StandardCharsets.UTF_8);
 
-        ProfileCipher.Sealed sealed = cipher.seal(plain);
-        byte[] restored = cipher.open(sealed.cipher(), sealed.keyVersion());
+        ProfileCipher.Sealed sealed = cipher.seal(PROFILE, plain);
+        byte[] restored = cipher.open(PROFILE, sealed.cipher(), sealed.keyVersion());
 
         assertThat(restored).isEqualTo(plain);
         assertThat(new String(restored, StandardCharsets.UTF_8)).isEqualTo(PLAINTEXT);
@@ -56,7 +59,7 @@ class ProfileCipherTest {
         ProfileCipher cipher = cipherTwoVersions();
         byte[] plain = PLAINTEXT.getBytes(StandardCharsets.UTF_8);
 
-        ProfileCipher.Sealed sealed = cipher.seal(plain);
+        ProfileCipher.Sealed sealed = cipher.seal(PROFILE, plain);
 
         assertThat(sealed.cipher()).hasSize(12 + plain.length + 16);
         assertThat(sealed.sha256Hex())
@@ -72,14 +75,14 @@ class ProfileCipherTest {
         ProfileCipher cipher = cipherTwoVersions();
         byte[] plain = PLAINTEXT.getBytes(StandardCharsets.UTF_8);
 
-        ProfileCipher.Sealed first = cipher.seal(plain);
-        ProfileCipher.Sealed second = cipher.seal(plain);
+        ProfileCipher.Sealed first = cipher.seal(PROFILE, plain);
+        ProfileCipher.Sealed second = cipher.seal(PROFILE, plain);
 
         // nonce 重用是 GCM 最致命的误用，这一条就是防它
         assertThat(first.cipher()).isNotEqualTo(second.cipher());
         // 但两段都能解开
-        assertThat(cipher.open(first.cipher(), first.keyVersion())).isEqualTo(plain);
-        assertThat(cipher.open(second.cipher(), second.keyVersion())).isEqualTo(plain);
+        assertThat(cipher.open(PROFILE, first.cipher(), first.keyVersion())).isEqualTo(plain);
+        assertThat(cipher.open(PROFILE, second.cipher(), second.keyVersion())).isEqualTo(plain);
     }
 
     @Test
@@ -95,13 +98,13 @@ class ProfileCipherTest {
     void oldVersionStillDecrypts() {
         ProfileCipher onlyV1 = new ProfileCipher(Map.of(1, key(1)));
         byte[] plain = PLAINTEXT.getBytes(StandardCharsets.UTF_8);
-        ProfileCipher.Sealed old = onlyV1.seal(plain);
+        ProfileCipher.Sealed old = onlyV1.seal(PROFILE, plain);
 
         // 换成已经轮换到 V2 的进程，V1 仍在
         ProfileCipher rotated = cipherTwoVersions();
 
         assertThat(old.keyVersion()).isEqualTo(1);
-        assertThat(rotated.open(old.cipher(), 1)).isEqualTo(plain);
+        assertThat(rotated.open(PROFILE, old.cipher(), 1)).isEqualTo(plain);
     }
 
     @Test
@@ -109,9 +112,9 @@ class ProfileCipherTest {
     void wrongVersionIsTagMismatch() {
         ProfileCipher cipher = cipherTwoVersions();
         byte[] plain = PLAINTEXT.getBytes(StandardCharsets.UTF_8);
-        ProfileCipher.Sealed sealedWithV1 = new ProfileCipher(Map.of(1, key(1))).seal(plain);
+        ProfileCipher.Sealed sealedWithV1 = new ProfileCipher(Map.of(1, key(1))).seal(PROFILE, plain);
 
-        assertThatThrownBy(() -> cipher.open(sealedWithV1.cipher(), 2))
+        assertThatThrownBy(() -> cipher.open(PROFILE, sealedWithV1.cipher(), 2))
                 .isInstanceOf(ProfileCipherException.class)
                 .satisfies(e -> {
                     ProfileCipherException ex = (ProfileCipherException) e;
@@ -126,13 +129,13 @@ class ProfileCipherTest {
     void tamperedCipherIsRejected() {
         ProfileCipher cipher = cipherTwoVersions();
         byte[] plain = PLAINTEXT.getBytes(StandardCharsets.UTF_8);
-        ProfileCipher.Sealed sealed = cipher.seal(plain);
+        ProfileCipher.Sealed sealed = cipher.seal(PROFILE, plain);
 
         byte[] tampered = sealed.cipher().clone();
         // 改最后一个字节（落在认证标签里）
         tampered[tampered.length - 1] ^= 0x01;
 
-        assertThatThrownBy(() -> cipher.open(tampered, sealed.keyVersion()))
+        assertThatThrownBy(() -> cipher.open(PROFILE, tampered, sealed.keyVersion()))
                 .isInstanceOf(ProfileCipherException.class)
                 .satisfies(e -> assertThat(((ProfileCipherException) e).reason())
                         .isEqualTo(ProfileCipherException.Reason.TAG_MISMATCH));
@@ -143,10 +146,10 @@ class ProfileCipherTest {
     void unknownVersionIsDeploymentProblem() {
         ProfileCipher cipher = cipherTwoVersions();
         byte[] plain = PLAINTEXT.getBytes(StandardCharsets.UTF_8);
-        ProfileCipher.Sealed sealed = cipher.seal(plain);
+        ProfileCipher.Sealed sealed = cipher.seal(PROFILE, plain);
 
         // 模拟：档案是用 V7 加密的，这台 worker 只有 V1/V2
-        assertThatThrownBy(() -> cipher.open(sealed.cipher(), 7))
+        assertThatThrownBy(() -> cipher.open(PROFILE, sealed.cipher(), 7))
                 .isInstanceOf(ProfileCipherException.class)
                 .satisfies(e -> {
                     ProfileCipherException ex = (ProfileCipherException) e;
@@ -162,11 +165,11 @@ class ProfileCipherTest {
     void truncatedCipherIsMalformed() {
         ProfileCipher cipher = cipherTwoVersions();
 
-        assertThatThrownBy(() -> cipher.open(new byte[8], 1))
+        assertThatThrownBy(() -> cipher.open(PROFILE, new byte[8], 1))
                 .isInstanceOf(ProfileCipherException.class)
                 .satisfies(e -> assertThat(((ProfileCipherException) e).reason())
                         .isEqualTo(ProfileCipherException.Reason.MALFORMED_CIPHER));
-        assertThatThrownBy(() -> cipher.open(null, 1))
+        assertThatThrownBy(() -> cipher.open(PROFILE, null, 1))
                 .isInstanceOf(ProfileCipherException.class)
                 .satisfies(e -> assertThat(((ProfileCipherException) e).reason())
                         .isEqualTo(ProfileCipherException.Reason.MALFORMED_CIPHER));
@@ -204,7 +207,7 @@ class ProfileCipherTest {
                 .isInstanceOf(ProfileCipherException.class)
                 .satisfies(e -> assertThat(((ProfileCipherException) e).reason())
                         .isEqualTo(ProfileCipherException.Reason.KEY_VERSION_UNKNOWN));
-        assertThatThrownBy(() -> none.seal("x".getBytes(StandardCharsets.UTF_8)))
+        assertThatThrownBy(() -> none.seal(PROFILE, "x".getBytes(StandardCharsets.UTF_8)))
                 .isInstanceOf(ProfileCipherException.class);
     }
 
@@ -213,7 +216,7 @@ class ProfileCipherTest {
     void opensRedeemedProfileUsingItsOwnVersion() {
         ProfileCipher cipher = cipherTwoVersions();
         byte[] plain = PLAINTEXT.getBytes(StandardCharsets.UTF_8);
-        ProfileCipher.Sealed sealed = cipher.seal(plain);
+        ProfileCipher.Sealed sealed = cipher.seal(PROFILE, plain);
 
         RedeemedProfile profile = new RedeemedProfile(
                 "prof_01HX", 3, sealed.cipher(), sealed.keyVersion(), sealed.sha256Hex(), 1765770000000L);
@@ -233,9 +236,9 @@ class ProfileCipherTest {
     void emptyPlaintextIsRejected() {
         ProfileCipher cipher = cipherTwoVersions();
 
-        assertThatThrownBy(() -> cipher.seal(new byte[0]))
+        assertThatThrownBy(() -> cipher.seal(PROFILE, new byte[0]))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> cipher.seal(null))
+        assertThatThrownBy(() -> cipher.seal(PROFILE, (byte[]) null))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -244,12 +247,65 @@ class ProfileCipherTest {
     void cipherDoesNotLeakPlaintext() {
         ProfileCipher cipher = cipherTwoVersions();
         byte[] plain = PLAINTEXT.getBytes(StandardCharsets.UTF_8);
-        byte[] sealed = cipher.seal(plain).cipher();
+        byte[] sealed = cipher.seal(PROFILE, plain).cipher();
 
         // 取明文里一段有辨识度的串，确认它没有以原样出现在密文里
         byte[] needle = "\"value\":\"abc\"".getBytes(StandardCharsets.UTF_8);
         assertThat(indexOf(sealed, needle)).isEqualTo(-1);
         assertThat(Arrays.equals(sealed, plain)).isFalse();
+    }
+
+    @Test
+    @DisplayName("AAD 绑定 profileId：同一密文换到另一个 profileId 下解密必须 TAG_MISMATCH")
+    void ciphertextBoundToProfileIdViaAad() {
+        ProfileCipher cipher = cipherTwoVersions();
+        byte[] plain = PLAINTEXT.getBytes(StandardCharsets.UTF_8);
+        ProfileCipher.Sealed sealed = cipher.seal("prof_A", plain);
+
+        // 同一密钥版本、同一段密文字节，只换 profileId：GCM 必须拒绝
+        assertThatThrownBy(() -> cipher.open("prof_B", sealed.cipher(), sealed.keyVersion()))
+                .isInstanceOf(ProfileCipherException.class)
+                .satisfies(e -> {
+                    ProfileCipherException ex = (ProfileCipherException) e;
+                    assertThat(ex.reason()).isEqualTo(ProfileCipherException.Reason.TAG_MISMATCH);
+                    assertThat(ex.isDeploymentProblem()).isFalse();
+                });
+
+        // 原 profileId 仍然解得开
+        assertThat(cipher.open("prof_A", sealed.cipher(), sealed.keyVersion())).isEqualTo(plain);
+    }
+
+    @Test
+    @DisplayName("open(RedeemedProfile) 取响应里的 profileId 做 AAD：档案身份被替换就解不开")
+    void redeemedProfileIdentityIsBoundByAad() {
+        ProfileCipher cipher = cipherTwoVersions();
+        byte[] plain = PLAINTEXT.getBytes(StandardCharsets.UTF_8);
+        ProfileCipher.Sealed sealed = cipher.seal("prof_A", plain);
+
+        RedeemedProfile copied = new RedeemedProfile(
+                "prof_B", 3, sealed.cipher(), sealed.keyVersion(), sealed.sha256Hex(), 1765770000000L);
+
+        assertThatThrownBy(() -> cipher.open(copied))
+                .isInstanceOf(ProfileCipherException.class)
+                .satisfies(e -> assertThat(((ProfileCipherException) e).reason())
+                        .isEqualTo(ProfileCipherException.Reason.TAG_MISMATCH));
+    }
+
+    @Test
+    @DisplayName("profileId 为空或空白时直接拒绝，不允许退化成无绑定的固定 AAD")
+    void blankProfileIdIsRejected() {
+        ProfileCipher cipher = cipherTwoVersions();
+        byte[] plain = PLAINTEXT.getBytes(StandardCharsets.UTF_8);
+        ProfileCipher.Sealed sealed = cipher.seal(PROFILE, plain);
+
+        assertThatThrownBy(() -> cipher.seal(null, plain))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> cipher.seal("   ", plain))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> cipher.open(null, sealed.cipher(), sealed.keyVersion()))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> cipher.open("", sealed.cipher(), sealed.keyVersion()))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     private static int indexOf(byte[] haystack, byte[] needle) {

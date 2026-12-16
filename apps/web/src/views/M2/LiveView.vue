@@ -69,7 +69,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { request } from '@/api/client'
+import { asApiError, isAbortError, problemMessage, request } from '@/api/client'
+import { authState } from '@/stores/auth'
 import type { ControlHolder, DialogInfo, SessionResponse, SessionStatus, WsTicket } from '@contracts/types'
 
 /**
@@ -121,7 +122,13 @@ const connState = ref<ConnState>('idle')
 const errorText = ref('')
 const notice = ref('')
 
-const projectId = ref(readQuery('projectId') || readStoredProjectId())
+// 项目上下文以顶部“当前项目”（登录态持久化的 authState.projectId）为准：
+// 切换项目后 App.vue 会按新 projectId 重新挂载本页，这里初始值直接取新项目，
+// 避免旧链接的 ?projectId= 或历史本地值把页面留在旧项目上。仍保留输入框，允许本页临时手输其它项目 ID。
+// 仅当全局尚未选定项目（正常流程不会出现）时才回退到旧链接/本地值。
+const projectId = ref(
+  authState.projectId || readQuery('projectId') || readStoredProjectId(),
+)
 const sessionId = ref(readQuery('sessionId'))
 
 const viewport = reactive({ width: 1280, height: 720 })
@@ -260,13 +267,18 @@ async function connect(auto = false): Promise<void> {
 
   // 契约 §2.1：浏览器加不了 Authorization 头，所以 HTTP 换一次性票，WS 查询串带票。
   // 票是一次性的（握手即废），所以每一次重连都必须重新走这里，不能复用上一张。
+  // C1：换票请求走统一的 request 封装 —— 自动附带 Authorization: Bearer 与（显式或当前项目的）X-Project-Id；
+  // WebSocket 本身仍只带 ?ticket=，不携带 token。
   const ticket = await request<WsTicket>(`/sessions/${encodeURIComponent(sid)}/ws-ticket`, {
     method: 'POST',
     headers: { 'X-Project-Id': pid },
   }).catch((e: unknown) => {
     if (mySeq === seq) {
       connState.value = 'closed'
-      errorText.value = `换票失败：${(e as Error).message}`
+      // 401：全局回调已清理登录态并跳登录页；403（非项目成员/项目头不匹配）等直接展示 problem.detail/title
+      const apiError = asApiError(e)
+      const statusSuffix = apiError ? `（HTTP ${apiError.status}）` : ''
+      errorText.value = `换票失败：${problemMessage(e)}${statusSuffix}`
     }
     return null
   })
@@ -571,8 +583,11 @@ async function refreshSession(): Promise<void> {
     control.holder = s.control.holder
     control.version = s.control.version
     if (s.failReason) errorText.value = `会话失败：${s.failReason.code ?? ''} ${s.failReason.message ?? ''}`.trim()
-  } catch {
-    // 拉不到就保持现状，不覆盖已经显示的错误
+  } catch (e) {
+    // 拉不到就保持状态与主错误不变，但把失败原因作为提示展示出来，不静默吞掉（403 等回到这里）
+    if (!isAbortError(e)) {
+      notice.value = `刷新会话终态失败：${problemMessage(e)}`
+    }
   }
 }
 

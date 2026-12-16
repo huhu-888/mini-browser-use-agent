@@ -21,6 +21,9 @@ import java.util.List;
  */
 public final class PageInput {
 
+    /** 契约注释：double 等于 clickCount=2，显式 clickCount 可以表达三击——上限取 3。 */
+    private static final int MAX_CLICK_COUNT = 3;
+
     private PageInput() {
     }
 
@@ -67,20 +70,47 @@ public final class PageInput {
         double x = nz(cmd.x());
         double y = nz(cmd.y());
         MouseButton button = button(cmd.button());
+        // 只要调用方显式给了 clickCount 就先校验（包括 move/down/up），
+        // 越界必须显式拒绝，不能 Math.max/min 静默截断成一个"看起来成功"的点击。
+        int explicitCount = cmd.clickCount() == null ? 0 : clickCount(cmd.action(), cmd.clickCount());
         switch (cmd.action()) {
             case "move" -> page.mouse().move(x, y);
-            case "down" -> page.mouse().down(new Mouse.DownOptions().setButton(button));
-            case "up" -> page.mouse().up(new Mouse.UpOptions().setButton(button));
+            case "down" -> {
+                // Playwright 的 mouse.down()/up() 作用于**当前指针位置**，不接收坐标；
+                // 人工输入带的 x/y 必须先生效，否则在 (x,y) 处按下会变成在旧位置按下。
+                page.mouse().move(x, y);
+                page.mouse().down(new Mouse.DownOptions().setButton(button));
+            }
+            case "up" -> {
+                page.mouse().move(x, y);
+                page.mouse().up(new Mouse.UpOptions().setButton(button));
+            }
             case "click", "double" -> {
                 // double 等价于 clickCount=2，但**显式给 clickCount 可以表达三击**（契约原文），
                 // 所以显式的值优先于 action 隐含的值。
-                int count = cmd.clickCount() != null ? cmd.clickCount() : ("double".equals(cmd.action()) ? 2 : 1);
+                int count = explicitCount > 0 ? explicitCount
+                        : clickCount(cmd.action(), null);
                 page.mouse().click(x, y, new Mouse.ClickOptions()
                         .setButton(button)
-                        .setClickCount(Math.max(1, count)));
+                        .setClickCount(count));
             }
             default -> throw new IllegalArgumentException("kind=mouse 不支持的 action=" + cmd.action());
         }
+    }
+
+    /**
+     * clickCount 的唯一校验/缺省入口。显式值必须在 1..3；不传时 click/double 分别取 1/2。
+     * 越界抛 {@link IllegalArgumentException}（Controller 映射为 400 invalid-argument）。
+     */
+    static int clickCount(String action, Integer clickCount) {
+        if (clickCount == null) {
+            return "double".equals(action) ? 2 : 1;
+        }
+        if (clickCount < 1 || clickCount > MAX_CLICK_COUNT) {
+            throw new IllegalArgumentException(
+                    "clickCount 必须在 1~" + MAX_CLICK_COUNT + " 之间，收到 " + clickCount);
+        }
+        return clickCount;
     }
 
     private static void key(Page page, Command cmd) {

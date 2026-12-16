@@ -26,10 +26,21 @@ public interface WorkerGateway {
      *                   兑换失败按启动失败处理（抛 {@link WorkerUnavailableException}），
      *                   不会退化成匿名浏览器——静默降级会让"已登录"这个前提凭空消失。
      *                   本参数只往下传一次，**不得进日志、不得进响应**。
+     * @param allowedDomains 导航白名单（域名后缀匹配）。<b>空 list 表示不限</b>；会话的
+     *                       allowedDomains 存的是坏 JSON 时传哨兵 {@code List.of(" ")}
+     *                       （永远匹配不上任何主机），worker 侧按"全部拒绝"执行——与
+     *                       server 的 {@code parseDomains} 同一口径，白名单双保险。
      */
-    WorkerHandle start(String sessionId, int width, int height, String storageRef);
+    WorkerHandle start(String sessionId, int width, int height, String storageRef,
+                       List<String> allowedDomains);
 
-    /** 关掉浏览器进程。幂等：会话已经不在 worker 上时不得抛错。 */
+    /**
+     * 关掉浏览器进程。幂等：会话已经不在 worker 上时不得抛错（HTTP 404 视为已关闭）。
+     *
+     * <p>**实现不许再吞掉连接失败 / 5xx**：那调用方会以为浏览器真的停了，把会话写成
+     * STOPPED 并广播终态，而 Chromium 还在 worker 上占着额度。无法确认关闭时必须抛
+     * {@link WorkerUnavailableException}，由 Service 决定保持 STOPPING 等重试。
+     */
     void stop(String sessionId);
 
     /** worker 上这个会话是否还活着。用于"server 认为 READY 但 worker 已经没了"的核对。 */

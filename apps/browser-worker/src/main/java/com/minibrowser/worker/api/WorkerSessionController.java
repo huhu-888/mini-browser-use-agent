@@ -15,6 +15,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -43,11 +45,17 @@ public class WorkerSessionController {
         int w = req.viewport() == null || req.viewport().width() == null ? 1280 : req.viewport().width();
         int h = req.viewport() == null || req.viewport().height() == null ? 720 : req.viewport().height();
         try {
-            String workerId = sessions.start(req.sessionId(), w, h, req.storageRef());
+            String workerId = sessions.start(req.sessionId(), w, h, req.storageRef(),
+                    req.allowedDomains());
             return ResponseEntity.status(HttpStatus.CREATED).body(Map.of(
                     "workerId", workerId,
                     "sessionId", req.sessionId(),
                     "viewport", Map.of("width", w, "height", h)));
+        } catch (IllegalArgumentException e) {
+            // 请求参数非法是客户端问题（400 invalid-argument），不是 worker 起不来（503）。
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of(
+                    "code", "invalid-argument",
+                    "message", e.getMessage() == null ? "请求参数非法" : e.getMessage()));
         } catch (IllegalStateException e) {
             // 起不来就明确说 503：server 侧据此把会话标 FAILED 并返回 worker-unavailable。
             // 这里返 500 的话，server 分不清"浏览器起不来"和"worker 代码有 bug"。
@@ -155,9 +163,23 @@ public class WorkerSessionController {
     @PostMapping("/{sessionId}/navigate")
     public ResponseEntity<Map<String, Object>> navigate(
             @PathVariable String sessionId, @RequestBody NavigateRequest req) {
+        if (req == null || req.url() == null || req.url().isBlank()) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .body(Map.of("code", "invalid-argument", "message", "url 不能为空"));
+        }
         try {
-            sessions.navigate(sessionId, req.url());
-            return ResponseEntity.ok(Map.of("url", sessions.currentUrl(sessionId)));
+            BrowserSessionService.NavigateOutcome outcome = sessions.navigate(sessionId, req.url());
+            // 用 LinkedHashMap 而不是 Map.of：页面 URL 在极端情况下可能为 null，Map.of 不接受 null。
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("ok", outcome.ok());
+            body.put("url", outcome.url());
+            if (!outcome.ok()) {
+                // 白名单拦截属于会话级业务失败：200 + ok=false + error/reason，
+                // 与 act 的 ok=false 语义一致，server 不需要把它当 worker 故障重试。
+                body.put("error", outcome.error());
+                body.put("reason", outcome.reason());
+            }
+            return ResponseEntity.ok(body);
         } catch (BrowserSessionService.SessionNotFound e) {
             return ResponseEntity.notFound().build();
         } catch (IllegalStateException e) {
@@ -177,13 +199,19 @@ public class WorkerSessionController {
      * 没有 400——参数校验在 server 侧就做完了（它才知道会话的 viewport，坐标越界要在那里拦）。
      */
     @PostMapping("/{sessionId}/input")
-    public ResponseEntity<Void> input(@PathVariable String sessionId, @RequestBody InputRequest req) {
+    public ResponseEntity<Object> input(@PathVariable String sessionId, @RequestBody InputRequest req) {
         try {
             sessions.input(sessionId, req.toCommand());
             return ResponseEntity.noContent().build();
         } catch (BrowserSessionService.SessionNotFound e) {
             return ResponseEntity.notFound().build();
-        } catch (IllegalStateException | IllegalArgumentException e) {
+        } catch (IllegalArgumentException e) {
+            // 参数非法（如 clickCount 越界、button 不认识）：400 + invalid-argument，
+            // 与契约的输入校验错误语义一致；不要混进 503 "worker 暂时不可用"。
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .body(Map.of("code", "invalid-argument",
+                            "message", e.getMessage() == null ? "请求参数非法" : e.getMessage()));
+        } catch (IllegalStateException e) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
         }
     }
@@ -211,7 +239,13 @@ public class WorkerSessionController {
      * {@code StorageRefResponse.storageRef} 的 description 明确要求"只给 worker，
      * 不得进 URL/query/日志/事件/前端"。它在 body 里传一次、兑一次就结束。
      */
-    public record StartRequest(String sessionId, Viewport viewport, String storageRef) {
+    public record StartRequest(String sessionId, Viewport viewport, String storageRef,
+                               List<String> allowedDomains) {
+        /** 兼容不传白名单的老调用方：allowedDomains 缺省为 null，表示不限。 */
+        public StartRequest(String sessionId, Viewport viewport, String storageRef) {
+            this(sessionId, viewport, storageRef, null);
+        }
+
         public record Viewport(Integer width, Integer height) {
         }
     }

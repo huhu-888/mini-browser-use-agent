@@ -11,10 +11,13 @@ import java.time.Duration;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+
+import org.mockito.InOrder;
 
 class RedisProfileRefBackendTest {
 
@@ -87,6 +90,37 @@ class RedisProfileRefBackendTest {
         assertThat(backend.isRefUsable(REF)).isTrue();
         backend.markRefUsed(REF);
         assertThat(backend.isRefUsable(REF)).isFalse();
+        verifyNoInteractions(template);
+    }
+
+    @Test
+    void redisRevokeMarksUsedBeforeDeletingPayload() {
+        StringRedisTemplate template = mock(StringRedisTemplate.class);
+        @SuppressWarnings("unchecked")
+        ValueOperations<String, String> ops = opsOf(template);
+        RedisProfileRefBackend backend =
+                new RedisProfileRefBackend(template, new ObjectMapper(), "redis");
+
+        backend.revokeRef(REF);
+
+        // 先写 :used 让在途 redeem 的 claim 失败，再删 payload 让后续 redeem 410 expired。
+        InOrder order = inOrder(ops, template);
+        order.verify(ops).set("m2:ref:" + REF + ":used", "1", TTL);
+        order.verify(template).delete("m2:ref:" + REF);
+    }
+
+    @Test
+    void memoryRevokeMakesRefUnusableWithoutTouchingRedis() {
+        StringRedisTemplate template = mock(StringRedisTemplate.class);
+        RedisProfileRefBackend backend =
+                new RedisProfileRefBackend(template, new ObjectMapper(), "memory");
+
+        backend.putRef(REF, "prof_x", 1L, 1, System.currentTimeMillis() + 600_000L);
+        assertThat(backend.isRefUsable(REF)).isTrue();
+        backend.revokeRef(REF);
+        assertThat(backend.isRefUsable(REF)).isFalse();
+        // 对不存在的 ref 再吊销一次是幂等的。
+        backend.revokeRef(REF);
         verifyNoInteractions(template);
     }
 }

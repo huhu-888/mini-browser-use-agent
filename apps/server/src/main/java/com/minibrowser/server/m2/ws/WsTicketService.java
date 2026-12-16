@@ -1,58 +1,58 @@
 package com.minibrowser.server.m2.ws;
 
+import com.minibrowser.server.m1.domain.ProjectMemberRepository;
+import com.minibrowser.server.m2.api.ApiException;
 import com.minibrowser.server.m2.api.SessionDtos;
 import com.minibrowser.server.m2.api.WsTicketDtos;
 import com.minibrowser.server.m2.service.SessionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.stereotype.Service;
 
+import java.util.Locale;
+
 /**
- * 签发一次性 WS ticket。契约 {@code createWsTicket} 要求**发券前两道校验，缺一不可**。
+ * 签发一次性 WS ticket。契约 {@code createWsTicket} 要求**发券前两道校验，缺一不可**：
  *
- * <p>本类现在的状态是**只做了第二道**，这是必须说清楚的一件事：
- *
- * <h2>① "Authorization 里的 JWT 必须是有效主体" —— 无法实现</h2>
- * server 里 M1 的鉴权还没有一行代码（{@code com.minibrowser.server.m1} 只有一个
- * {@code package-info.java} 占位，全仓库没有 JWT 过滤器、没有 SecurityConfig）。
- * 也就是说**本进程没有任何办法判断"这个 JWT 是谁"**——不是这里懒得做，是没有解析器。
- *
- * <p>为什么不去别处临时造一个：那会造出"只有 ws-ticket 认 JWT、其它所有接口都不认"
- * 的分裂状态。M3/M4/M6 调 {@code POST /sessions} 只带 {@code X-Project-Id} 就能建会话，
- * 而同一张 JWT 在 ws-ticket 上被校验——调用方会以为鉴权已经全链生效，从而按
- * "401 就刷新 token"来写前端，其它接口却永远不会返 401。**半个鉴权比没有鉴权更危险**，
- * 因为它会让人误判安全边界的位置。
- *
- * <p>所以这里选择"明确地不做"，并把接缝留成三步：
  * <ol>
- *   <li>Controller 已经把 {@code Authorization} 头接住了（{@code SessionController#createWsTicket}），
- *       不丢信息；</li>
- *   <li>本方法的 {@code authorization} 参数就是为了让 M1 落地后只改这个方法体；</li>
- *   <li>M1 需要提供的只有一样东西：<b>由 Authorization 得到主体标识（subject）</b>。
- *       主体拿来干什么见 ②。</li>
+ *   <li><b>Authorization 里的 JWT 必须是有效主体</b>：本类用 M1 的 {@link JwtDecoder}
+ *       （与 HTTP 鉴权同一个 Bean、同一把 HMAC 密钥）验签并校验 exp/nbf，取 {@code sub}
+ *       作为用户 id。缺失、格式错、验签失败、过期一律 401 {@code unauthenticated}。</li>
+ *   <li><b>用 JWT 主体 + X-Project-Id 反查归属</b>：主体必须是该项目的成员
+ *       （{@link ProjectMemberRepository#existsByUserIdAndProjectId}），且会话属于该项目
+ *       （{@link SessionService#get} 的 403/404）。主体不是项目成员时直接 403
+ *       {@code project-mismatch}，不签发、不暴露会话是否存在。</li>
  * </ol>
  *
- * <p><b>② 落地后 ② 这一道要跟着改</b>：契约原话是"用 JWT 主体 + X-Project-Id 反查 session 归属"。
- * 现在 ② 只能做到"X-Project-Id 反查 session 归属"（{@link SessionService#get} 里的
- * 403 project-mismatch）。少了主体这一半，意味着**同一项目里任何持有 projectId 的调用方
- * 都能订阅任意会话的画面**——一期这是可接受的（项目内本来就没有细粒度权限，
- * 契约 C1 也没定义"项目内成员"），但它是一个真实的边界，不能假装不存在。
+ * <p>票据本身记录签发时的 {@code userId}，与 {@code sessionId}/{@code projectId} 绑定；
+ * 握手侧消费票据时仍会再核对一次 {@code projectId} 与会话归属（契约 §2.3）。
+ * 票据一次性、TTL 从签发算起（见 {@link WsTicketStore}）。
  */
 @Service
 public class WsTicketService {
 
     private static final Logger log = LoggerFactory.getLogger(WsTicketService.class);
+    private static final String BEARER_PREFIX = "bearer ";
 
     private final WsTicketStore tickets;
     private final SessionService sessions;
+    private final JwtDecoder jwtDecoder;
+    private final ProjectMemberRepository members;
     private final String publicBaseUrl;
 
     public WsTicketService(WsTicketStore tickets,
                            SessionService sessions,
+                           JwtDecoder jwtDecoder,
+                           ProjectMemberRepository members,
                            @Value("${app.m2.ws-public-base:ws://localhost:8080}") String publicBaseUrl) {
         this.tickets = tickets;
         this.sessions = sessions;
+        this.jwtDecoder = jwtDecoder;
+        this.members = members;
         this.publicBaseUrl = publicBaseUrl;
     }
 
@@ -68,22 +68,53 @@ public class WsTicketService {
      * "会话已进入 STOPPED / FAILED，不要重连，按终态处理"。比 4401 好：4401 是
      * **唯一该自动重试的码**，发给一个死掉的会话会让前端一直换票重连。
      *
-     * @param authorization 目前只用于留接缝，见类注释 ①
+     * @param authorization 原始 {@code Authorization} 头，必须是有效的 {@code Bearer <JWT>}
      */
     public WsTicketDtos.WsTicket issue(String projectId, String sessionId, String authorization) {
-        if (authorization != null && !authorization.isBlank()) {
-            // 不静默吞掉：带着 Authorization 来的调用方有理由认为自己被鉴权了。
-            log.debug("M2 ws-ticket 收到 Authorization 头但当前无 JWT 解析器，按未鉴权处理（session={}）",
-                    sessionId);
-        }
+        long userId = authenticate(authorization);
 
-        // ② 归属校验：不存在→404，不属于本项目→403。两者都**不签发**。
+        // ② 归属校验：JWT 主体不是项目成员 → 403；会话不存在 → 404；不属于本项目 → 403。都不签发。
+        if (!members.existsByUserIdAndProjectId(userId, projectId)) {
+            throw new ApiException(403, "project-mismatch", "当前用户不是该项目的成员，无权订阅此会话");
+        }
         SessionDtos.SessionResponse session = sessions.get(projectId, sessionId);
 
-        String ticket = tickets.issue(session.sessionId(), projectId);
-        log.debug("M2 会话 {} 签发 WS ticket（status={}，ttl={}s）",
-                sessionId, session.status(), tickets.ttlSeconds());
+        String ticket = tickets.issue(session.sessionId(), projectId, userId);
+        log.debug("M2 会话 {} 为用户 {} 签发 WS ticket（status={}，ttl={}s）",
+                sessionId, userId, session.status(), tickets.ttlSeconds());
         return new WsTicketDtos.WsTicket(ticket, wsUrl(sessionId), (int) tickets.ttlSeconds());
+    }
+
+    /**
+     * 校验 Bearer JWT 并返回用户 id（{@code sub}）。
+     * 任何不满足"有效主体"的情况都归一到 401 {@code unauthenticated}——
+     * 契约对 401 的定义是"JWT 缺失或过期"，不向调用方区分验签失败/格式错/主体非法。
+     */
+    private long authenticate(String authorization) {
+        if (authorization == null || authorization.isBlank()) {
+            throw new ApiException(401, "unauthenticated", "缺少 Authorization 头，无法签发 WS ticket");
+        }
+        String trimmed = authorization.trim();
+        if (trimmed.length() <= BEARER_PREFIX.length()
+                || !trimmed.substring(0, BEARER_PREFIX.length()).toLowerCase(Locale.ROOT).equals(BEARER_PREFIX)) {
+            throw new ApiException(401, "unauthenticated", "Authorization 必须使用 Bearer 方案");
+        }
+        String token = trimmed.substring(BEARER_PREFIX.length()).trim();
+        if (token.isEmpty()) {
+            throw new ApiException(401, "unauthenticated", "Authorization 中缺少 JWT");
+        }
+        try {
+            Jwt jwt = jwtDecoder.decode(token);
+            String subject = jwt.getSubject();
+            if (subject == null || subject.isBlank()) {
+                throw new ApiException(401, "unauthenticated", "JWT 缺少主体标识");
+            }
+            return Long.parseLong(subject.trim());
+        } catch (JwtException ex) {
+            throw new ApiException(401, "unauthenticated", "JWT 无效或已过期，请重新登录");
+        } catch (NumberFormatException ex) {
+            throw new ApiException(401, "unauthenticated", "JWT 主体标识非法");
+        }
     }
 
     /**

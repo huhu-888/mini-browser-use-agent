@@ -67,6 +67,10 @@ public class SessionService {
      */
     public static final String STOP_REASON_IDLE = "IDLE_TIMEOUT";
 
+    /** 契约 createSession 对 profileRef / correlationId 的 maxLength（落在 VARCHAR 之前先校验，返回 400）。 */
+    private static final int MAX_PROFILE_REF_LENGTH = 96;
+    private static final int MAX_CORRELATION_ID_LENGTH = 64;
+
     private final BrowserSessionRepository repo;
     private final WorkerGateway worker;
     private final ObjectStore store;
@@ -122,7 +126,7 @@ public class SessionService {
     @Transactional
     public SessionDtos.SessionResponse create(String projectId, SessionDtos.CreateRequest req) {
         validate(req);
-        checkCapacity();
+        checkCapacity(projectId);
 
         Instant now = Instant.now();
         BrowserSessionEntity e = newEntity(projectId, req, now);
@@ -157,9 +161,21 @@ public class SessionService {
         // 真要让启动失败可查，只有两条路：503 带上 sessionId（现在 message 里带了），
         // 或者另开一张启动失败表。**不是**给本方法加 noRollbackFor —— 那等于把
         // create 的语义从"要么成功、要么没有"改成"半成功"，之后每个 catch 都会照抄。
+        WorkerGateway.WorkerHandle handle;
         try {
-            WorkerGateway.WorkerHandle handle = worker.start(
-                    e.getId(), e.getViewportWidth(), e.getViewportHeight(), storageRef);
+            handle = worker.start(
+                    e.getId(), e.getViewportWidth(), e.getViewportHeight(), storageRef,
+                    parseDomains(e.getAllowedDomains()));
+        } catch (WorkerGateway.WorkerUnavailableException ex) {
+            // 只记日志 + 抛错。这里**故意不**把 e 标成 FAILED 再 save：事务马上回滚，
+            // 那几步等于没执行，写出来只是给读代码的人一个错误印象。
+            log.error("M2 会话 {} 启动失败（事务将回滚，库里不会留下这条会话）", e.getId(), ex);
+            throw new ApiException(503, "worker-unavailable",
+                    "浏览器 worker 不可用，会话 " + e.getId() + " 未创建成功。可稍后重建会话；"
+                            + "排查时用这个 id 去对 M2 日志");
+        }
+
+        try {
             e.setWorkerId(handle.workerId());
             e.setStatus("READY");
             e.setReadyAt(Instant.now());
@@ -170,13 +186,19 @@ public class SessionService {
             // 放在 save 之后：万一落库失败，不要让一个正在采帧的 recorder 指向一条不存在的会话。
             recordings.begin(e, req.recording() == null ? null : req.recording().fps());
             return SessionDtos.SessionResponse.from(e, recordings.recordingOf(e));
-        } catch (WorkerGateway.WorkerUnavailableException ex) {
-            // 只记日志 + 抛错。这里**故意不**把 e 标成 FAILED 再 save：事务马上回滚，
-            // 那几步等于没执行，写出来只是给读代码的人一个错误印象。
-            log.error("M2 会话 {} 启动失败（事务将回滚，库里不会留下这条会话）", e.getId(), ex);
-            throw new ApiException(503, "worker-unavailable",
-                    "浏览器 worker 不可用，会话 " + e.getId() + " 未创建成功。可稍后重建会话；"
-                            + "排查时用这个 id 去对 M2 日志");
+        } catch (RuntimeException ex) {
+            // worker.start 已经真实启动了 Chromium，而这里任何 RuntimeException（save 失败、
+            // 录像启动失败……）都会让 @Transactional 回滚 DB 行——回滚不会杀进程。
+            // 所以必须 best-effort 通知 worker 关掉它，否则留下孤儿 Chromium 白占容量。
+            // 回收再失败只记日志并吞掉，不能把原始异常顶掉（调用方要看到真正的原因）。
+            try {
+                worker.stop(e.getId());
+            } catch (RuntimeException stopEx) {
+                log.warn("M2 会话 {} 启动后续失败后回收 worker 也失败（可能留下孤儿浏览器）: {}",
+                        e.getId(), stopEx.toString());
+            }
+            log.error("M2 会话 {} 启动后续处理失败（已尝试回收 worker，事务将回滚）", e.getId(), ex);
+            throw ex;
         }
     }
 
@@ -204,11 +226,39 @@ public class SessionService {
     /**
      * 停止会话。契约明确要求幂等：重复调用返 202，已 STOPPED 也不报错。
      * 所以这里**不做状态冲突检查**——那是对 {@code /act} 的要求，不是对 stop 的。
+     *
+     * <p><b>并发仲裁与 reaper 共用同一个 CAS 点</b>（{@link BrowserSessionRepository#casClaimStop}）：
+     * 只有把 READY 改成 STOPPING 的那一个调用方（手动 stop 或 reaper）执行 {@link #completeStop}，
+     * 关浏览器、写终态、广播、关连接各只发生一次。输家不重复任何副作用：
+     * <ul>
+     *   <li>抢不到且状态已是 STOPPING：另一个调用方正在收尾，直接返回（幂等 202）；</li>
+     *   <li>抢不到且已是 STOPPED / FAILED：走下面的幂等收尾（关连接、补写录像清单，不再动 worker）；</li>
+     *   <li>抢不到且状态不是这几类（例如 CREATING 尚未对外可见）：不碰 worker，只记日志。</li>
+     * </ul>
      */
     @Transactional
     public void stop(String projectId, String sessionId) {
+        // 先做归属校验：不是本项目的会话按 404/403 处理，不能因为"别人已经抢到 CAS"就跳过越权检查。
+        load(projectId, sessionId);
+
+        if (repo.casClaimStop(sessionId, "api") == 1) {
+            BrowserSessionEntity claimed = repo.findById(sessionId).orElse(null);
+            if (claimed == null) {
+                log.warn("M2 会话 {} 已置 STOPPING（api）但查不到记录，跳过收尾", sessionId);
+                return;
+            }
+            completeStop(claimed);
+            return;
+        }
+
+        // 抢占失败后重新读最新状态（CAS 是 bulk update + clearAutomatically，必须重查不能信旧快照）。
         BrowserSessionEntity e = load(projectId, sessionId);
         String status = e.getStatus();
+        if ("STOPPING".equals(status)) {
+            // 另一个并发 stop / reaper 已经抢到执行权并正在（或即将）执行 completeStop。
+            // 这里绝不能重跑 completeStop：否则 worker.stop 会被调两次、终态会广播两次。
+            return;
+        }
         if ("STOPPED".equals(status) || "FAILED".equals(status)) {
             // 幂等路径上也要清连接：上一次 stop 可能在"广播了 status、还没关连接"之间被打断
             // （进程重启、事务回滚）。留着的那条连接会让前端一直画一张永不更新的图，
@@ -223,11 +273,7 @@ public class SessionService {
             });
             return;
         }
-        e.setStatus("STOPPING");
-        e.setStopReason("api");
-        repo.save(e);
-
-        completeStop(e);
+        log.warn("M2 会话 {} stop 抢占失败且当前状态为 {}，不做处理", sessionId, status);
     }
 
     /**
@@ -260,20 +306,43 @@ public class SessionService {
         }
         log.info("M2 会话 {} 空闲超过 {}s（stop_reason={}），开始回收",
                 sessionId, e.getIdleTimeoutSeconds(), STOP_REASON_IDLE);
-        completeStop(e);
-        return true;
+        return completeStop(e);
     }
 
     /**
-     * 从 STOPPING 走到 STOPPED 的那一段。{@link #stop} 与 {@link #reapIdle} 共用。
+     * reaper 对停留在 STOPPING 的会话重试收尾。上一次 {@link #completeStop} 可能因为 worker
+     * 未确认关闭（连接失败/5xx，{@code worker.stop} 抛 {@link WorkerGateway.WorkerUnavailableException}）
+     * 而提前返回——此时状态已被 CAS 置为 STOPPING 并提交，且 {@code findIdleCandidates} 只扫 READY，
+     * 不会再把它当空闲候选。没有这个入口，它会永久卡在 STOPPING 占着容量（幽灵占位）。
+     *
+     * <p>只有 reaper 调它。进入时状态必须仍是 STOPPING：如果期间已被别人写成 STOPPED，直接跳过。
+     *
+     * @return true = 本次推进到了 STOPPED 并完成广播；false = 非 STOPPING 或 worker 仍未确认
+     */
+    @Transactional
+    public boolean retryStop(String sessionId) {
+        BrowserSessionEntity e = repo.findById(sessionId).orElse(null);
+        if (e == null || !"STOPPING".equals(e.getStatus())) {
+            return false;
+        }
+        log.info("M2 会话 {} 停留在 STOPPING（stop_reason={}），重试收尾", sessionId, e.getStopReason());
+        return completeStop(e);
+    }
+
+    /**
+     * 从 STOPPING 走到 STOPPED 的那一段。{@link #stop}、{@link #reapIdle} 与 {@link #retryStop} 共用。
      *
      * <p>**抽出来是因为回收必须和手动停止走同一条收尾路径**。复制一份到 reaper 里，
      * 两周后一定会出现"手动停止会写清单、空闲回收不写"这种分叉，而分叉只在
      * 某次演示前一天才被发现。
      *
      * <p>方法内每一步的顺序都不能改，理由逐条写在下面（原本就在 {@code stop} 里）。
+     *
+     * @return true = worker 已确认关闭（或幂等 404），会话已写 STOPPED、广播并关连接；
+     *         false = worker 未确认关闭，**没有**写 STOPPED、没有广播、没有作废观察凭据，
+     *         状态保持 STOPPING 等 reaper 下一轮 {@link #retryStop}。
      */
-    private void completeStop(BrowserSessionEntity e) {
+    private boolean completeStop(BrowserSessionEntity e) {
         String sessionId = e.getId();
 
         // 录像先断流、再关浏览器。顺序反了的话，关进程那一两秒里还会冒出新帧，
@@ -282,7 +351,20 @@ public class SessionService {
 
         // 同步关浏览器：一期只有一个 worker、会话量小，异步化带来的"STOPPING 卡住"
         // 比省下的那几百毫秒更麻烦。等 Week2 上多 worker 再说。
-        worker.stop(sessionId);
+        //
+        // worker 未确认关闭（连接失败、超时、5xx、非 404 的 4xx）时**不能**写 STOPPED：
+        // 那会广播一个假终态并释放状态，而 Chromium 可能还在 worker 上占着容量。
+        // 这里吞掉 WorkerUnavailableException 而不是往外抛：调用方的 @Transactional
+        // 会把抛出当成回滚信号，连 CAS 写入的 STOPPING 一起撤销成 READY——那比停在
+        // STOPPING 更糟（浏览器可能还在，库却说过它能用）。所以保持 STOPPING 提交，
+        // 由 reaper 的 retryStop 下一轮重试（幂等 404 视为成功，重试不会重复副作用）。
+        try {
+            worker.stop(sessionId);
+        } catch (WorkerGateway.WorkerUnavailableException ex) {
+            log.warn("M2 会话 {} 关闭 worker 未确认，状态保持 STOPPING 等待重试: {}",
+                    sessionId, ex.getMessage());
+            return false;
+        }
 
         Instant stoppedAt = Instant.now();
         e.setStatus("STOPPED");
@@ -302,6 +384,7 @@ public class SessionService {
         // 契约 §2.4 第一行要求的是"按终态处理，不要重连"，那必须先把终态送达。
         viewers.broadcast(sessionId, new WsDownlinkFrames.Status("STOPPED", e.getFailCode(), null));
         viewers.closeSession(sessionId, WsCloseCode.NORMAL, "会话已停止");
+        return true;
     }
 
     /**
@@ -333,6 +416,9 @@ public class SessionService {
         // 等于多一次"传丢了就对不上"的机会。
         long capturedAt = System.currentTimeMillis();
         String observationId = UUID.randomUUID().toString();
+        // 记下会话级作废代数：capture 期间若 stop/收尾调用了 observations.invalidate(sessionId)，
+        // 稍后 putIfEpoch 会失败，本次观察不会落进已结束会话的注册表。
+        long observationEpoch = observations.epoch(sessionId);
 
         WorkerGateway.Capture cap;
         try {
@@ -362,13 +448,39 @@ public class SessionService {
         }
 
         // currentUrl 顺手更新：会话列表要显示"这个会话停在哪一页"。注意这只写 current_url，
-        // 不写 last_active_at —— 更新展示信息和"续期"是两件事，混在一起就守不住上面的承诺。
-        if (cap.url() != null && !cap.url().isBlank() && !cap.url().equals(e.getCurrentUrl())) {
-            e.setCurrentUrl(cap.url());
-            repo.save(e);
+        // **不写 last_active_at** —— 更新展示信息和"续期"是两件事，混在一起就守不住上面的承诺。
+        //
+        // **必须是带 status='READY' 条件的定向 UPDATE，不能 repo.save(e)**：本方法没有
+        // @Transactional，e 是加载时的游离快照。worker.capture 期间会话可能已被 stop/reaper
+        // 置成 STOPPING/STOPPED；整实体 merge 会把它冲回 READY（幽灵会话），并覆盖并发写入的
+        // control 字段。受影响行数为 0 说明会话已不再 READY——本次观察结果直接丢弃，
+        // 不放进注册表（否则一个已停止会话的 observationId 还能通过 act 的前置校验）。
+        String observedUrl = cap.url();
+        String urlToWrite = (observedUrl != null && !observedUrl.isBlank())
+                ? observedUrl : e.getCurrentUrl();
+        if (repo.updateCurrentUrl(sessionId, urlToWrite) == 0) {
+            log.warn("M2 会话 {} 观察完成但会话已非 READY（可能正被停止/回收），丢弃本次观察结果", sessionId);
+            throw new ApiException(409, "session-state-conflict",
+                    "会话当前状态已不是 READY（可能正被停止或回收），本次观察结果已丢弃");
         }
 
-        observations.put(sessionId, observationId, capturedAt);
+        // 仅在观察期间没有发生会话级作废时才写入注册表（关闭 invalidate → put 的竞态窗口）。
+        if (!observations.putIfEpoch(sessionId, observationId, capturedAt, observationEpoch)) {
+            log.warn("M2 会话 {} 观察完成但会话已结束（观察期间被作废），丢弃本次观察结果", sessionId);
+            throw new ApiException(409, "session-state-conflict",
+                    "会话在观察期间已停止或回收，本次观察结果已丢弃；请勿再使用该会话");
+        }
+
+        // 写后重读最新行：control 可能刚被并发 transferControl 改过（Low-1：不能返回
+        // worker.capture 之前的旧快照）；状态若已非 READY，则条件撤回刚写入的这一帧
+        // （不影响别的更新的 observationId）并拒绝对外返回。
+        BrowserSessionEntity fresh = repo.findById(sessionId).orElse(e);
+        if (!"READY".equals(fresh.getStatus())) {
+            observations.invalidate(sessionId, observationId);
+            log.warn("M2 会话 {} 观察完成但会话已非 READY（{}），已撤回本次观察", sessionId, fresh.getStatus());
+            throw new ApiException(409, "session-state-conflict",
+                    "会话当前状态已不是 READY（可能正被停止或回收），本次观察结果已丢弃");
+        }
 
         List<ObservationDtos.Node> nodes = cap.nodes().stream()
                 .map(n -> new ObservationDtos.Node(n.ref(), n.role(), n.name(), n.value(), n.htmlTag(),
@@ -380,9 +492,8 @@ public class SessionService {
         return new ObservationDtos.Observation(
                 observationId,
                 sessionId,
-                e.getStatus(),
-                new SessionDtos.Control(e.getControlHolder(), e.getControlVersion(),
-                        e.getControlChangedAt() == null ? null : e.getControlChangedAt().toEpochMilli()),
+                fresh.getStatus(),
+                controlOf(fresh),
                 cap.url(),
                 cap.title(),
                 new SessionDtos.Viewport(cap.viewportWidth(), cap.viewportHeight()),
@@ -541,7 +652,8 @@ public class SessionService {
         } catch (WorkerGateway.StaleObservationException ex) {
             // worker 那边的元素表和 observationId 对不上（server 重启、并发观察、
             // 页面导航过后的上下文重建都可能）。页面没被碰过，但这一帧确实作废了。
-            observations.invalidate(sessionId);
+            // 条件作废：绝不能用全局 invalidate 误删并发写入的新一帧；只撤掉自己这一帧。
+            observations.invalidate(sessionId, req.observationId());
             throw new ApiException(409, "observation-stale",
                     "worker 上的元素表已经不是这一帧了（页面可能刚导航过或被重新观察过），请重新 observation");
         } catch (WorkerGateway.WorkerUnavailableException ex) {
@@ -554,7 +666,19 @@ public class SessionService {
         // 契约（ObservationRegistry 的原文）："act 执行后该 ID 即失效，下一步必须重新观察"。
         // 失败也要作废——元素没找到、点不动，说明这一帧已经不可信了，
         // 再拿同一个 observationId 重试只会得到同样的失败。
-        observations.invalidate(sessionId);
+        //
+        // **必须是条件作废（按 observationId 匹配），不能无条件 remove(sessionId)**：
+        // 在等 worker 返回的窗口里可能已有新的 observation 写入注册表（无条件 remove 会把新帧
+        // 误删），也可能另一个并发 act 用同一个 observationId 先一步作废。只有把"当前 latest
+        // 仍是我的 id 并移除"做成原子操作，胜出的那一个 act 才继续执行后续写回与返回；
+        // 被抢先的按 stale-observation 处理，不把自己的结果当成有效动作交付。
+        if (!observations.invalidate(sessionId, req.observationId())) {
+            log.warn("M2 会话 {} act 返回时 observationId={} 已不是当前帧（被并发 act 抢先或已被新观察替换），按 stale 处理",
+                    sessionId, req.observationId());
+            throw new ApiException(409, "observation-stale",
+                    "observationId=" + req.observationId()
+                            + " 在本次动作返回前已失效（被并发动作使用或已被新观察替换），请重新 observation 后再操作");
+        }
 
         // act 是"人/agent 在动这个页面"，算活跃，续期空闲计时。
         // 这跟 observe 不续期不矛盾：看一眼不等于在用，动一下才算。
@@ -575,8 +699,11 @@ public class SessionService {
             repo.updateCurrentUrl(sessionId, out.url());
         }
 
+        // 写后重读最新行再取 control 快照（Low-1）：worker.act 耗时期间 control 可能已被
+        // 并发 transferControl 改过，不能把 act 开始前加载的 e 的旧 holder/version 返回给调用方。
+        BrowserSessionEntity fresh = repo.findById(sessionId).orElse(e);
         return new ActDtos.ActResult(out.ok(), req.action(), durationMs,
-                out.pageChanged(), out.staleRef(), out.url(), controlOf(e), errorOf(out));
+                out.pageChanged(), out.staleRef(), out.url(), controlOf(fresh), errorOf(out));
     }
 
     /**
@@ -687,10 +814,15 @@ public class SessionService {
 
         // 人是真的在操作——续期空闲计时（契约 §6 表格第一行）。
         // 这一条是"挂着 WS 不算活跃"的另一半：不发输入，600 秒后照样回收。
+        //
+        // **不能用 repo.save(e)**：本方法无 @Transactional，e 是游离快照，全字段 merge 会把
+        // 并发 stop/reaper 写入的 STOPPING/STOPPED 冲回 READY（复活幽灵会话），也会覆盖并发
+        // control 字段。改用与 act 相同的定向 UPDATE（WHERE status='READY'），只碰
+        // last_active_at / idle_since；影响 0 行说明会话已非 READY，不复活它。
         Instant now = Instant.now();
-        e.setLastActiveAt(now);
-        e.setIdleSince(now);
-        repo.save(e);
+        if (repo.touchActivity(sessionId, now) == 0) {
+            log.warn("M2 会话 {} 人工输入已执行，但续期时状态已非 READY（可能正被回收），跳过续期", sessionId);
+        }
     }
 
     /**
@@ -1056,7 +1188,12 @@ public class SessionService {
         return s == null || s.isBlank();
     }
 
-    private void checkCapacity() {
+    private void checkCapacity(String projectId) {
+        // 先对项目行加数据库悲观锁（SELECT ... FOR UPDATE），锁持有到 create 的事务提交/回滚。
+        // 同一项目的并发 create 因此串行通过"计数 + 插入"窗口：后到者在前者提交后才能读到它
+        // 写的 CREATING 行，不会两个请求都看到"还剩一个名额"而一起插入突破上限。
+        // 不能用 JVM synchronized：方法返回时锁就放了，而事务还没提交，别的线程照样读不到新行。
+        repo.lockProjectForCapacity(projectId);
         long occupying = repo.countByStatusIn(OCCUPYING);
         if (occupying >= maxSessions) {
             // 429 而不是 503：这是"资源满了，等一等再来"，不是"服务坏了"。
@@ -1072,6 +1209,18 @@ public class SessionService {
         }
         if (req.purpose() != null && !List.of("run", "verify").contains(req.purpose())) {
             throw new ApiException(400, "invalid-argument", "purpose 只能是 run 或 verify");
+        }
+        // 契约 CreateSessionRequest 的 maxLength 在落库前先校验：超长直接 400 invalid-argument，
+        // 不能等 DB 的 VARCHAR 约束抛 DataIntegrityViolationException 变成 500。
+        // profileRef 只校验长度，不解析 @vN 结构（归档格式归 C5 管，M2 不替它判）。
+        if (req.profileRef() != null && req.profileRef().length() > MAX_PROFILE_REF_LENGTH) {
+            throw new ApiException(400, "invalid-argument",
+                    "profileRef 长度 " + req.profileRef().length() + " 超过契约上限 " + MAX_PROFILE_REF_LENGTH);
+        }
+        if (req.correlationId() != null && req.correlationId().length() > MAX_CORRELATION_ID_LENGTH) {
+            throw new ApiException(400, "invalid-argument",
+                    "correlationId 长度 " + req.correlationId().length()
+                            + " 超过契约上限 " + MAX_CORRELATION_ID_LENGTH);
         }
         if (req.viewport() != null) {
             Integer w = req.viewport().width();

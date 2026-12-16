@@ -46,6 +46,9 @@ public final class PageAction {
     /** 导航单独给长一点：整页加载 + 重定向链，8 秒不够，但也不该无限等。 */
     private static final double NAV_TIMEOUT_MS = 15_000;
 
+    /** 导航被会话白名单拦截时的业务错误码（与契约 ActError.NAVIGATION_BLOCKED 对齐）。 */
+    public static final String NAVIGATION_BLOCKED = "NAVIGATION_BLOCKED";
+
     private PageAction() {
     }
 
@@ -86,10 +89,24 @@ public final class PageAction {
      * 一个都不许漏成 500——500 会让 M3 以为 M2 挂了，而事实是"这个按钮点不动"。
      */
     public static Outcome run(Page page, Command cmd) {
+        return run(page, cmd, NavigationPolicy.unrestricted());
+    }
+
+    /**
+     * 带会话导航白名单的版本。{@code policy} 必须是该会话启动时确定的那份策略：
+     * route 已经在网络层拦截每一跳，这里额外做两件事：
+     * <ul>
+     *   <li>navigate 前预检，越界直接返回 {@code NAVIGATION_BLOCKED}，不发请求；</li>
+     *   <li>动作结束后检查页面最终落地 URL，发现越界（理论上 route 已挡住，属于纵深防御）
+     *       就把页面重置为 about:blank 并返回失败，绝不让越界页面继续留在会话里。</li>
+     * </ul>
+     */
+    public static Outcome run(Page page, Command cmd, NavigationPolicy policy) {
+        NavigationPolicy nav = policy == null ? NavigationPolicy.unrestricted() : policy;
         String before = fingerprint(page);
         Outcome outcome;
         try {
-            outcome = perform(page, cmd);
+            outcome = perform(page, cmd, nav);
         } catch (TimeoutError e) {
             // 元素存在但一直不可操作（被遮挡、动画中、不可见）都会被归到这里。
             // staleRef 置 true：站在调用方视角，"超时"和"它就没了"要做的事是同一件——
@@ -113,20 +130,48 @@ public final class PageAction {
 
         boolean changed = !before.equals(fingerprint(page));
         String url = safeUrl(page);
+        if (!nav.isAllowedPageUrl(url)) {
+            // 最终落地页越界：先阻止它继续留在会话里，再如实报失败。
+            quarantineToBlank(page);
+            String quarantinedUrl = safeUrl(page);
+            log.warn("M2 worker 动作 {} 后检测到越界页面（{}），已阻止并重置为空白页",
+                    cmd.action(), NavigationPolicy.hostOf(url));
+            return new Outcome(false, changed, outcome.staleRef(), quarantinedUrl,
+                    NAVIGATION_BLOCKED,
+                    "目标地址不在本会话的 allowedDomains 白名单里，导航被拒，页面已重置为空白页");
+        }
         // url 一律取"动作之后"的真实地址，不用导航入参回填：页面可能重定向，
         // 回填入参会让调用方以为自己在 A 页，实际已经在 B 页。
         return new Outcome(outcome.ok(), changed, outcome.staleRef(),
                 url, outcome.errorCode(), outcome.errorMessage());
     }
 
-    private static Outcome perform(Page page, Command cmd) {
+    private static Outcome perform(Page page, Command cmd, NavigationPolicy policy) {
         String action = cmd.action();
         if (action == null) {
             return error("EVALUATION_ERROR", "action 为空");
         }
         switch (action) {
             case "navigate" -> {
-                page.navigate(cmd.url(), new Page.NavigateOptions().setTimeout(NAV_TIMEOUT_MS));
+                String target = cmd.url();
+                if (!policy.isAllowed(target)) {
+                    return new Outcome(false, false, false, safeUrl(page), NAVIGATION_BLOCKED,
+                            "目标域名 " + String.valueOf(NavigationPolicy.hostOf(target))
+                                    + " 不在本会话的 allowedDomains 白名单里，导航被拒");
+                }
+                try {
+                    page.navigate(target, new Page.NavigateOptions().setTimeout(NAV_TIMEOUT_MS));
+                } catch (PlaywrightException e) {
+                    String msg = brief(e.getMessage());
+                    if (msg != null && (msg.contains("ERR_BLOCKED_BY_CLIENT")
+                            || msg.contains("ERR_BLOCKED_BY_RESPONSE"))) {
+                        // 首跳合法但重定向到未授权域名时，context.route 会 abort 后续跳；
+                        // Chromium 把这次导航报成 ERR_BLOCKED_BY_CLIENT。这是策略拒绝，不是页面故障。
+                        return new Outcome(false, false, false, safeUrl(page), NAVIGATION_BLOCKED,
+                                "导航被白名单策略拦截：目标或重定向地址不在本会话的 allowedDomains 白名单里");
+                    }
+                    throw e;
+                }
                 return ok(page);
             }
             case "wait" -> {
@@ -161,7 +206,7 @@ public final class PageAction {
         // 只有坐标、没有 ref/role/selector 的点击：直接点视口坐标。
         // 注意坐标系：Target.x/y 是**视口坐标**（契约原文），而 observation 里 Bounds 给的是
         // **页面绝对坐标**（滚动后仍有效）。两套坐标不能混用，混了就会点在页面别处。
-        if (cmd.ref() == null && isCoordinateOnly(cmd.target())) {
+        if ("coordinates".equals(strategy(cmd))) {
             if (!"click".equals(cmd.action())) {
                 // 坐标定位只对点击有意义：输入需要焦点，而"点一下再打字"是两步语义，
                 // 不该被塞进一个 type 动作里悄悄完成。
@@ -181,37 +226,43 @@ public final class PageAction {
                     "指定位置上的元素已不存在，请重新观察后再操作");
         }
 
-        // 先给一个比 TimeoutError 更准的码：禁用/不可见的元素，等再久也不会变成可点，
-        // 归到 TIMEOUT 会让调用方以为"再等等就好了"。
         try {
-            if (el.isDisabled()) {
-                return new Outcome(false, false, false, safeUrl(page), "TARGET_NOT_INTERACTABLE",
-                        "目标元素处于 disabled 状态");
+            // 先给一个比 TimeoutError 更准的码：禁用/不可见的元素，等再久也不会变成可点，
+            // 归到 TIMEOUT 会让调用方以为"再等等就好了"。
+            try {
+                if (el.isDisabled()) {
+                    return new Outcome(false, false, false, safeUrl(page), "TARGET_NOT_INTERACTABLE",
+                            "目标元素处于 disabled 状态");
+                }
+            } catch (RuntimeException ignored) {
+                // 读不到状态就继续往下试：状态查询失败不代表动作一定失败
             }
-        } catch (RuntimeException ignored) {
-            // 读不到状态就继续往下试：状态查询失败不代表动作一定失败
-        }
 
-        switch (cmd.action()) {
-            case "click" -> el.click(new ElementHandle.ClickOptions().setTimeout(ACTION_TIMEOUT_MS));
-            case "type" -> el.fill(cmd.text() == null ? "" : cmd.text(),
-                    new ElementHandle.FillOptions().setTimeout(ACTION_TIMEOUT_MS));
-            case "select" -> el.selectOption(cmd.optionValue(),
-                    new ElementHandle.SelectOptionOptions().setTimeout(ACTION_TIMEOUT_MS));
-            case "hover" -> el.hover(new ElementHandle.HoverOptions().setTimeout(ACTION_TIMEOUT_MS));
-            default -> {
-                return error("EVALUATION_ERROR", "不支持的动作: " + cmd.action());
+            switch (cmd.action()) {
+                case "click" -> el.click(new ElementHandle.ClickOptions().setTimeout(ACTION_TIMEOUT_MS));
+                case "type" -> el.fill(cmd.text() == null ? "" : cmd.text(),
+                        new ElementHandle.FillOptions().setTimeout(ACTION_TIMEOUT_MS));
+                case "select" -> el.selectOption(cmd.optionValue(),
+                        new ElementHandle.SelectOptionOptions().setTimeout(ACTION_TIMEOUT_MS));
+                case "hover" -> el.hover(new ElementHandle.HoverOptions().setTimeout(ACTION_TIMEOUT_MS));
+                default -> {
+                    return error("EVALUATION_ERROR", "不支持的动作: " + cmd.action());
+                }
             }
+            return ok(page);
+        } finally {
+            // ElementHandle 是远端对象，不 dispose 会在页面生命周期内一直占着 JS 句柄，
+            // 长时间会话持续 act 会把页面/驱动的句柄表撑大。
+            disposeQuietly(el);
         }
-        return ok(page);
     }
 
     /**
-     * 按 ref → selector → role+name 的优先级取元素。
+     * 按 ref → role+name → selector 的优先级取元素（坐标仅作 click 的最后兜底）。
      *
      * <p>顺序是契约写的（{@code ref} 优先于 {@code target}；{@code target} 内部
-     * role+name 优先于 selector）。**三个都给时必须按 ref 来**：ref 是"这一帧的这一个"，
-     * 另外两个是"按条件再找一遍"，前者更可信。
+     * role+name 优先于 selector，selector 优先于坐标）。**三个都给时必须按 ref 来**：
+     * ref 是"这一帧的这一个"，另外两个是"按条件再找一遍"，前者更可信。
      */
     private static ElementHandle find(Page page, Command cmd) {
         Target t = cmd.target();
@@ -223,14 +274,59 @@ public final class PageAction {
         arg.put("name", t == null ? null : t.name());
         arg.put("nth", t == null ? null : t.nth());
         JSHandle handle = page.evaluateHandle(JS_FIND, arg);
-        return handle == null ? null : handle.asElement();
+        if (handle == null) {
+            return null;
+        }
+        ElementHandle el = handle.asElement();
+        if (el == null) {
+            // 没找到元素时 evaluateHandle 返回的是 null 值的 JSHandle，同样要释放。
+            disposeQuietly(handle);
+        }
+        return el;
     }
 
-    private static boolean isCoordinateOnly(Target t) {
-        return t != null
-                && t.x() != null && t.y() != null
-                && (t.role() == null || t.role().isBlank())
-                && (t.selector() == null || t.selector().isBlank());
+    private static void disposeQuietly(JSHandle handle) {
+        try {
+            handle.dispose();
+        } catch (RuntimeException e) {
+            log.debug("释放 JS 句柄失败（忽略）: {}", e.toString());
+        }
+    }
+
+    /**
+     * 定位策略的单一判定入口，顺序与 {@link #JS_FIND} 保持一致：
+     * ref → role+name → selector → coordinates → none。
+     */
+    static String strategy(Command cmd) {
+        if (cmd.ref() != null) {
+            return "ref";
+        }
+        Target t = cmd.target();
+        if (t != null) {
+            if (t.role() != null && !t.role().isBlank()) {
+                return "role";
+            }
+            if (t.selector() != null && !t.selector().isBlank()) {
+                return "selector";
+            }
+            if (t.x() != null && t.y() != null) {
+                return "coordinates";
+            }
+        }
+        return "none";
+    }
+
+    /** 仅用于测试断言脚本里 role 分支在 selector 分支之前。 */
+    static String findScript() {
+        return JS_FIND;
+    }
+
+    private static void quarantineToBlank(Page page) {
+        try {
+            page.navigate("about:blank", new Page.NavigateOptions().setTimeout(3_000));
+        } catch (RuntimeException e) {
+            log.warn("越界页面重置为 about:blank 失败: {}", brief(e.getMessage()));
+        }
     }
 
     private static String safeUrl(Page page) {
@@ -303,15 +399,8 @@ public final class PageAction {
                 if (!store || store.id !== a.obsId) return null;
                 return alive(store.els[a.ref]);
               }
-              if (a.selector) {
-                try {
-                  const list = document.querySelectorAll(a.selector);
-                  const i = (a.nth === null || a.nth === undefined) ? 0 : a.nth;
-                  return (i >= 0 && i < list.length) ? alive(list[i]) : null;
-                } catch (e) {
-                  return null;
-                }
-              }
+              // 契约优先级：ref > role+name > selector > 坐标。
+              // role 给了就只按 role+name 找，不因为没命中而悄悄退回 selector 去点别的元素。
               if (a.role) {
                 if (!store || store.id !== a.obsId) return null;
                 const i = (a.nth === null || a.nth === undefined) ? 0 : a.nth;
@@ -324,6 +413,15 @@ public final class PageAction {
                   seen++;
                 }
                 return null;
+              }
+              if (a.selector) {
+                try {
+                  const list = document.querySelectorAll(a.selector);
+                  const i = (a.nth === null || a.nth === undefined) ? 0 : a.nth;
+                  return (i >= 0 && i < list.length) ? alive(list[i]) : null;
+                } catch (e) {
+                  return null;
+                }
               }
               return null;
             }

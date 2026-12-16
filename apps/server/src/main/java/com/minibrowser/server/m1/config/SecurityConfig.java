@@ -1,5 +1,7 @@
 package com.minibrowser.server.m1.config;
 
+import com.minibrowser.server.m1.domain.ProjectMemberRepository;
+import com.minibrowser.server.m1.security.ProjectMembershipFilter;
 import com.minibrowser.server.m1.security.ServiceTokenFilter;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -12,6 +14,7 @@ import org.springframework.security.config.annotation.web.configurers.AbstractHt
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
@@ -28,8 +31,10 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
  *   <li>{@code @Order(1)} 服务链：{@code securityMatcher} 只匹配契约里挂了
  *       {@code serviceAuth} 的两个 operation，即
  *       {@code POST /api/profiles/{profileId}/observations} 与 {@code POST /api/storage-refs/redeem}。
- *       这两个的调用方（M3、browser-worker）没有用户 JWT，放进用户链会在收紧当天 401。</li>
- *   <li>{@code @Order(2)} 用户链：其余全部，走 {@code oauth2ResourceServer(jwt())}。</li>
+ *       这两个的调用方（M3、browser-worker）没有用户 JWT，只认 {@code X-Service-Token}。</li>
+ *   <li>{@code @Order(2)} 用户链：其余全部，走 {@code oauth2ResourceServer(jwt())}。
+ *       白名单之外一律 {@code authenticated()}；已认证的 JWT 请求还要经过
+ *       {@link ProjectMembershipFilter} 校验 {@code X-Project-Id} 与当前用户的项目成员关系。</li>
  * </ol>
  *
  * <p><b>路径写法注意</b>：{@code securityMatcher} 匹配的是 servlet path，必须带 {@code /api} 前缀；
@@ -37,20 +42,26 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
  * Spring Security 的 matcher 不认，写成 {@code {profileId}} 会匹配不上，
  * 服务链等于不存在，两个服务接口会落进用户链并被要求带 JWT。
  *
- * <p><b>当前处于「结构已拆、行为未收紧」的过渡状态</b>：用户链末尾仍是
- * {@code anyRequest().permitAll()}。这是刻意的——收紧会让 M2/M3/M5/M6 的所有请求
- * 立刻 401，必须与前端 token 注入同一天切换（Week2 开工须知 第六节①）。
- * 收紧那天只改这一行：{@code .anyRequest().authenticated()}。
+ * <p><b>401/403 统一 problem+json</b>：用户链把 {@code oauth2ResourceServer} 的
+ * {@code authenticationEntryPoint} 与 {@code exceptionHandling} 的
+ * {@code authenticationEntryPoint}/{@code accessDeniedHandler} 都指向
+ * {@link ProblemResponder}。只在 {@code exceptionHandling} 里配不够：持无效 Bearer
+ * 令牌的请求在 {@code BearerTokenAuthenticationFilter} 里就失败了，走的是
+ * resource server 自己的 entry point（默认是 {@code BearerTokenAuthenticationEntryPoint}，
+ * 返回空体 + {@code WWW-Authenticate} 头，不是契约要求的 problem+json）。
  */
 @Configuration
 public class SecurityConfig {
 
     private final ProblemResponder problemResponder;
+    private final ProjectMemberRepository projectMemberRepository;
     private final String serviceToken;
 
     public SecurityConfig(ProblemResponder problemResponder,
+                          ProjectMemberRepository projectMemberRepository,
                           @Value("${app.security.service-token:}") String serviceToken) {
         this.problemResponder = problemResponder;
+        this.projectMemberRepository = projectMemberRepository;
         this.serviceToken = serviceToken;
     }
 
@@ -70,7 +81,7 @@ public class SecurityConfig {
      * 服务链：只认 {@code X-Service-Token}，不配 {@code oauth2ResourceServer}。
      *
      * <p>这里不读 {@code Authorization}，所以用户 JWT 天然进不来；
-     * 令牌缺失或不匹配一律 401（由 {@link ServiceTokenFilter} 直接产出）。
+     * 令牌缺失或不匹配一律 401（由 {@link ServiceTokenFilter} 直接产出 problem+json）。
      */
     @Bean
     @Order(1)
@@ -107,8 +118,11 @@ public class SecurityConfig {
      *       自定义请求头，鉴权走 {@code ?ticket=} 一次性票（{@code ws/v0.1.md} §2.1）。
      *       本前缀只用于 WS 升级，鉴权由 ticket 完成，不是漏鉴权。</li>
      * </ol>
+     * 其余一切请求（含 {@code /api/auth/me}、{@code /api/projects}、所有业务接口）都要求
+     * 有效 JWT：{@code anyRequest().authenticated()}。没有"过渡放行"了。
      *
-     * <p>两条服务接口**不在这份白名单里**：它们由 {@code @Order(1)} 单独匹配并校验服务令牌。
+     * <p>两条服务接口**不在这份白名单里**：它们由 {@code @Order(1)} 单独匹配并校验服务令牌，
+     * 不会到达用户链，也就不会被 {@link ProjectMembershipFilter} 误伤。
      */
     @Bean
     @Order(2)
@@ -122,14 +136,16 @@ public class SecurityConfig {
                         .requestMatchers("/api/health", "/api/auth/register", "/api/auth/login").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/media/**").permitAll()
                         .requestMatchers("/ws/sessions/**").permitAll()
-                        // M1 自己的三条接口现在就必须认证：它们拿不到用户身份就毫无意义。
-                        // 这不算「收紧」——不涉及任何其他模块的路径，只让本模块的接口要 token。
-                        .requestMatchers("/api/auth/me").authenticated()
-                        .requestMatchers(HttpMethod.GET, "/api/projects").authenticated()
-                        .requestMatchers(HttpMethod.POST, "/api/projects").authenticated()
-                        // 过渡状态：其余仍全放行。与前端 token 注入同一天改成 authenticated()
-                        .anyRequest().permitAll())
-                .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()))
+                        .anyRequest().authenticated())
+                .oauth2ResourceServer(oauth2 -> oauth2
+                        // 无效/过期 Bearer 令牌由 BearerTokenAuthenticationFilter 直接拒绝，
+                        // 走的是这里的 entry point，必须是 problem+json 而不是默认空体 401。
+                        .authenticationEntryPoint(problemResponder)
+                        .jwt(Customizer.withDefaults()))
+                // 成员校验放在认证之后：此时 principal 才是已验签的 Jwt（而不是匿名或字符串）。
+                // 过滤器不是 @Component，不注册成 Servlet 容器级 Filter，只在用户链里生效。
+                .addFilterAfter(new ProjectMembershipFilter(projectMemberRepository, problemResponder),
+                        BearerTokenAuthenticationFilter.class)
                 .exceptionHandling(ex -> ex
                         .authenticationEntryPoint(problemResponder)
                         .accessDeniedHandler(problemResponder));

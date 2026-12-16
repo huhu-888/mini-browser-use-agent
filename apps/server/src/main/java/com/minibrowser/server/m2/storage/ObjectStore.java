@@ -55,7 +55,9 @@ public interface ObjectStore {
      * 而不是靠进程内存里那份列表。进程重启、清单写到一半断电，都不会让已落盘的帧
      * 变成无主数据——帧的 key 里带着 offsetMs，列出来就能重建时间轴。
      *
-     * <p>找不到东西返回空列表，不返回 null、不抛异常。
+     * <p>前缀下确实没有对象时返回空列表，不返回 null。<b>存储本身不可读</b>（根目录被删/权限不足/IO 错误）
+     * 不属于"没有对象"：实现必须以运行时异常（{@code IllegalStateException}）向调用方传播，
+     * 调用方（如录像清单重建）不得把它当成 0 帧继续。
      */
     java.util.List<String> list(String prefix);
 
@@ -82,6 +84,24 @@ public interface ObjectStore {
      * 客户端会以为还能用 5 分钟，实际早就 403 了。
      */
     int urlTtlSeconds();
+
+    /**
+     * 按**精确 key** 删除单个对象，返回是否真的删掉了一个已存在的对象。
+     *
+     * <p>为什么需要它：{@link #cleanupOlderThan} 只能按 mtime 整批扫，而 C5 档案密文
+     * （{@code profile-<profileId>-v<version>.enc}）的留存期由业务字段
+     * {@code profile.retention_until} 决定，跟对象年龄无关；档案被删除或过期后，
+     * 清理方必须能按 key 精确回收密文，否则这些对象永远占着磁盘。
+     *
+     * <p>约定：
+     * <ul>
+     *   <li>**幂等**：key 不存在、形状非法（含路径穿越）或删除失败都返回 {@code false}，
+     *       不抛异常；删除失败记日志，调用方下一轮可重试。</li>
+     *   <li>**只删这一个 key**：不得越界到根目录之外，也不得顺带删除其他对象。</li>
+     *   <li>返回 {@code true} 仅表示"本次确实删掉了一个已存在的对象"。</li>
+     * </ul>
+     */
+    boolean delete(String key);
 
     /**
      * 删掉比 {@code maxAge} 更老的对象，返回删掉几个。

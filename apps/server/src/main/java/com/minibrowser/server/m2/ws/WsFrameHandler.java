@@ -4,7 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.minibrowser.server.m2.api.ApiException;
 import com.minibrowser.server.m2.api.SessionDtos;
+import com.minibrowser.server.m2.domain.BrowserSessionRepository;
 import com.minibrowser.server.m2.worker.WorkerGateway;
+import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,7 +21,9 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
@@ -49,23 +53,39 @@ public class WsFrameHandler extends TextWebSocketHandler {
     private static final long PING_INTERVAL_NANOS = 10_000_000_000L;
     private static final int MAX_MISSED_PONGS = 3;
 
-    /** 契约 §5.4：人掉线后 30 秒把控制权交还 AGENT。 */
-    private static final long HUMAN_TAKEOVER_GRACE_SECONDS = 30;
+    /** 看门狗对账周期：秒级精度足够，250ms 一拍对被判"到点"的会话最多少交还 250ms。 */
+    private static final long WATCHDOG_TICK_MILLIS = 250;
 
     private final WsTicketStore tickets;
     private final com.minibrowser.server.m2.service.SessionService sessions;
     private final WsConnectionRegistry registry;
     private final WsFramePump pump;
     private final ObjectMapper json;
+    private final HumanControlWatchdog watchdog;
 
     /**
-     * 交接超时用的定时器。
+     * 交接看门狗 + 心跳异步发送共用的定时线程。
      *
      * <p>单独一个线程而不是塞进 {@code @Scheduled} 的节拍里：30 秒的窗口需要**秒级**精度，
-     * 而节拍任务被一次对象清理拖住时就对不上了。这个线程只做"到点了再看一眼"，不碰 IO。
+     * 而节拍任务被一次对象清理拖住时就对不上了。这个线程只做"对账/判定"，不碰 IO：
+     * 真正会阻塞的 socket 写（ping / 超时关闭）都丢给 {@link #heartbeatSender}，
+     * 慢客户端再卡也不会堵住看门狗和调度线程。
      */
     private final ScheduledExecutorService handoverTimer = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "m2-ws-handover");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /**
+     * 心跳发送池。**不是**直接在线程里写 socket：{@code sendMessage} 在慢客户端上会阻塞
+     * （TCP 窗口满），若在 {@code @Scheduled} 的单一调度线程上同步调用，一条慢连接就会把
+     * 所有连接的心跳、以及共用调度线程的对象清理等任务全部堵住（队头阻塞）。
+     * 每条连接同一时刻最多一个 ping 任务、一个关闭任务在途（由连接上的 CAS 标记保证），
+     * 所以队列长度天然有界（≤ 2 × 连接数）。
+     */
+    private final ExecutorService heartbeatSender = Executors.newFixedThreadPool(2, r -> {
+        Thread t = new Thread(r, "m2-ws-heartbeat");
         t.setDaemon(true);
         return t;
     });
@@ -74,12 +94,29 @@ public class WsFrameHandler extends TextWebSocketHandler {
                           com.minibrowser.server.m2.service.SessionService sessions,
                           WsConnectionRegistry registry,
                           WsFramePump pump,
-                          ObjectMapper json) {
+                          ObjectMapper json,
+                          BrowserSessionRepository sessionRepository) {
         this.tickets = tickets;
         this.sessions = sessions;
         this.registry = registry;
         this.pump = pump;
         this.json = json;
+        this.watchdog = new HumanControlWatchdog(sessions, registry, sessionRepository);
+        // 一旦控制权交给 HUMAN 就开始计时（哪怕当时没有任何 WS 连接）；
+        // 任何一条连接被真正移除（正常关闭/传输错误/心跳超时/发送失败）也通知看门狗。
+        registry.setHumanControlListener(watchdog::onHumanControl);
+        registry.setRemovedListener(watchdog::onConnectionRemoved);
+    }
+
+    @PostConstruct
+    void startWatchdog() {
+        handoverTimer.scheduleWithFixedDelay(() -> {
+            try {
+                watchdog.sweep();
+            } catch (RuntimeException ex) {
+                log.debug("M2 控制权看门狗对账异常: {}", ex.toString());
+            }
+        }, WATCHDOG_TICK_MILLIS, WATCHDOG_TICK_MILLIS, TimeUnit.MILLISECONDS);
     }
 
     // ------------------------------------------------------------------ 握手
@@ -138,6 +175,8 @@ public class WsFrameHandler extends TextWebSocketHandler {
             return;
         }
         raw.getAttributes().put(CONN_ATTR, conn);
+        // 观众回来了：取消该会话可能正在跑的"人掉线"计时（刷新页面不算掉线）
+        watchdog.onConnectionAdded(pathSessionId);
 
         // 5) hello 必须是第一帧（契约 §7.1）。先装好连接再发，否则这一帧会发给一个
         //    自己还不认识的会话（广播按 sessionId 找连接）。
@@ -171,11 +210,8 @@ public class WsFrameHandler extends TextWebSocketHandler {
         log.info("M2 会话 {} WS 连接关闭 code={}（剩 {} 条）",
                 conn.sessionId(), status.getCode(), registry.count(conn.sessionId()));
 
-        // 契约 §5.4：控制权在人手上、人掉线了 → 30 秒后交还 AGENT。
-        // 前提是"最后一条连接也没了"：人开着两个 tab，关掉一个不算掉线。
-        if (registry.count(conn.sessionId()) == 0) {
-            scheduleHumanHandover(conn.sessionId(), conn.projectId());
-        }
+        // 契约 §5.4 的 30 秒交还由 HumanControlWatchdog 统一对账：
+        // unregister 已经通过 removedListener 通知了它，这里不再单独起定时器。
     }
 
     @Override
@@ -184,6 +220,8 @@ public class WsFrameHandler extends TextWebSocketHandler {
         log.debug("M2 WS 传输错误（{}）: {}",
                 conn == null ? raw.getId() : conn.connectionId(), exception.toString());
         if (conn != null) {
+            // unregister 会通知看门狗：若观众清零且控制权仍在 HUMAN，30 秒后自动交还。
+            // 传输错误不安排 close（容器随后自己会关），但掉线计时照样启动。
             registry.unregister(conn);
         }
         // 不在这里 close：容器在传输错误之后自己会关。主动再 close 一次会抛
@@ -311,52 +349,51 @@ public class WsFrameHandler extends TextWebSocketHandler {
             if (conn.missedPongs() >= MAX_MISSED_PONGS) {
                 // 契约 §5.3：连续 3 次（30 秒）收不到 pong → 主动 close(1000) 并清理。
                 // 1000 而不是 1011：对客户端来说这不是错误，是"这条连接该走了"。
-                conn.close(WsCloseCode.NORMAL, "心跳超时：连续 3 次未收到 pong");
-                registry.unregister(conn);
+                // 慢客户端上 close 也可能阻塞，所以同样交给心跳发送池异步执行。
+                if (conn.tryScheduleTimeoutClose()) {
+                    submitHeartbeatTask(() -> {
+                        if (conn.missedPongs() < MAX_MISSED_PONGS) {
+                            // 排队期间 pong 又回来了：不关了
+                            conn.clearTimeoutCloseScheduled();
+                            return;
+                        }
+                        conn.close(WsCloseCode.NORMAL, "心跳超时：连续 3 次未收到 pong");
+                        registry.unregister(conn);
+                    });
+                }
                 continue;
             }
-            if (now - conn.lastPingAtNanos() >= PING_INTERVAL_NANOS) {
-                if (conn.sendText(ping)) {
-                    conn.markPingSent(now);
-                } else {
-                    registry.unregister(conn);
-                }
+            if (now - conn.lastPingAtNanos() >= PING_INTERVAL_NANOS && conn.trySchedulePing()) {
+                // ping 的 socket 写在发送池里做，不阻塞调度线程与其它连接的心跳；
+                // 每条连接同一时刻最多一个 ping 在途，顺序与旧实现一致（发出后才记 ping 时间）。
+                submitHeartbeatTask(() -> {
+                    try {
+                        if (conn.isClosed()) {
+                            registry.unregister(conn);
+                            return;
+                        }
+                        if (conn.sendText(ping)) {
+                            conn.markPingSent(System.nanoTime());
+                        } else {
+                            registry.unregister(conn);
+                        }
+                    } finally {
+                        conn.clearPingScheduled();
+                    }
+                });
             }
         }
     }
 
-    // ------------------------------------------------------------------ 控制权交接
-
-    /**
-     * 人掉线 30 秒后把控制权交还 AGENT。
-     *
-     * <p>为什么必须有这条：控制权在 HUMAN 手上时 {@code /act} 一律 409。人合上笔记本走了，
-     * 浏览器就永久卡在"有人在操作"上，AI 干等，直到 600 秒空闲回收把它整个杀掉——
-     * 也就是说一次"没关 tab"的代价是整个会话报废。30 秒是给"刷新页面"留的窗口，
-     * 不是给"去泡杯咖啡"留的（契约 §5.4 原话）。
-     *
-     * <p>为什么用定时器而不是节拍扫描：30 秒是**从断开那一刻**算的相对时间，
-     * 扫描要额外记"什么时候断的、之后有没有人再连上"，而定时器只需要在回调里再确认一次。
-     */
-    private void scheduleHumanHandover(String sessionId, String projectId) {
-        handoverTimer.schedule(() -> {
-            try {
-                // 二次确认：这 30 秒里可能又连上来了（用户刷新页面），那就什么都不该发生。
-                if (registry.count(sessionId) > 0) {
-                    return;
-                }
-                boolean released = sessions.releaseControlIfHuman(sessionId, projectId,
-                        "timeout_auto_release");
-                if (released) {
-                    log.info("M2 会话 {} 人已掉线 {}s，控制权交还 AGENT", sessionId,
-                            HUMAN_TAKEOVER_GRACE_SECONDS);
-                    pushControl(sessionId);
-                }
-            } catch (RuntimeException ex) {
-                log.debug("M2 会话 {} 控制权交接检查失败: {}", sessionId, ex.toString());
-            }
-        }, HUMAN_TAKEOVER_GRACE_SECONDS, TimeUnit.SECONDS);
+    private void submitHeartbeatTask(Runnable task) {
+        try {
+            heartbeatSender.execute(task);
+        } catch (RejectedExecutionException ex) {
+            log.debug("M2 WS 心跳发送池已关闭，忽略心跳任务");
+        }
     }
+
+    // ------------------------------------------------------------------ 控制权交接
 
     /** 推一条最新的 {@code control} 帧。前端靠它拿到新的 version，见 {@link WsDownlinkFrames.Control}。 */
     private void pushControl(String sessionId) {
@@ -456,5 +493,6 @@ public class WsFrameHandler extends TextWebSocketHandler {
     @PreDestroy
     void shutdown() {
         handoverTimer.shutdownNow();
+        heartbeatSender.shutdownNow();
     }
 }

@@ -48,7 +48,13 @@ public class RecordingRegistry {
      * 是空的、成本可忽略；而重启的场景下它正好把计数和最后一帧的偏移接上。
      * 两条路径走同一段代码，就不存在"恢复逻辑只有重启才会跑到、于是没人测过"的问题。
      */
-    public RecordingRecorder begin(String projectId, String sessionId, Instant startedAt, int fps) {
+    public synchronized RecordingRecorder begin(String projectId, String sessionId, Instant startedAt, int fps) {
+        // 同一会话若已有一个活着的 recorder（重复 begin / 恢复与新建撞车），先把它同步冻结，
+        // 否则旧对象的采帧任务还会继续写盘、继续记账，和新的计数分叉。
+        RecordingRecorder previous = active.remove(sessionId);
+        if (previous != null) {
+            previous.deactivate();
+        }
         RecordingRecorder recorder = new RecordingRecorder(sessionId, projectId, startedAt, fps);
         List<RecordingManifest.Frame> existing = frames(sessionId);
         if (!existing.isEmpty()) {
@@ -61,9 +67,12 @@ public class RecordingRegistry {
     }
 
     /** 停止接新帧。返回被摘下来的那个（可能为 null，比如进程重启过）。 */
-    public RecordingRecorder close(String sessionId) {
+    public synchronized RecordingRecorder close(String sessionId) {
         RecordingRecorder recorder = active.remove(sessionId);
         if (recorder != null) {
+            // deactivate() 是 synchronized 的：它会等在途那一帧"落盘 + 记账"的临界区结束才返回。
+            // 所以 close() 返回之后，这个会话不会再有新的帧写进对象存储——
+            // 调用方随后列目录得到的清单就是完整、稳定的快照。
             recorder.deactivate();
         }
         return recorder;
@@ -71,6 +80,17 @@ public class RecordingRegistry {
 
     public RecordingRecorder get(String sessionId) {
         return active.get(sessionId);
+    }
+
+    /**
+     * 收尾用：在同一个监视器临界区里"冻结并列出帧"。{@link #close} 返回时在途的那一帧
+     * 要么已经写完并记账（列目录必然看到），要么看到 active=false 放弃写入（永不落盘）；
+     * 同时与 {@link #begin} 互斥，不会出现"close 之后、列目录之前又有人 begin 了新录制"的窗口。
+     * 返回的列表就是这次收尾的完整时间轴快照。列目录失败时异常向上传播（不会返回空列表冒充 0 帧）。
+     */
+    public synchronized List<RecordingManifest.Frame> closeAndList(String sessionId) {
+        close(sessionId);
+        return frames(sessionId);
     }
 
     public Collection<RecordingRecorder> active() {
@@ -88,10 +108,13 @@ public class RecordingRegistry {
         try {
             keys = store.list(RecordingKeys.framePrefix(sessionId));
         } catch (RuntimeException e) {
-            // 列不出来按 0 帧处理，但要说清楚原因：否则"录像 0 帧"会被当成"没录"，
-            // 而真相是存储读不了。
-            log.warn("M2 会话 {} 列录像帧失败，按 0 帧继续: {}", sessionId, e.toString());
-            return List.of();
+            // 列不出来 ≠ 没有帧。旧实现吞掉异常返回空列表，结果收尾时写出一份 0 帧的 READY 清单，
+            // 把"存储暂时读不了"永久固化成了"这段录像什么都没录到"。
+            // 现在如实向上抛（运行时存储异常），由调用方决定是标 FAILED 还是把 500 交给接口层：
+            //   - RecordingService.finish 捕获后标 FAILED（不写 0 帧清单，也不让 stop 整体回滚）；
+            //   - /frames 分页与未收尾会话的时间轴查询让异常冒到 API 层变成 500，而不是骗人的空页。
+            log.warn("M2 会话 {} 列录像帧失败: {}", sessionId, e.toString());
+            throw e;
         }
         List<RecordingManifest.Frame> frames = new ArrayList<>(keys.size());
         for (String key : keys) {

@@ -14,6 +14,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.minibrowser.server.m2.api.ApiException;
 import com.minibrowser.server.m2.api.SessionDtos;
+import com.minibrowser.server.m2.domain.BrowserSessionRepository;
 import com.minibrowser.server.m2.service.SessionService;
 import com.minibrowser.server.m2.ws.WsCloseCode;
 import com.minibrowser.server.m2.ws.WsConnectionRegistry;
@@ -48,6 +49,7 @@ class WsHandshakeTest {
     private static final String PATH = "/ws/sessions/" + SESSION + "/frames";
 
     private SessionService sessions;
+    private BrowserSessionRepository sessionRepository;
     private WsTicketStore tickets;
     private WsConnectionRegistry registry;
     private WsFrameHandler handler;
@@ -57,11 +59,14 @@ class WsHandshakeTest {
     void setUp() {
         json = new ObjectMapper();
         sessions = mock(SessionService.class);
+        sessionRepository = mock(BrowserSessionRepository.class);
         tickets = new WsTicketStore(300);
         registry = new WsConnectionRegistry(json, 8);
         WsFramePump pump = mock(WsFramePump.class);
         when(pump.fps()).thenReturn(10);
-        handler = new WsFrameHandler(tickets, sessions, registry, pump, json);
+        // 看门狗（HUMAN 自动交还）只会在有 HUMAN 控制权的会话上干活；这里的 stub 都是 AGENT，
+        // 不需要仓库返回任何东西。@PostConstruct 在纯单测里不会执行，没有定时线程被启动。
+        handler = new WsFrameHandler(tickets, sessions, registry, pump, json, sessionRepository);
     }
 
     // ------------------------------------------------------------------ 握手
@@ -79,7 +84,7 @@ class WsHandshakeTest {
     @Test
     @DisplayName("同一张票用第二次：4401，且第二次不碰会话表")
     void reusedTicketClosesWith4401() {
-        String ticket = tickets.issue(SESSION, PROJECT);
+        String ticket = tickets.issue(SESSION, PROJECT, 1L);
         when(sessions.get(PROJECT, SESSION)).thenReturn(ready());
 
         WebSocketSession first = raw("c1", PATH, "ticket=" + ticket);
@@ -94,7 +99,7 @@ class WsHandshakeTest {
     @Test
     @DisplayName("票是真的但不是这个会话的：4401（换票重来），不是 4404（重建会话）")
     void ticketForAnotherSessionClosesWith4401() {
-        String ticket = tickets.issue("other-session", PROJECT);
+        String ticket = tickets.issue("other-session", PROJECT, 1L);
         WebSocketSession raw = raw("c1", PATH, "ticket=" + ticket);
 
         handler.afterConnectionEstablished(raw);
@@ -106,7 +111,7 @@ class WsHandshakeTest {
     @Test
     @DisplayName("会话不存在 / 已被空闲回收：4404——不要重连")
     void missingSessionClosesWith4404() {
-        String ticket = tickets.issue(SESSION, PROJECT);
+        String ticket = tickets.issue(SESSION, PROJECT, 1L);
         when(sessions.get(PROJECT, SESSION))
                 .thenThrow(new ApiException(404, "session-not-found", "会话不存在"));
         WebSocketSession raw = raw("c1", PATH, "ticket=" + ticket);
@@ -119,7 +124,7 @@ class WsHandshakeTest {
     @Test
     @DisplayName("会话不属于本票绑定的项目：4403——越权，退避重试也没用")
     void projectMismatchClosesWith4403() {
-        String ticket = tickets.issue(SESSION, "another-project");
+        String ticket = tickets.issue(SESSION, "another-project", 1L);
         when(sessions.get("another-project", SESSION))
                 .thenThrow(new ApiException(403, "project-mismatch", "不是你的"));
         WebSocketSession raw = raw("c1", PATH, "ticket=" + ticket);
@@ -132,7 +137,7 @@ class WsHandshakeTest {
     @Test
     @DisplayName("终态会话：1000 而不是 4401——4401 会让前端对着一个死会话无限换票重连")
     void terminalSessionClosesWith1000() {
-        String ticket = tickets.issue(SESSION, PROJECT);
+        String ticket = tickets.issue(SESSION, PROJECT, 1L);
         when(sessions.get(PROJECT, SESSION)).thenReturn(session("STOPPED"));
         WebSocketSession raw = raw("c1", PATH, "ticket=" + ticket);
 
@@ -145,7 +150,7 @@ class WsHandshakeTest {
     @DisplayName("第 9 条连接：4429，且前 8 条不受影响")
     void ninthConnectionClosesWith4429() {
         for (int i = 0; i < 8; i++) {
-            String ticket = tickets.issue(SESSION, PROJECT);
+            String ticket = tickets.issue(SESSION, PROJECT, 1L);
             when(sessions.get(PROJECT, SESSION)).thenReturn(ready());
             WebSocketSession raw = raw("c" + i, PATH, "ticket=" + ticket);
             handler.afterConnectionEstablished(raw);
@@ -153,7 +158,7 @@ class WsHandshakeTest {
         }
         assertThat(registry.count(SESSION)).isEqualTo(8);
 
-        String ninth = tickets.issue(SESSION, PROJECT);
+        String ninth = tickets.issue(SESSION, PROJECT, 1L);
         WebSocketSession raw = raw("c9", PATH, "ticket=" + ninth);
         handler.afterConnectionEstablished(raw);
 
@@ -164,7 +169,7 @@ class WsHandshakeTest {
     @Test
     @DisplayName("连上后的第一帧必须是 hello，带协议版本 / 视口 / fps / 控制权 / 状态")
     void firstFrameIsHello() throws Exception {
-        String ticket = tickets.issue(SESSION, PROJECT);
+        String ticket = tickets.issue(SESSION, PROJECT, 1L);
         when(sessions.get(PROJECT, SESSION)).thenReturn(ready());
         WebSocketSession raw = raw("c1", PATH, "ticket=" + ticket);
 
@@ -188,7 +193,7 @@ class WsHandshakeTest {
     @Test
     @DisplayName("input 版本不符：回 error(session-version-conflict)，并紧跟一条 control 帧")
     void staleInputSendsErrorAndControl() throws Exception {
-        String ticket = tickets.issue(SESSION, PROJECT);
+        String ticket = tickets.issue(SESSION, PROJECT, 1L);
         when(sessions.get(PROJECT, SESSION)).thenReturn(ready());
         WebSocketSession raw = raw("c1", PATH, "ticket=" + ticket);
         handler.afterConnectionEstablished(raw);
@@ -216,7 +221,7 @@ class WsHandshakeTest {
     @Test
     @DisplayName("input 缺 event / 缺 version：invalid-argument，且**不断开连接**")
     void malformedInputIsRejectedWithoutClosing() throws Exception {
-        String ticket = tickets.issue(SESSION, PROJECT);
+        String ticket = tickets.issue(SESSION, PROJECT, 1L);
         when(sessions.get(PROJECT, SESSION)).thenReturn(ready());
         WebSocketSession raw = raw("c1", PATH, "ticket=" + ticket);
         handler.afterConnectionEstablished(raw);
@@ -235,7 +240,7 @@ class WsHandshakeTest {
     @Test
     @DisplayName("未知 type：静默忽略，不回 error 不断开（前向兼容的唯一保障）")
     void unknownFrameTypeIsIgnored() throws Exception {
-        String ticket = tickets.issue(SESSION, PROJECT);
+        String ticket = tickets.issue(SESSION, PROJECT, 1L);
         when(sessions.get(PROJECT, SESSION)).thenReturn(ready());
         WebSocketSession raw = raw("c1", PATH, "ticket=" + ticket);
         handler.afterConnectionEstablished(raw);

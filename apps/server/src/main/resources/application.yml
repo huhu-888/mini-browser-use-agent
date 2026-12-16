@@ -40,11 +40,12 @@ management:
 # 敏感信息只从环境变量读，绝不写进仓库（契约 C1）
 app:
   security:
-    # HS256 硬要求：密钥不少于 256 bit（32 字节）。原来的 22 字节串一构造 SecretKey
-    # 就抛 KeyLengthException。这里的默认值刻意写成一眼能看出是占位的串（≥32 字节），
-    # 只为本机免配启动；容器里由 deploy/docker-compose.yml 用 ${JWT_SECRET:?...} 强制必填，
-    # 漏配直接起不来，不会拿占位串一直跑。
-    jwt-secret: ${JWT_SECRET:dev-only-placeholder-at-least-32-bytes}
+    # HS256 硬要求：密钥不少于 256 bit（32 字节）。JWT_SECRET 没有默认值：
+    # 以前这里兜底的是一个提交在仓库里的占位串，任何人都能拿它伪造任意用户的令牌。
+    # 现在漏配时 JwtConfig 在启动那一刻抛 IllegalStateException 并提示设置 JWT_SECRET；
+    # 空串、少于 32 字节、或仍是旧占位串 dev-only-placeholder* 同样启动失败。
+    # 测试环境由 apps/server/src/test/resources/application.properties 提供测试专用密钥。
+    jwt-secret: ${JWT_SECRET:}
     # 服务间令牌（契约 securitySchemes.serviceAuth，独立请求头 X-Service-Token）。
     # server 与 browser-worker 必须同值；M2 的 POST /storage-refs/redeem 也读它。
     # 未配置时 @Order(1) 服务链拒绝一切服务请求（401），不会退化成放行。
@@ -143,3 +144,20 @@ app:
     # M4 只穿过已冻结的 HTTP 契约读取 C2/C3，不 import 其他模块的 Service/Entity。
     # 默认指向本机同一个 server；接入网关后只改环境变量 M4_CONTRACT_BASE_URL。
     contract-base-url: ${M4_CONTRACT_BASE_URL:http://localhost:8080/api}
+  # M3 任务主链路（Agent 运行循环）。跨模块只走 HTTP：M3 -> M2/M6 契约与模型服务。
+  m3:
+    contract-base-url: ${M3_CONTRACT_BASE_URL:http://localhost:8080/api}
+    max-concurrent-runs: ${M3_MAX_CONCURRENT_RUNS:4}
+    queue-capacity: ${M3_QUEUE_CAPACITY:20}
+    default-max-steps: ${M3_DEFAULT_MAX_STEPS:30}
+    default-deadline-seconds: ${M3_DEFAULT_DEADLINE_SECONDS:600}
+    default-budget-tokens: ${M3_DEFAULT_BUDGET_TOKENS:200000}
+    evidence-retention-days: ${M3_EVIDENCE_RETENTION_DAYS:30}
+    llm-scope-timeout-ms: ${M3_LLM_SCOPE_TIMEOUT_MS:120000}
+    deadline-scan-interval-ms: ${M3_DEADLINE_SCAN_INTERVAL_MS:5000}
+    max-rejects: ${M3_MAX_REJECTS:2}
+    model:
+      base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
+      api-key: ${DEEPSEEK_API_KEY:}
+      name: ${DEEPSEEK_MODEL:deepseek-chat}
+      max-retries: ${DEEPSEEK_MAX_RETRIES:3}

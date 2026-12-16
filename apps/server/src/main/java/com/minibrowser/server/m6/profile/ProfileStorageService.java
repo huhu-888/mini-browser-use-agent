@@ -3,8 +3,15 @@ package com.minibrowser.server.m6.profile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.minibrowser.server.m2.api.ApiException;
 import com.minibrowser.server.m2.storage.ObjectStore;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -30,6 +37,10 @@ import java.util.regex.Pattern;
 @Service
 public class ProfileStorageService {
 
+    private static final Logger log = LoggerFactory.getLogger(ProfileStorageService.class);
+
+    /** profileRef 的固定前缀：{@code prf_<profileId>@v<version>}。 */
+    static final String PROFILE_REF_PREFIX = "prf_";
     private static final String OBJECT_CONTENT_TYPE = "application/octet-stream";
     private static final Pattern PROFILE_REF =
             Pattern.compile("^prf_(prof_[A-Za-z0-9_]+)@v([1-9][0-9]*)$");
@@ -45,6 +56,7 @@ public class ProfileStorageService {
     private final ProfileRefBackend refBackend;
     private final ProfileKeyRegistry keyRegistry;
     private final ProfileLoadBindingRepository bindings;
+    private final TransactionTemplate transactions;
     private final SecureRandom secureRandom = new SecureRandom();
 
     public ProfileStorageService(
@@ -52,12 +64,14 @@ public class ProfileStorageService {
             ObjectStore objectStore,
             ProfileRefBackend refBackend,
             ProfileKeyRegistry keyRegistry,
-            ProfileLoadBindingRepository bindings) {
+            ProfileLoadBindingRepository bindings,
+            PlatformTransactionManager transactionManager) {
         this.repo = repo;
         this.objectStore = objectStore;
         this.refBackend = refBackend;
         this.keyRegistry = keyRegistry;
         this.bindings = bindings;
+        this.transactions = new TransactionTemplate(transactionManager);
     }
 
     /**
@@ -95,14 +109,20 @@ public class ProfileStorageService {
         }
 
         int newVersion = p.getCurrentVersion() + 1;
-        String profileRef = "prf_" + p.getId() + "@v" + newVersion;
+        String profileRef = PROFILE_REF_PREFIX + p.getId() + "@v" + newVersion;
         // 先落对象。key 单段，和 M2 ProfileCipherStore#keyOf 同构。
         objectStore.putAt(objectKey(p.getId(), newVersion), cipher, OBJECT_CONTENT_TYPE);
 
         Instant now = Instant.now();
+        // 新版本取代了旧版本对象：旧版本密文从此刻起再保留 30 天供审计/回滚核对，
+        // 到期后由 janitor 回收；retentionUntil 只允许延后，不允许缩短。
+        Instant retentionUntil = now.plus(ProfileService.RETENTION_AFTER_DELETE);
+        if (p.getRetentionUntil() != null && p.getRetentionUntil().isAfter(retentionUntil)) {
+            retentionUntil = p.getRetentionUntil();
+        }
         int updated = repo.casUpdateStorage(
                 p.getId(), p.getCurrentVersion(), req.keyVersion(),
-                ProfileStatus.UNVERIFIED, profileRef, now);
+                ProfileStatus.UNVERIFIED, profileRef, now, retentionUntil);
         if (updated == 0) {
             // 正常情况下行锁已经排除了并发；仍保留兜底，区分墓碑与版本竞争。
             ProfileEntity latest = repo.findById(p.getId())
@@ -121,10 +141,46 @@ public class ProfileStorageService {
     /**
      * POST /profiles/load。只对 VALID（run）/ UNVERIFIED（verify）等允许态签发
      * 短期 storageRef；同一 (sessionId, profileRef, purpose) 复用仍然 active 的 ref。
+     *
+     * <p>并发安全由两层保证：
+     * <ol>
+     *   <li>每次尝试都在独立事务里先对 profile 行加悲观写锁（{@code findWithLockById}），
+     *       同一档案的 load / update / delete / observe 由此串行；</li>
+     *   <li>若数据库仍因并发插入同一 (sessionId, profileRef, purpose) 绑定而报唯一约束冲突，
+     *       本事务已回滚（在途 ref 由回滚同步钩子吊销），这里用全新事务重试一次：
+     *       重试会读到胜出事务已提交的绑定，从而幂等返回同一个 active ref，而不是 500。
+     *       重试仍冲突时转成契约内的 409 problem+json。</li>
+     * </ol>
+     * 签发 ref 后任何一步失败（含事务提交失败/回滚）都会调用 {@link #revokeRefQuietly}
+     * 吊销刚签发的 ref，不会在 Redis/内存后端留下无人引用的孤儿 ref。
      */
-    @Transactional
     public ProfileDtos.StorageRefResponse load(String projectId, JsonNode body) {
         LoadReq req = parseLoad(body);
+        try {
+            return transactions.execute(status -> loadOnce(projectId, req));
+        } catch (DataIntegrityViolationException concurrentInsert) {
+            try {
+                // 新事务：此时胜出者已提交，loadOnce 会命中已有绑定并复用其 active ref。
+                return transactions.execute(status -> loadOnce(projectId, req));
+            } catch (DataIntegrityViolationException stillConflicting) {
+                ProfileEntity latest = repo.findById(req.profileId()).orElse(null);
+                if (latest == null) {
+                    throw stillConflicting;
+                }
+                if (latest.isDeleted()) {
+                    throw new ApiException(410, "profile-deleted", "Profile 已删除");
+                }
+                if (!projectId.equals(latest.getProjectId())) {
+                    throw new ApiException(403, "project-mismatch", "Profile 不属于当前项目");
+                }
+                throw conflict("profile-version-conflict",
+                        "并发签发 storageRef 冲突，请重试", latest, req.version());
+            }
+        }
+    }
+
+    /** 在已开启的事务中执行一次 load 尝试；失败时抛出异常让事务回滚。 */
+    private ProfileDtos.StorageRefResponse loadOnce(String projectId, LoadReq req) {
         ProfileEntity p = requireOwnedLocked(projectId, req.profileId());
         if (p.getCurrentVersion() != req.version()) {
             throw conflict("profile-version-conflict",
@@ -167,7 +223,12 @@ public class ProfileStorageService {
             binding.setStorageRef(issued.ref());
             binding.setExpiresAt(issued.expiresAt());
             binding.setUpdatedAt(now);
-            bindings.save(binding);
+            try {
+                bindings.saveAndFlush(binding);
+            } catch (RuntimeException e) {
+                revokeRefQuietly(issued.ref());
+                throw e;
+            }
             return response(p, issued.ref(), issued.expiresAt());
         }
 
@@ -180,56 +241,37 @@ public class ProfileStorageService {
         created.setExpiresAt(issued.expiresAt());
         created.setCreatedAt(now);
         created.setUpdatedAt(now);
-        bindings.save(created);
+        try {
+            // 立即 flush，把唯一约束冲突暴露在本事务回调内（外层才能在新事务里重试）。
+            bindings.saveAndFlush(created);
+        } catch (RuntimeException e) {
+            revokeRefQuietly(issued.ref());
+            throw e;
+        }
         return response(p, issued.ref(), issued.expiresAt());
     }
 
     /**
      * POST /profiles/{profileId}/verify（契约无请求体）。
      *
-     * <p>当前进程没有 M2 浏览器探测回调，所以用“当前版本密文对象是否可读”作确定性
-     * 探测证据：有密文视为 LOGGED_IN；无密文且仍为 UNVERIFIED 视为 UNKNOWN；其余视为
-     * LOGIN_REQUIRED。真实登录态探测由 M2/M3 的验证会话说到底仍要落到这份密文上。
+     * <p>诚实性约定：server 侧目前没有任何真实的登录态探测通道——密文对象存在只说明
+     * 客户端上传过密文，不能证明该档案在目标站点仍处于登录态。因此这里<b>不再</b>
+     * 把"密文可读"当作 LOGGED_IN 证据，也不改写 status / lastVerifiedAt / lastUsedAt，
+     * 统一返回契约枚举里的 {@code UNKNOWN} 加当前真实 status。
      *
-     * <p>TODO(M6-C5): 一期口径只检查密文存在，不等于验证了真实登录态；这会导致
-     * “上传密文即可进入 VALID / run”。待 M2/M3 验证会话落地后接入真实探测结果，
-     * 周报中必须注明该已知缺口，不能当作 C5 验证能力已完整交付。
+     * <p>状态迁移只接受真实验证会话回报的当前版本观测：M3 通过
+     * {@code POST /profiles/{profileId}/observations}（X-Service-Token）上报
+     * LOGGED_IN / LOGIN_REQUIRED，由 ProfileObservationService 推进 VALID / EXPIRED。
+     * 在验证通道接入本方法之前，调用 verify 不会让 UNVERIFIED 变成 VALID。
      */
     @Transactional
     public ProfileDtos.VerifyProfileResult verify(String projectId, String profileId) {
         long started = System.nanoTime();
         ProfileEntity p = requireOwnedLocked(projectId, profileId);
-        byte[] cipher = objectStore.read(objectKey(p.getId(), p.getCurrentVersion()));
-
-        String result;
-        ProfileStatus newStatus = p.getStatus();
-        if (cipher != null) {
-            if (p.getStatus() == ProfileStatus.EXPIRED || p.getStatus() == ProfileStatus.LOGGED_OUT) {
-                result = "LOGIN_REQUIRED";
-                newStatus = ProfileStatus.EXPIRED;
-            } else {
-                result = "LOGGED_IN";
-                newStatus = ProfileStatus.VALID;
-            }
-        } else if (p.getStatus() == ProfileStatus.UNVERIFIED) {
-            result = "UNKNOWN";
-            newStatus = ProfileStatus.UNVERIFIED;
-        } else {
-            result = "LOGIN_REQUIRED";
-            newStatus = ProfileStatus.EXPIRED;
-        }
-
         Instant now = Instant.now();
-        if (!"UNKNOWN".equals(result)) {
-            p.setStatus(newStatus);
-            p.setLastVerifiedAt(now);
-            p.setLastUsedAt(now);
-            p.setUpdatedAt(now);
-            repo.save(p);
-        }
         long latencyMs = Math.max(0L, (System.nanoTime() - started) / 1_000_000L);
         return new ProfileDtos.VerifyProfileResult(
-                p.getId(), p.getCurrentVersion(), result, newStatus.name(),
+                p.getId(), p.getCurrentVersion(), "UNKNOWN", p.getStatus().name(),
                 now.toEpochMilli(), latencyMs);
     }
 
@@ -240,7 +282,28 @@ public class ProfileStorageService {
         String ref = "srf_" + HexFormat.of().formatHex(random);
         refBackend.putRef(ref, p.getId(), p.getCurrentVersion(), p.getKeyVersion(),
                 expiresAt.toEpochMilli());
+        // 事务回滚（含提交阶段失败）时吊销刚签发的 ref：ref 存在 Redis/内存里，
+        // 不随数据库回滚消失，必须显式清理，否则留下无绑定可查的孤儿 ref。
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status != TransactionSynchronization.STATUS_COMMITTED) {
+                        revokeRefQuietly(ref);
+                    }
+                }
+            });
+        }
         return new Issued(ref, expiresAt);
+    }
+
+    /** 尽力吊销 ref：清理失败只记日志，不覆盖原始异常。 */
+    private void revokeRefQuietly(String ref) {
+        try {
+            refBackend.revokeRef(ref);
+        } catch (RuntimeException e) {
+            log.warn("吊销 storageRef {} 失败（将由 TTL 兜底过期）: {}", ref, e.toString());
+        }
     }
 
     private ProfileDtos.StorageRefResponse response(

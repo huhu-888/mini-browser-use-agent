@@ -9,20 +9,29 @@ import com.microsoft.playwright.BrowserType;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.PlaywrightException;
+import com.microsoft.playwright.Route;
 import com.microsoft.playwright.options.ScreenshotType;
+import com.microsoft.playwright.options.ServiceWorkerPolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 真正的浏览器会话管理：一个 sessionId 一个 Chromium 进程。
@@ -32,6 +41,19 @@ import java.util.concurrent.TimeoutException;
  * （官方文档写得很清楚，但踩过的都知道报错信息很隐晦）。server 是并发的——
  * 观察、动作、截图可能同时打过来，直接调就会偶发 {@code Object doesn't exist}。
  * 用一个单线程池把该会话的所有操作串起来，是这个问题最省事的正解。
+ *
+ * <p>**生命周期与资源回收（H1/H2）**：
+ * <ul>
+ *   <li>注册用 {@link ConcurrentHashMap#compute} 原子完成，重复 start 拿到的是同一个会话
+ *       和同一个 init Future；失败清理用 {@code remove(key, value)}，不会误删并发启动的新会话。</li>
+ *   <li>所有 {@code Future.get} 超时都会 {@code cancel(true)}，不把排队/后台任务留在会话线程上。</li>
+ *   <li>关闭时先标记 closing/open=false 拒绝新请求，再把关闭任务排进会话线程执行；
+ *       等不到时中断卡住的任务并继续等，仍不行才做最后兜底释放，随后 shutdown/awaitTermination
+ *       停掉执行器，不留下 Chromium 子进程。</li>
+ *   <li>会话级导航白名单在 context 上安装通配路由（拦截全部请求），对每一跳请求（含重定向、
+ *       子资源、iframe、popup）按 host 放行/abort；navigate 和动作结束后再校验最终落地 URL，
+ *       越界就拉回 about:blank 并返回失败。</li>
+ * </ul>
  *
  * <p>**已知边界（一期接受，Week2 再说）**：
  * <ul>
@@ -48,6 +70,20 @@ public class BrowserSessionService {
 
     private static final Logger log = LoggerFactory.getLogger(BrowserSessionService.class);
 
+    private static final long START_TIMEOUT_SECONDS = 20;
+    private static final long SCREENSHOT_TIMEOUT_SECONDS = 10;
+    private static final long OBSERVE_TIMEOUT_SECONDS = 30;
+    private static final long ACT_TIMEOUT_SECONDS = 45;
+    private static final long INPUT_TIMEOUT_SECONDS = 5;
+    private static final long URL_TIMEOUT_SECONDS = 5;
+    private static final long NAVIGATE_TIMEOUT_SECONDS = 30;
+    private static final double NAVIGATE_TIMEOUT_MS = 15_000;
+    private static final double BLANK_RESET_TIMEOUT_MS = 3_000;
+    private static final long CLOSE_WAIT_SECONDS = 10;
+    private static final long CLOSE_RETRY_SECONDS = 5;
+    private static final long CLOSE_JOIN_SECONDS = 2;
+    private static final int START_MAX_ATTEMPTS = 3;
+
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
     private final boolean headless;
     private final StorageRefClient refClient;
@@ -61,36 +97,90 @@ public class BrowserSessionService {
         this.cipher = cipher;
     }
 
+    /** 兼容旧调用点：不传白名单等同于不限（匿名/无限制会话行为保持不变）。 */
+    public String start(String sessionId, int width, int height, String storageRef) {
+        return start(sessionId, width, height, storageRef, null);
+    }
+
     /**
      * 起一个会话的浏览器。
      *
-     * @param storageRef C5 签发的一次性登录态凭据；**为空表示匿名会话**，此时
-     *                   既不兑换也不注入，行为与本参数上线前完全一致。
-     *                   非空时兑换失败一律抛 {@link IllegalStateException}（→ 503），
-     *                   **绝不降级成匿名浏览器**：降级会让调用方以为拿到了已登录会话，
-     *                   实际跑起来是未登录，症状要等到目标站点把人踢出去才暴露。
+     * @param storageRef     C5 签发的一次性登录态凭据；**为空表示匿名会话**，此时
+     *                       既不兑换也不注入，行为与本参数上线前完全一致。
+     *                       非空时兑换失败一律抛 {@link IllegalStateException}（→ 503），
+     *                       **绝不降级成匿名浏览器**：降级会让调用方以为拿到了已登录会话，
+     *                       实际跑起来是未登录，症状要等到目标站点把人踢出去才暴露。
+     * @param allowedDomains 会话级导航白名单（域名后缀匹配，规则与 server 的 domainAllowed 一致）。
+     *                       null 或空列表表示不限；非空但没有任何有效条目（如哨兵 [" "]）表示全部拒绝。
+     *                       只在启动时确定，之后不可变更。
      */
-    public String start(String sessionId, int width, int height, String storageRef) {
-        if (sessions.containsKey(sessionId)) {
-            // 幂等：同一个 sessionId 重复 start 直接返回，不新开一个浏览器。
-            // 不这么做的话，server 侧一次重试就会漏一个无人回收的 Chromium。
-            return sessionId;
+    public String start(String sessionId, int width, int height, String storageRef,
+                        List<String> allowedDomains) {
+        if (sessionId == null || sessionId.isBlank()) {
+            throw new IllegalArgumentException("sessionId 不能为空");
         }
-        Session session = new Session(sessionId, width, height, headless, storageRef, refClient, cipher);
-        sessions.put(sessionId, session);
-        try {
-            session.submit(() -> {
-                session.init();
-                return null;
-            }).get(20, TimeUnit.SECONDS);
-        } catch (Exception e) {
-            sessions.remove(sessionId);
+        NavigationPolicy policy = NavigationPolicy.from(allowedDomains);
+        IllegalStateException lastFailure = null;
+        for (int attempt = 0; attempt < START_MAX_ATTEMPTS; attempt++) {
+            // compute 原子地完成"检查不存在 → 创建 Session → 提交 init 任务 → 发布到 map"，
+            // 并发 start 同一 sessionId 时只有一个 Session 被创建，其余调用方拿到同一个实例并等待同一个 init Future。
+            Session session = sessions.compute(sessionId, (id, current) -> {
+                if (current != null) {
+                    return current;
+                }
+                Session fresh = new Session(id, width, height, headless, storageRef, refClient, cipher, policy);
+                fresh.initFuture = fresh.submit(() -> {
+                    fresh.init();
+                    return null;
+                });
+                return fresh;
+            });
+            try {
+                awaitSessionInit(session);
+            } catch (Exception e) {
+                // 启动失败：只清理自己拿到的那一份，remove(key, value) 不会误删并发启动出来的新会话。
+                sessions.remove(sessionId, session);
+                session.closeQuietly();
+                Throwable cause = unwrap(e);
+                throw new IllegalStateException("启动 Chromium 失败: " + failureMessage(e), cause);
+            }
+            if (session.isOpen()) {
+                log.info("worker 已启动会话 {} ({}x{}){}", sessionId, width, height,
+                        storageRef == null || storageRef.isBlank() ? "（匿名）" : "（已注入登录态）");
+                return sessionId;
+            }
+            // init 正常返回，但会话在启动完成的瞬间被并发 stop 关掉了：清掉这一份，重建一次。
+            sessions.remove(sessionId, session);
             session.closeQuietly();
-            throw new IllegalStateException("启动 Chromium 失败: " + e.getMessage(), e);
+            lastFailure = new IllegalStateException("启动 Chromium 失败: 会话在启动完成前已被关闭");
         }
-        log.info("worker 已启动会话 {} ({}x{}){}", sessionId, width, height,
-                storageRef == null || storageRef.isBlank() ? "（匿名）" : "（已注入登录态）");
-        return sessionId;
+        throw lastFailure == null
+                ? new IllegalStateException("启动 Chromium 失败: 重试多次仍未完成")
+                : lastFailure;
+    }
+
+    private static void awaitSessionInit(Session session) throws Exception {
+        awaitCancellingOnTimeout(session.initFuture, START_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+    }
+
+    /**
+     * 等待一个 Future，超时或调用线程被中断时取消它（{@code mayInterruptIfRunning=true}）。
+     *
+     * <p>不 cancel 的话，超时只是"调用方不等了"，任务仍在会话线程上继续跑——既占着线程，
+     * 又可能和下一次请求并发改页面；排队中的任务还会在之后悄悄执行。
+     */
+    static <T> T awaitCancellingOnTimeout(Future<T> future, long timeout, TimeUnit unit)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        try {
+            return future.get(timeout, unit);
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            throw e;
+        } catch (InterruptedException e) {
+            future.cancel(true);
+            Thread.currentThread().interrupt();
+            throw e;
+        }
     }
 
     public boolean exists(String sessionId) {
@@ -110,11 +200,13 @@ public class BrowserSessionService {
     public byte[] screenshot(String sessionId, int quality) {
         Session s = require(sessionId);
         try {
-            return s.submit(() -> s.page.screenshot(new Page.ScreenshotOptions()
-                    .setType(ScreenshotType.JPEG)
-                    .setQuality(quality))).get(10, TimeUnit.SECONDS);
+            return s.call(SCREENSHOT_TIMEOUT_SECONDS, TimeUnit.SECONDS, () -> s.page.screenshot(
+                    new Page.ScreenshotOptions()
+                            .setType(ScreenshotType.JPEG)
+                            .setQuality(quality)
+                            .setTimeout(SCREENSHOT_TIMEOUT_SECONDS * 1000)));
         } catch (Exception e) {
-            throw new IllegalStateException("截图失败: " + e.getMessage(), e);
+            throw new IllegalStateException("截图失败: " + failureMessage(e), unwrap(e));
         }
     }
 
@@ -135,13 +227,14 @@ public class BrowserSessionService {
     public Snapshot observe(String sessionId, int quality, int maxNodes, String observationId) {
         Session s = require(sessionId);
         try {
-            return s.submit(() -> {
+            return s.call(OBSERVE_TIMEOUT_SECONDS, TimeUnit.SECONDS, () -> {
                 PageProbe.Probe probe = PageProbe.probe(s.page, maxNodes, observationId);
                 byte[] jpeg = null;
                 try {
                     jpeg = s.page.screenshot(new Page.ScreenshotOptions()
                             .setType(ScreenshotType.JPEG)
-                            .setQuality(quality));
+                            .setQuality(quality)
+                            .setTimeout(SCREENSHOT_TIMEOUT_SECONDS * 1000));
                 } catch (RuntimeException e) {
                     log.debug("会话 {} 截图失败，按无图继续: {}", sessionId, e.toString());
                 }
@@ -149,11 +242,9 @@ public class BrowserSessionService {
                 // 放到别的线程判断就会出现"probe 刚写完、act 读到旧 id"的窗口。
                 s.lastObservationId = observationId;
                 return new Snapshot(probe, jpeg);
-            }).get(30, TimeUnit.SECONDS);
-        } catch (SessionNotFound e) {
-            throw e;
+            });
         } catch (Exception e) {
-            throw new IllegalStateException("观察失败: " + e.getMessage(), e);
+            throw new IllegalStateException("观察失败: " + failureMessage(e), unwrap(e));
         }
     }
 
@@ -168,22 +259,20 @@ public class BrowserSessionService {
     public PageAction.Outcome act(String sessionId, PageAction.Command cmd) {
         Session s = require(sessionId);
         try {
-            return s.submit(() -> {
+            return s.call(ACT_TIMEOUT_SECONDS, TimeUnit.SECONDS, () -> {
                 if (s.lastObservationId == null || !s.lastObservationId.equals(cmd.observationId())) {
                     throw new StaleObservation(sessionId);
                 }
-                return PageAction.run(s.page, cmd);
-            }).get(45, TimeUnit.SECONDS);
-        } catch (SessionNotFound e) {
-            throw e;
-        } catch (java.util.concurrent.ExecutionException e) {
+                return PageAction.run(s.page, cmd, s.policy);
+            });
+        } catch (ExecutionException e) {
             Throwable cause = e.getCause();
             if (cause instanceof StaleObservation stale) {
                 throw stale;
             }
-            throw new IllegalStateException("执行动作失败: " + (cause == null ? e : cause.getMessage()), cause);
+            throw new IllegalStateException("执行动作失败: " + failureMessage(cause), cause);
         } catch (Exception e) {
-            throw new IllegalStateException("执行动作失败: " + e.getMessage(), e);
+            throw new IllegalStateException("执行动作失败: " + failureMessage(e), unwrap(e));
         }
     }
 
@@ -202,22 +291,31 @@ public class BrowserSessionService {
      *
      * <p>超时 5 秒：这条线程上可能正压着一次 act（最长几十秒）。真排到队尾时，
      * 与其让人攥着鼠标干等，不如明确失败——所以超时值给得比 act 短得多。
+     * 超时会取消排队中的输入任务，不会在之后突然落到页面上。
      */
     public void input(String sessionId, PageInput.Command cmd) {
         Session s = require(sessionId);
         try {
-            s.submit(() -> {
+            s.call(INPUT_TIMEOUT_SECONDS, TimeUnit.SECONDS, () -> {
                 PageInput.apply(s.page, cmd);
                 return null;
-            }).get(5, TimeUnit.SECONDS);
-        } catch (SessionNotFound e) {
-            throw e;
-        } catch (java.util.concurrent.TimeoutException e) {
+            });
+        } catch (TimeoutException e) {
             // 会话线程被别的东西占着（多半是一次还没跑完的 act）。单独一类，因为
             // server 侧对它的处置不该是"重置输入状态"，而只是"这次没赶上"。
             throw new IllegalStateException("会话线程被占用，这条输入没能赶在 5s 内执行", e);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IllegalArgumentException invalid) {
+                // 参数校验失败是客户端问题（400 invalid-argument），不能被吞成 503。
+                throw invalid;
+            }
+            throw new IllegalStateException("执行人工输入失败: " + failureMessage(cause), cause);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("执行人工输入失败: 被中断", e);
         } catch (Exception e) {
-            throw new IllegalStateException("执行人工输入失败: " + e.getMessage(), e);
+            throw new IllegalStateException("执行人工输入失败: " + failureMessage(e), unwrap(e));
         }
     }
 
@@ -225,24 +323,93 @@ public class BrowserSessionService {
     public record Snapshot(PageProbe.Probe probe, byte[] jpeg) {
     }
 
+    /** 内部导航的结果。policy 拦截时 ok=false + error/reason，页面已阻止/回到空白页。 */
+    public record NavigateOutcome(boolean ok, String url, String error, String reason) {
+        static NavigateOutcome success(String url) {
+            return new NavigateOutcome(true, url, null, null);
+        }
+
+        static NavigateOutcome blocked(String url, String reason) {
+            return new NavigateOutcome(false, url, PageAction.NAVIGATION_BLOCKED, reason);
+        }
+    }
+
     public String currentUrl(String sessionId) {
         Session s = require(sessionId);
         try {
-            return s.submit(() -> s.page.url()).get(5, TimeUnit.SECONDS);
+            return s.call(URL_TIMEOUT_SECONDS, TimeUnit.SECONDS, () -> s.page.url());
         } catch (Exception e) {
             return null;
         }
     }
 
-    public void navigate(String sessionId, String url) {
+    /**
+     * 内部导航（observation 之前先让页面到目标地址）。
+     *
+     * <p>白名单会话里：先预检目标，越界直接返回 ok=false；首跳合法但被重定向到未授权域名时，
+     * context.route 会 abort 后续跳、Playwright 报 ERR_BLOCKED_BY_CLIENT，这里翻译成
+     * ok=false + NAVIGATION_BLOCKED；最后对页面真实落地 URL 再做一次检查，越界就拉回 about:blank。
+     * 不越界的导航行为与之前一致（返回 ok=true 与落地 URL）。
+     */
+    public NavigateOutcome navigate(String sessionId, String url) {
         Session s = require(sessionId);
+        if (!s.policy.isAllowed(url)) {
+            String host = NavigationPolicy.hostOf(url);
+            String reason = "目标域名 " + String.valueOf(host)
+                    + " 不在本会话的 allowedDomains 白名单里，导航被拒";
+            return NavigateOutcome.blocked(safeUrl(s), reason);
+        }
         try {
-            s.submit(() -> {
-                s.page.navigate(url);
-                return null;
-            }).get(30, TimeUnit.SECONDS);
+            return s.call(NAVIGATE_TIMEOUT_SECONDS, TimeUnit.SECONDS, () -> {
+                try {
+                    s.page.navigate(url, new Page.NavigateOptions().setTimeout(NAVIGATE_TIMEOUT_MS));
+                } catch (PlaywrightException e) {
+                    String msg = e.getMessage();
+                    if (msg != null && (msg.contains("ERR_BLOCKED_BY_CLIENT")
+                            || msg.contains("ERR_BLOCKED_BY_RESPONSE"))) {
+                        if (!s.policy.isAllowedPageUrl(s.page.url())) {
+                            quarantine(s);
+                        }
+                        return NavigateOutcome.blocked(safeUrl(s),
+                                "导航被白名单策略拦截：目标或重定向地址不在本会话的 allowedDomains 白名单里");
+                    }
+                    throw e;
+                }
+                String landed = s.page.url();
+                if (!s.policy.isAllowedPageUrl(landed)) {
+                    // 纵深防御：route 理应已在网络层挡住；万一仍落地到越界地址，立即阻止并回到空白页。
+                    log.warn("会话 {} 导航落地页越界（host={}），已阻止并重置为 about:blank",
+                            sessionId, NavigationPolicy.hostOf(landed));
+                    quarantine(s);
+                    return NavigateOutcome.blocked(safeUrl(s),
+                            "目标地址不在本会话的 allowedDomains 白名单里，导航被拒，页面已重置为空白页");
+                }
+                return NavigateOutcome.success(landed);
+            });
+        } catch (TimeoutException e) {
+            throw new IllegalStateException("导航失败: 导航在 " + NAVIGATE_TIMEOUT_SECONDS
+                    + "s 内未完成，已取消任务", e);
+        } catch (ExecutionException e) {
+            throw new IllegalStateException("导航失败: " + failureMessage(e.getCause()), e.getCause());
         } catch (Exception e) {
-            throw new IllegalStateException("导航失败: " + e.getMessage(), e);
+            throw new IllegalStateException("导航失败: " + failureMessage(e), unwrap(e));
+        }
+    }
+
+    private static void quarantine(Session s) {
+        s.lastObservationId = null;
+        try {
+            s.page.navigate("about:blank", new Page.NavigateOptions().setTimeout(BLANK_RESET_TIMEOUT_MS));
+        } catch (RuntimeException e) {
+            log.warn("会话 {} 的越界页面重置为 about:blank 失败: {}", s.sessionId, brief(e.getMessage()));
+        }
+    }
+
+    private static String safeUrl(Session s) {
+        try {
+            return s.page == null ? null : s.page.url();
+        } catch (RuntimeException e) {
+            return null;
         }
     }
 
@@ -253,6 +420,31 @@ public class BrowserSessionService {
             throw new SessionNotFound(sessionId);
         }
         return s;
+    }
+
+    private static Throwable unwrap(Throwable e) {
+        if (e instanceof ExecutionException && e.getCause() != null) {
+            return e.getCause();
+        }
+        return e;
+    }
+
+    private static String failureMessage(Throwable e) {
+        Throwable t = unwrap(e);
+        if (t instanceof TimeoutException) {
+            return "执行超时，任务已取消";
+        }
+        if (t == null) {
+            return "未知错误";
+        }
+        String msg = t.getMessage();
+        return msg == null || msg.isBlank() ? t.getClass().getSimpleName() : msg;
+    }
+
+    private static String brief(String s) {
+        if (s == null) return null;
+        String one = s.replaceAll("\\s+", " ").trim();
+        return one.length() <= 200 ? one : one.substring(0, 200);
     }
 
     public static class SessionNotFound extends RuntimeException {
@@ -275,12 +467,13 @@ public class BrowserSessionService {
     }
 
     /** 一个会话的全部 Playwright 对象 + 它专属的单线程。 */
-    private static final class Session {
+    static final class Session {
         final String sessionId;
         final int width;
         final int height;
         final boolean headless;
         final ExecutorService exec;
+        final NavigationPolicy policy;
 
         /**
          * 一次性登录态凭据，可能为 null（匿名会话）。**兑完即弃**：{@link #init()} 把它
@@ -291,11 +484,21 @@ public class BrowserSessionService {
         final StorageRefClient refClient;
         final ProfileCipher cipher;
 
+        final AtomicBoolean closing = new AtomicBoolean(false);
+        volatile Thread workerThread;
+        volatile Future<Void> initFuture;
+
         Playwright playwright;
         Browser browser;
         BrowserContext context;
         Page page;
         volatile boolean open;
+        /**
+         * 资源关闭互斥。刻意不用 synchronized：关闭兜底路径可能来自 HTTP 线程，
+         * 如果 worker 线程正卡在某个 close() 里不返回，兜底线程不能无限期阻塞在锁上。
+         */
+        private final ReentrantLock closeLock = new ReentrantLock();
+        private boolean resourcesClosed;
         /**
          * 最近一次观察的 id。元素表在页面上下文里按这个 id 存着，act 凭它确认"你要的 ref
          * 属于这一帧"。跨观察即失效（契约写死），所以只需要留最新的一个。
@@ -303,7 +506,8 @@ public class BrowserSessionService {
         volatile String lastObservationId;
 
         Session(String sessionId, int width, int height, boolean headless,
-                String storageRef, StorageRefClient refClient, ProfileCipher cipher) {
+                String storageRef, StorageRefClient refClient, ProfileCipher cipher,
+                NavigationPolicy policy) {
             this.sessionId = sessionId;
             this.width = width;
             this.height = height;
@@ -311,11 +515,13 @@ public class BrowserSessionService {
             this.storageRef = storageRef;
             this.refClient = refClient;
             this.cipher = cipher;
+            this.policy = policy == null ? NavigationPolicy.unrestricted() : policy;
             // 线程池必须在构造器里建：放到字段初始化位会先于 sessionId 赋值执行，
             // 而线程名要用 sessionId，编译直接报"可能尚未初始化"。
             this.exec = Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, "pw-" + sessionId);
                 t.setDaemon(true);
+                workerThread = t;
                 return t;
             });
         }
@@ -331,9 +537,14 @@ public class BrowserSessionService {
                     .setHeadless(headless)
                     // 容器里常见的两个坑：/dev/shm 太小会崩、root 下 sandbox 起不来。
                     // 这两个参数不是"优化"，是能不能跑起来的问题。
-                    .setArgs(java.util.List.of("--disable-dev-shm-usage", "--no-sandbox")));
+                    .setArgs(List.of("--disable-dev-shm-usage", "--no-sandbox")));
             Browser.NewContextOptions options = new Browser.NewContextOptions()
                     .setViewportSize(width, height);
+            if (policy.isRestricted()) {
+                // Service Worker 可以绕过网络层路由直接拿缓存/发请求，白名单会话直接禁用 SW；
+                // 无限制会话保持原有行为不动。
+                options.setServiceWorkers(ServiceWorkerPolicy.BLOCK);
+            }
             if (storageState != null) {
                 // storageState 的格式由 Playwright 定义，C5 全程只经手密文、不解析内容，
                 // 所以这里**不做任何字段校验**——校验等于在 worker 里复制一份 Playwright
@@ -341,9 +552,64 @@ public class BrowserSessionService {
                 options.setStorageState(storageState);
             }
             context = browser.newContext(options);
+            if (policy.isRestricted()) {
+                installNavigationGuard(context);
+            }
             page = context.newPage();
-            page.navigate("about:blank");
+            page.navigate("about:blank", new Page.NavigateOptions().setTimeout(NAVIGATE_TIMEOUT_MS));
             open = true;
+        }
+
+        /**
+         * 在 context 级安装导航白名单：route 覆盖该 context 内所有页面（含之后打开的 popup）
+         * 的每个请求，包括主文档、302 后续跳转、iframe 与所有子资源。
+         *
+         * <p>规则：只放行 http/https 且 host 命中白名单的请求；其余一律 abort("blockedbyclient")。
+         * 无限制会话不会调用本方法（不装 route，零额外开销）。
+         */
+        private void installNavigationGuard(BrowserContext ctx) {
+            ctx.route("**/*", route -> {
+                String url;
+                try {
+                    url = route.request().url();
+                } catch (RuntimeException e) {
+                    abortQuietly(route);
+                    return;
+                }
+                if (policy.isAllowed(url)) {
+                    try {
+                        route.resume();
+                    } catch (RuntimeException e) {
+                        log.debug("会话 {} 放行请求失败（忽略）: {}", sessionId, e.toString());
+                    }
+                } else {
+                    log.info("会话 {} 的白名单拦截了请求 host={}", sessionId, NavigationPolicy.hostOf(url));
+                    abortQuietly(route);
+                }
+            });
+            // 纵深防御：即使某条路径绕过了 route，主框架/子框架的 http(s) 落地页只要 host 不在白名单，
+            // 也立即把该页面拉回 about:blank。about:blank / srcdoc / data 等非网络页面不在此列。
+            ctx.onPage(p -> p.onFrameNavigated(frame -> {
+                try {
+                    String u = frame.url();
+                    if (NavigationPolicy.hostOf(u) != null && !policy.isAllowed(u)) {
+                        log.warn("会话 {} 的页面框架越界（host={}），拉回 about:blank",
+                                sessionId, NavigationPolicy.hostOf(u));
+                        p.navigate("about:blank", new Page.NavigateOptions().setTimeout(BLANK_RESET_TIMEOUT_MS));
+                        lastObservationId = null;
+                    }
+                } catch (RuntimeException e) {
+                    log.debug("会话 {} 页面越界兜底检查失败（忽略）: {}", sessionId, e.toString());
+                }
+            }));
+        }
+
+        private void abortQuietly(Route route) {
+            try {
+                route.abort("blockedbyclient");
+            } catch (RuntimeException e) {
+                log.debug("会话 {} abort 请求失败（忽略）: {}", sessionId, e.toString());
+            }
         }
 
         /**
@@ -356,6 +622,7 @@ public class BrowserSessionService {
                 return null;
             }
             RedeemedProfile redeemed = refClient.redeem(storageRef);
+            // AAD 绑定到档案 ID：把别的 profile 的密文搬过来解密会 GCM 认证失败。
             byte[] plain = cipher.open(redeemed);
             if (plain == null || plain.length == 0) {
                 // 空明文是个合法的 AES-GCM 输出（认证通过但内容为空），但绝不可能是
@@ -367,32 +634,121 @@ public class BrowserSessionService {
         }
 
         boolean isOpen() {
-            return open;
+            return open && !closing.get();
         }
 
-        <T> java.util.concurrent.Future<T> submit(java.util.concurrent.Callable<T> task) {
+        Future<Void> submit(Callable<Void> task) {
             return exec.submit(task);
         }
 
+        <T> T call(long timeout, TimeUnit unit, Callable<T> task)
+                throws InterruptedException, ExecutionException, TimeoutException {
+            return awaitCancellingOnTimeout(exec.submit(task), timeout, unit);
+        }
+
+        /**
+         * 幂等关闭。先把状态置为 closing/open=false 拒绝新请求；再让会话线程执行关闭任务
+         * （顺序关闭 page → context → browser → playwright）。如果队列前面卡着任务，
+         * 先等一段，再中断工作线程并继续等关闭任务；始终轮不到时才在调用线程做最后兜底，
+         * 最后 shutdown + awaitTermination 确保执行器线程退出、Chromium 子进程被回收。
+         */
         void closeQuietly() {
+            if (!closing.compareAndSet(false, true)) {
+                return;
+            }
             open = false;
+            Future<?> closeFuture = null;
             try {
-                exec.submit(() -> {
-                    closeQuietlyOnOwnThread();
-                    return null;
-                }).get(10, TimeUnit.SECONDS);
-            } catch (InterruptedException | ExecutionException | TimeoutException | RuntimeException e) {
-                log.warn("关闭会话 {} 时出错（忽略）: {}", sessionId, e.toString());
-            } finally {
+                closeFuture = exec.submit(this::closeOnOwnThread);
+            } catch (RejectedExecutionException e) {
+                log.debug("会话 {} 的执行器已关闭，直接回收资源", sessionId);
+            }
+            boolean closed = closeFuture == null;
+            if (closeFuture != null) {
+                try {
+                    closeFuture.get(CLOSE_WAIT_SECONDS, TimeUnit.SECONDS);
+                    closed = true;
+                } catch (TimeoutException e) {
+                    // 队首还有卡住/不响应中断的任务：中断当前任务，但**保留**队列里的关闭任务，
+                    // 等它轮到后执行（不能 cancel closeFuture / shutdownNow，否则关闭任务被丢弃）。
+                    Thread t = workerThread;
+                    if (t != null) {
+                        t.interrupt();
+                    }
+                    try {
+                        closeFuture.get(CLOSE_RETRY_SECONDS, TimeUnit.SECONDS);
+                        closed = true;
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    } catch (Exception retryError) {
+                        log.warn("会话 {} 关闭重试未完成: {}", sessionId, retryError.toString());
+                    }
+                } catch (InterruptedException e) {
+                    boolean completed = false;
+                    try {
+                        closeFuture.get(CLOSE_RETRY_SECONDS, TimeUnit.SECONDS);
+                        completed = true;
+                    } catch (Exception ignored) {
+                        // 走下面兜底
+                    }
+                    closed = completed;
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException | CancellationException e) {
+                    // closeOnOwnThread 自己吞掉每个资源的异常；走到这里也说明关闭任务已经跑过。
+                    log.debug("会话 {} 关闭任务异常（按已关闭处理）: {}", sessionId, e.toString());
+                    closed = true;
+                }
+            }
+            if (closed) {
+                exec.shutdown();
+                try {
+                    if (!exec.awaitTermination(CLOSE_JOIN_SECONDS, TimeUnit.SECONDS)) {
+                        exec.shutdownNow();
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    exec.shutdownNow();
+                }
+            } else {
+                // 关闭任务始终没轮到执行：停掉执行器并在调用线程上做最后一次资源回收，
+                // 宁可多一次 best-effort 的 close，也不能把 Chromium 子进程留在机器上。
+                log.warn("会话 {} 的关闭任务在等待期限内未执行，尝试直接释放浏览器资源", sessionId);
                 exec.shutdownNow();
+                closeOnOwnThread();
+                try {
+                    exec.awaitTermination(CLOSE_JOIN_SECONDS, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
             }
         }
 
-        private void closeQuietlyOnOwnThread() {
+        private void closeOnOwnThread() {
+            if (!closeLock.tryLock()) {
+                log.warn("会话 {} 的资源正由其它线程关闭，跳过并行的兜底关闭", sessionId);
+                return;
+            }
+            try {
+                closeResources();
+            } finally {
+                closeLock.unlock();
+            }
+        }
+
+        private void closeResources() {
+            if (resourcesClosed) {
+                return;
+            }
+            resourcesClosed = true;
+            open = false;
             close(page);
+            page = null;
             close(context);
+            context = null;
             close(browser);
+            browser = null;
             close(playwright);
+            playwright = null;
         }
 
         private void close(AutoCloseable c) {

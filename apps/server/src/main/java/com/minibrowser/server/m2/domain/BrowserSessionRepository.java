@@ -35,6 +35,25 @@ public interface BrowserSessionRepository extends JpaRepository<BrowserSessionEn
     long countByStatusIn(Collection<String> statuses);
 
     /**
+     * 容量检查的串行化点：在"计数 + 插入新会话"之前对项目行加数据库悲观锁
+     * （{@code SELECT ... FOR UPDATE}）。同一项目的并发 create 会在这一行上排队，
+     * 后到者必须等前一个事务提交（或回滚）后才能读到最新计数，避免两个请求都读到
+     * "还剩一个名额"然后一起插入、一起把项目推到上限之上。
+     *
+     * <p><b>为什么不是 JVM 里的 {@code synchronized}</b>：锁在方法返回时就放了，而事务
+     * 还没提交——另一个线程照样读不到尚未提交的新行。行锁由数据库持有到事务结束，
+     * 正好覆盖"计数 + 插入"的整个窗口。{@code create} 本身带 {@code @Transactional}，
+     * 这里不另开事务。
+     *
+     * <p>表名/列名来自 {@code schema.sql} 的 {@code projects(id)}（m1 的项目维度表）。
+     * 用 native SQL 是因为 {@code projects} 属于 m1 的实体，m2 不依赖它的 Entity 类。
+     *
+     * <p>项目行不存在时返回 null（没有可锁的行）；正常请求的项目一定由 m1 建过。
+     */
+    @Query(value = "SELECT id FROM projects WHERE id = :projectId FOR UPDATE", nativeQuery = true)
+    String lockProjectForCapacity(@Param("projectId") String projectId);
+
+    /**
      * 按状态捞一批。**只有一个调用方**：启动时的录像恢复扫描
      * （{@code RecordingService.recover}），它要找出"录像还挂在 RECORDING"的行。
      *

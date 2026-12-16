@@ -90,12 +90,18 @@ public class StorageRefService {
      * <p>四步的顺序是刻意的，每一步对应契约里一个不同的错误码：
      * <ol>
      *   <li>形状非法 → 400 {@code storage-ref-invalid}（不碰 Redis，挡乱猜）；</li>
-     *   <li>抢占失败 → 410 {@code storage-ref-consumed}（**先抢占，再读内容**：
-     *       反过来会让两个并发请求都读到密文，只有一个该拿到的东西被给了两次）；</li>
-     *   <li>内容没了 → 410 {@code storage-ref-expired}（600 秒到期或被清理）；</li>
+     *   <li>内容没了 → 410 {@code storage-ref-expired}（600 秒到期或被清理）；**先读再抢占**：
+     *       过期/不存在的 ref 根本不执行 claim，不白白消耗一次抢占位；</li>
+     *   <li>抢占失败 → 410 {@code storage-ref-consumed}（读到内容后再原子 claim；
+     *       {@code SET NX} 保证并发下只有一个请求能成功，其余一律 consumed）；</li>
      *   <li>密文对象没了 → 410 {@code storage-ref-invalid}（ref 有效但指向的东西不在了，
      *       这种只能是人删了对象或版本号对错了，给 expired 会把人引向错误方向）。</li>
      * </ol>
+     *
+     * <p>先把 payload 读出来再 claim，会不会让并发两个请求都读到密文？不会"都给"——
+     * claim 是原子 {@code SET NX}，只有一个请求返回 true 并继续读密文/返回响应；
+     * 另一个请求在 claim 处就抛 consumed。读 payload 本身只是取 profileId/version/keyVersion
+     * （不含登录态明文），不构成一次性凭据的泄露。
      *
      * <p>不做"兑换成功就删对象"：密文是档案的当前版本，可能被多次会话使用；
      * 一次性的是 ref，不是密文本身。
@@ -103,15 +109,18 @@ public class StorageRefService {
     public RedeemStorageRefResponse redeem(String rawRef) {
         String ref = normalize(rawRef);
 
-        if (!store.claim(ref)) {
-            throw new ApiException(410, "storage-ref-consumed",
-                    "这条 storageRef 已经被兑换过。一次性凭据不能重复兑换，需要新的请重新创建会话或重新加载档案");
-        }
-
+        // 先读：过期或不存在时直接 410 expired，**不得 claim**（claim 会留下
+        // SETNX 占位，把本就不存在的 ref 标成 "consumed"，语义上张冠李戴）。
         StorageRefStore.Payload payload = store.get(ref);
         if (payload == null) {
             throw new ApiException(410, "storage-ref-expired",
                     "storageRef 已超过 " + StorageRefStore.TTL_SECONDS + " 秒有效期，或已经被清理");
+        }
+
+        // 再原子抢占：SET NX 是唯一裁决点，并发兑换只有一个请求能继续往下走。
+        if (!store.claim(ref)) {
+            throw new ApiException(410, "storage-ref-consumed",
+                    "这条 storageRef 已经被兑换过。一次性凭据不能重复兑换，需要新的请重新创建会话或重新加载档案");
         }
 
         byte[] cipher = cipherStore.read(payload.profileId(), payload.profileVersion());

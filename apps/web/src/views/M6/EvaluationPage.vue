@@ -36,14 +36,16 @@
         show-icon
         class="notice"
       />
-      <el-alert
-        v-if="errorText"
-        :title="errorText"
-        type="error"
-        :closable="false"
-        show-icon
-        class="notice"
-      />
+      <div v-if="errorText" class="error-bar">
+        <el-alert
+          :title="errorText"
+          type="error"
+          :closable="false"
+          show-icon
+          class="notice"
+        />
+        <el-button size="small" :loading="loading" @click="load()">重试</el-button>
+      </div>
 
       <el-table v-loading="loading" :data="runs" row-key="runId" :empty-text="emptyText">
         <el-table-column prop="runId" label="runId" min-width="190" show-overflow-tooltip />
@@ -155,14 +157,16 @@
       :close-on-click-modal="false"
     >
       <div v-loading="detailLoading">
-        <el-alert
-          v-if="detailError"
-          :title="detailError"
-          type="error"
-          :closable="false"
-          show-icon
-          class="notice"
-        />
+        <div v-if="detailError" class="error-bar">
+          <el-alert
+            :title="detailError"
+            type="error"
+            :closable="false"
+            show-icon
+            class="notice"
+          />
+          <el-button size="small" :loading="detailLoading" @click="retryDetail">重试</el-button>
+        </div>
         <template v-if="detailRun">
           <el-descriptions :column="3" border size="small" class="detail-card">
             <el-descriptions-item label="runId" :span="2">{{ detailRun.runId }}</el-descriptions-item>
@@ -241,14 +245,16 @@
               <span class="section-label">评测报告</span>
               <span class="section-sub">仅统计已判定任务</span>
             </div>
-            <el-alert
-              v-if="reportError"
-              :title="reportError"
-              type="error"
-              :closable="false"
-              show-icon
-              class="notice"
-            />
+            <div v-if="reportError" class="error-bar">
+              <el-alert
+                :title="reportError"
+                type="error"
+                :closable="false"
+                show-icon
+                class="notice"
+              />
+              <el-button size="small" :loading="detailLoading" @click="retryDetail">重试</el-button>
+            </div>
             <template v-if="detailReport">
               <div class="report-grid">
                 <div class="stat">
@@ -308,10 +314,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { EvalReport, EvalRun, EvalRunRequest, EvalTaskResult } from '@contracts/types'
+import { asApiError, problemMessage } from '@/api/client'
 import {
   cancelEvalRun,
   createEvalRun,
@@ -322,6 +329,8 @@ import {
 } from './api'
 
 const PROJECT_KEY = 'm6.eval.projectId'
+const POLL_INTERVAL_MS = 2000
+const REQUEST_TIMEOUT_MS = 10_000
 
 type TagType = 'info' | 'success' | 'warning' | 'danger'
 
@@ -423,6 +432,14 @@ const cancellingId = ref('')
 let loadSeq = 0
 let detailSeq = 0
 let pollTimer: number | undefined
+/** 生命周期/项目切换代数：旧定时器与旧项目在途请求的回调一律失效。 */
+let pollEpoch = 0
+let listInFlight = false
+let detailInFlight = false
+let stopped = false
+/** 401 后停止自动轮询，等待全局跳转登录；手动「重试」可重新启动。 */
+let pollBlocked = false
+let detailRunId = ''
 
 const successCount = computed(
   () => detailReport.value?.failureDistribution.find((item) => item.failureCategory === 'NONE')?.count ?? 0,
@@ -475,61 +492,111 @@ function formatMoney(value: number): string {
 }
 
 function toMessage(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err)
-  const brace = raw.indexOf('{')
-  if (brace >= 0) {
-    try {
-      const body = JSON.parse(raw.slice(brace)) as Record<string, unknown>
-      for (const key of ['detail', 'message', 'title', 'error']) {
-        const value = body[key]
-        if (typeof value === 'string' && value.trim()) return value
-      }
-    } catch {
-      /* 不是 problem JSON，保留原始错误 */
-    }
-  }
-  return raw
+  return problemMessage(err)
 }
 
-function schedulePoll() {
+function noteAuthFailure(err: unknown): boolean {
+  if (asApiError(err)?.status !== 401) return false
+  pollBlocked = true
+  clearPollTimer()
+  return true
+}
+
+function withTimeout<T>(task: Promise<T>, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error('请求超时，请检查网络后重试')), timeoutMs)
+    task.then(
+      (value) => {
+        window.clearTimeout(timer)
+        resolve(value)
+      },
+      (err) => {
+        window.clearTimeout(timer)
+        reject(err)
+      },
+    )
+  })
+}
+
+function clearPollTimer() {
   if (pollTimer != null) {
     window.clearTimeout(pollTimer)
     pollTimer = undefined
   }
-  if (!hasProject.value || !runs.value.some((run) => isActive(run.status))) return
+}
+
+function hasActiveRun(): boolean {
+  const listActive = runs.value.some((run) => isActive(run.status))
+  const detailActive = detailVisible.value && detailRun.value != null && isActive(detailRun.value.status)
+  return listActive || detailActive
+}
+
+function schedulePoll() {
+  clearPollTimer()
+  if (stopped || pollBlocked || !hasProject.value || !hasActiveRun()) return
+  const epoch = pollEpoch
   pollTimer = window.setTimeout(() => {
     pollTimer = undefined
-    void load(true)
-    if (detailVisible.value && detailRun.value && isActive(detailRun.value.status)) {
-      void loadDetail(detailRun.value.runId, true)
-    }
-  }, 2000)
+    if (stopped || pollBlocked || epoch !== pollEpoch || !hasActiveRun()) return
+    void pollOnce()
+  }, POLL_INTERVAL_MS)
+}
+
+async function pollOnce() {
+  if (stopped || pollBlocked || !hasProject.value || !hasActiveRun()) {
+    schedulePoll()
+    return
+  }
+  const jobs: Promise<void>[] = []
+  if (!listInFlight) jobs.push(load(true))
+  if (
+    detailVisible.value &&
+    detailRun.value &&
+    isActive(detailRun.value.status) &&
+    !detailInFlight
+  ) {
+    jobs.push(loadDetail(detailRun.value.runId, true))
+  }
+  await Promise.all(jobs)
+  // load/loadDetail 的 finally 也会调度；这里兜底，避免两份请求都因在途被跳过时定时器丢失。
+  schedulePoll()
 }
 
 async function load(silent = false) {
+  if (silent && (stopped || pollBlocked || listInFlight)) return
   const pid = projectId.value.trim()
-  errorText.value = ''
   const seq = ++loadSeq
+  if (!silent) {
+    pollBlocked = false
+    loading.value = true
+    errorText.value = ''
+  }
 
   if (!pid) {
     runs.value = []
     loading.value = false
+    listInFlight = false
+    errorText.value = ''
+    clearPollTimer()
     return
   }
 
+  listInFlight = true
   storeProjectId(pid)
-  if (!silent) loading.value = true
   try {
-    const res = await listEvalRuns(pid)
+    const res = await withTimeout(listEvalRuns(pid))
     if (seq !== loadSeq) return
     runs.value = res.items ?? []
+    errorText.value = ''
   } catch (err) {
     if (seq !== loadSeq) return
-    if (!silent) errorText.value = toMessage(err)
+    noteAuthFailure(err)
+    errorText.value = toMessage(err)
   } finally {
     if (seq === loadSeq) {
+      listInFlight = false
       loading.value = false
-      schedulePoll()
+      if (!pollBlocked) schedulePoll()
     }
   }
 }
@@ -537,8 +604,24 @@ async function load(silent = false) {
 function onProjectChange() {
   projectId.value = projectId.value.trim()
   storeProjectId(projectId.value)
+  pollEpoch += 1
+  pollBlocked = false
+  clearPollTimer()
+  loadSeq += 1
+  listInFlight = false
+  loading.value = false
+  detailSeq += 1
+  detailInFlight = false
+  detailLoading.value = false
+  detailRunId = ''
   detailVisible.value = false
   detailRun.value = null
+  detailTasks.value = []
+  detailReport.value = null
+  detailError.value = ''
+  reportError.value = ''
+  runs.value = []
+  errorText.value = ''
   void load()
 }
 
@@ -626,7 +709,11 @@ async function submitCreate() {
     await load()
     await openDetail(run.runId)
   } catch (err) {
-    ElMessage.error(toMessage(err))
+    if (noteAuthFailure(err)) {
+      errorText.value = toMessage(err)
+    } else {
+      ElMessage.error(toMessage(err))
+    }
   } finally {
     creating.value = false
   }
@@ -634,6 +721,7 @@ async function submitCreate() {
 
 async function openDetail(runId: string) {
   detailVisible.value = true
+  detailRunId = runId
   detailRun.value = null
   detailTasks.value = []
   detailReport.value = null
@@ -643,25 +731,38 @@ async function openDetail(runId: string) {
 }
 
 async function loadDetail(runId: string, silent = false) {
+  if (
+    silent &&
+    (stopped || pollBlocked || detailInFlight || !detailVisible.value || detailRunId !== runId)
+  ) {
+    return
+  }
   const pid = projectId.value.trim()
   const seq = ++detailSeq
-  if (!silent) detailLoading.value = true
-  if (!silent) detailError.value = ''
+  detailRunId = runId
+  if (!silent) {
+    pollBlocked = false
+    detailLoading.value = true
+    detailError.value = ''
+  }
+  detailInFlight = true
   try {
-    const run = await getEvalRun(pid, runId)
+    const run = await withTimeout(getEvalRun(pid, runId))
     if (seq !== detailSeq) return
     detailRun.value = run
-    const taskList = await listEvalTasks(pid, runId)
+    const taskList = await withTimeout(listEvalTasks(pid, runId))
     if (seq !== detailSeq) return
     detailTasks.value = taskList.items ?? []
+    detailError.value = ''
     if (isTerminal(run.status)) {
       try {
-        const report = await getEvalReport(pid, runId)
+        const report = await withTimeout(getEvalReport(pid, runId))
         if (seq !== detailSeq) return
         detailReport.value = report
         reportError.value = ''
       } catch (err) {
         if (seq !== detailSeq) return
+        noteAuthFailure(err)
         detailReport.value = null
         reportError.value = toMessage(err)
       }
@@ -670,12 +771,34 @@ async function loadDetail(runId: string, silent = false) {
       reportError.value = ''
     }
   } catch (err) {
-    if (seq !== detailSeq || silent) return
+    if (seq !== detailSeq) return
+    noteAuthFailure(err)
     detailError.value = toMessage(err)
   } finally {
-    if (seq === detailSeq) detailLoading.value = false
+    if (seq === detailSeq) {
+      detailInFlight = false
+      detailLoading.value = false
+      if (!pollBlocked) schedulePoll()
+    }
   }
 }
+
+function retryDetail() {
+  if (detailRunId) void loadDetail(detailRunId)
+}
+
+function invalidateDetail() {
+  detailSeq += 1
+  detailInFlight = false
+  detailLoading.value = false
+  detailRunId = ''
+  clearPollTimer()
+  schedulePoll()
+}
+
+watch(detailVisible, (visible) => {
+  if (!visible) invalidateDetail()
+})
 
 async function cancelRun(row: EvalRun) {
   try {
@@ -702,19 +825,31 @@ async function cancelRun(row: EvalRun) {
       await loadDetail(row.runId)
     }
   } catch (err) {
-    ElMessage.error(toMessage(err))
+    if (noteAuthFailure(err)) {
+      errorText.value = toMessage(err)
+    } else {
+      ElMessage.error(toMessage(err))
+    }
   } finally {
     cancellingId.value = ''
   }
 }
 
 onMounted(() => {
+  stopped = false
+  pollBlocked = false
   storeProjectId(projectId.value)
   if (projectId.value) void load()
 })
 
 onBeforeUnmount(() => {
-  if (pollTimer != null) window.clearTimeout(pollTimer)
+  stopped = true
+  pollEpoch += 1
+  loadSeq += 1
+  detailSeq += 1
+  listInFlight = false
+  detailInFlight = false
+  clearPollTimer()
 })
 </script>
 
@@ -751,6 +886,18 @@ onBeforeUnmount(() => {
 
 .notice {
   margin-bottom: 12px;
+}
+
+.error-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.error-bar .notice {
+  flex: 1;
+  margin-bottom: 0;
 }
 
 .dialog-tip {

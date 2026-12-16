@@ -66,8 +66,16 @@ public final class RecordingRecorder {
         return active;
     }
 
-    /** 停止接新帧。已经在拍的那一张会走完，写完前会再判一次 {@link #isActive()}。 */
-    public void deactivate() {
+    /**
+     * 停止接新帧。**同步方法，与 {@link #commitIfActive} 互斥**：如果此刻正有一帧在"落盘 + 记账"
+     * 的临界区里，这里会等它写完再返回；返回之后，任何还在截图途中的旧帧都会在
+     * {@link #commitIfActive} 里看到 {@code active == false} 而放弃写入。
+     *
+     * <p>这就是"收尾列目录"与"最后一帧落盘"之间不再有 TOCTOU 的关键：调用方（{@code RecordingRegistry.close}
+     * → {@code RecordingService.finish}）在 deactivate()/close() 返回后列目录，得到的清单必然包含
+     * 所有已记账的帧，也不会再冒出清单之外的迟到帧。
+     */
+    public synchronized void deactivate() {
         active = false;
     }
 
@@ -112,6 +120,30 @@ public final class RecordingRecorder {
     /** 一帧真写进对象存储了。只加计数，不记列表。 */
     public synchronized void commit() {
         frameCount++;
+    }
+
+    /**
+     * 在"仍然活跃"的前提下**原子地**落盘并记账：检查 active → 写对象存储 → frameCount++ 全在
+     * 同一个监视器里完成，与 {@link #deactivate()} 互斥。
+     *
+     * <p>为什么必须合成一步：旧实现是"读 volatile active → 返回 true → 再 putAt → 再 commit"，
+     * 收尾方（finish）可能在 putAt 之前列完目录，于是这一帧写进了存储却不在清单里，
+     * frameCount 也比 frames.length 多 1（或者反过来）。合成一个临界区后只有两种结果：
+     * <ul>
+     *   <li>本方法先拿到监视器：写盘 + 记账完成后 deactivate() 才能返回，随后列目录必然看到它；</li>
+     *   <li>deactivate() 先拿到监视器：active 已是 false，本方法什么都不写、不记账就返回 false。</li>
+     * </ul>
+     *
+     * @param write 真正的落盘动作（如 {@code store.putAt(...)}）；抛异常时不记账，异常原样向外传播
+     * @return true = 已写盘并记账；false = 录制已停止，未写任何东西
+     */
+    public synchronized boolean commitIfActive(Runnable write) {
+        if (!active) {
+            return false;
+        }
+        write.run();
+        frameCount++;
+        return true;
     }
 
     public synchronized int frameCount() {

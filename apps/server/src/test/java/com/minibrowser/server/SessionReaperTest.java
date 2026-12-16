@@ -195,4 +195,178 @@ class SessionReaperTest {
 
         verify(worker, never()).stop(anyString());
     }
+
+    // =====================================================================
+    // 修复回归：stop 单胜者、worker 未确认时不得写假终态、STOPPING 重试收尾
+    // =====================================================================
+
+    @Test
+    @DisplayName("worker 未确认关闭（连接失败/5xx）时回收不得写 STOPPED、不写库、不广播，状态保持 STOPPING 等重试")
+    void reapKeepsStoppingWhenWorkerUnconfirmed() {
+        BrowserSessionEntity e = readyIdle("s-1", 600, 900);
+        BrowserSessionEntity claimed = readyIdle("s-1", 600, 900);
+        claimed.setStatus("STOPPING");
+        claimed.setStopReason(SessionService.STOP_REASON_IDLE);
+        when(repo.findIdleCandidates(any())).thenReturn(List.of(e));
+        when(repo.casClaimStop("s-1", SessionService.STOP_REASON_IDLE)).thenReturn(1);
+        when(repo.findById("s-1")).thenReturn(Optional.of(claimed));
+        org.mockito.Mockito.doThrow(new WorkerGateway.WorkerUnavailableException("worker 暂时连不上"))
+                .when(worker).stop("s-1");
+
+        reaper.reapIdleSessions();
+
+        assertThat(claimed.getStatus()).as("Chromium 可能还在，绝不能先写 STOPPED").isEqualTo("STOPPING");
+        assertThat(claimed.getStoppedAt()).isNull();
+        verify(repo, never()).save(any());
+        verify(worker).stop("s-1");
+    }
+
+    @Test
+    @DisplayName("人工 stop 遇到 worker 未确认：同样保持 STOPPING，不写假终态，后续可由 reaper 补收")
+    void manualStopKeepsStoppingWhenWorkerUnconfirmed() {
+        BrowserSessionEntity claimed = readyIdle("s-1", 600, 900);
+        claimed.setStatus("STOPPING");
+        claimed.setStopReason("API");
+        when(repo.findById("s-1")).thenReturn(Optional.of(claimed));
+        when(repo.casClaimStop("s-1", "api")).thenReturn(1);
+        org.mockito.Mockito.doThrow(new WorkerGateway.WorkerUnavailableException("HTTP 503"))
+                .when(worker).stop("s-1");
+
+        sessions.stop(PROJECT, "s-1");
+
+        assertThat(claimed.getStatus()).isEqualTo("STOPPING");
+        assertThat(claimed.getStoppedAt()).isNull();
+        verify(repo, never()).save(any());
+        verify(worker).stop("s-1");
+    }
+
+    @Test
+    @DisplayName("并发 stop 输家（CAS=0）且对方已在 STOPPING：不重复调 worker.stop、不广播、不写库")
+    void stopLoserDoesNotDoubleCloseWorker() {
+        BrowserSessionEntity e = readyIdle("s-1", 600, 900);
+        e.setStatus("STOPPING");
+        when(repo.findById("s-1")).thenReturn(Optional.of(e));
+        when(repo.casClaimStop("s-1", "api")).thenReturn(0);
+
+        sessions.stop(PROJECT, "s-1");
+
+        verify(worker, never()).stop(anyString());
+        verify(repo, never()).save(any());
+        assertThat(e.getStatus()).isEqualTo("STOPPING");
+    }
+
+    @Test
+    @DisplayName("stop 幂等：已是 STOPPED 时不再碰 worker，也不重写终态")
+    void stopOnTerminalSessionDoesNotTouchWorker() {
+        BrowserSessionEntity e = readyIdle("s-1", 600, 900);
+        e.setStatus("STOPPED");
+        e.setStoppedAt(Instant.now());
+        when(repo.findById("s-1")).thenReturn(Optional.of(e));
+        when(repo.casClaimStop("s-1", "api")).thenReturn(0);
+
+        sessions.stop(PROJECT, "s-1");
+
+        verify(worker, never()).stop(anyString());
+        verify(repo, never()).save(any());
+        assertThat(e.getStatus()).isEqualTo("STOPPED");
+    }
+
+    @Test
+    @DisplayName("越权 stop：别的项目的会话在碰 CAS 之前就被 403 拒掉")
+    void stopRejectsForeignProjectBeforeCas() {
+        BrowserSessionEntity e = readyIdle("s-1", 600, 900);
+        when(repo.findById("s-1")).thenReturn(Optional.of(e));
+
+        com.minibrowser.server.m2.api.ApiException ex = org.assertj.core.api.Assertions.catchThrowableOfType(
+                () -> sessions.stop("prj-other", "s-1"),
+                com.minibrowser.server.m2.api.ApiException.class);
+
+        assertThat(ex.getStatus()).isEqualTo(403);
+        assertThat(ex.getCode()).isEqualTo("project-mismatch");
+        verify(repo, never()).casClaimStop(anyString(), anyString());
+        verify(worker, never()).stop(anyString());
+    }
+
+    @Test
+    @DisplayName("第二轮重试：停留在 STOPPING 的会话在 worker 恢复后被推进到 STOPPED（即便本轮没有空闲候选）")
+    void retryPhaseCompletesStoppingSessionEvenWithoutIdleCandidates() {
+        BrowserSessionEntity stopping = readyIdle("s-2", 600, 10);
+        stopping.setStatus("STOPPING");
+        stopping.setStopReason("API");
+        when(repo.findIdleCandidates(any())).thenReturn(List.of());
+        when(repo.findByStatusIn(List.of("STOPPING"))).thenReturn(List.of(stopping));
+        when(repo.findById("s-2")).thenReturn(Optional.of(stopping));
+
+        reaper.reapIdleSessions();
+
+        assertThat(stopping.getStatus()).isEqualTo("STOPPED");
+        assertThat(stopping.getStoppedAt()).isNotNull();
+        verify(worker).stop("s-2");
+        verify(repo).save(stopping);
+        // 重试路径不是空闲回收：不得再次抢 CAS 改 stop_reason
+        verify(repo, never()).casClaimStop(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("第二轮重试：worker 仍不可用时保持 STOPPING、不写库，下一轮继续")
+    void retryPhaseKeepsStoppingWhenStillUnconfirmed() {
+        BrowserSessionEntity stopping = readyIdle("s-2", 600, 10);
+        stopping.setStatus("STOPPING");
+        stopping.setStopReason("API");
+        when(repo.findIdleCandidates(any())).thenReturn(List.of());
+        when(repo.findByStatusIn(List.of("STOPPING"))).thenReturn(List.of(stopping));
+        when(repo.findById("s-2")).thenReturn(Optional.of(stopping));
+        org.mockito.Mockito.doThrow(new WorkerGateway.WorkerUnavailableException("worker 还没恢复"))
+                .when(worker).stop("s-2");
+
+        reaper.reapIdleSessions();
+
+        assertThat(stopping.getStatus()).isEqualTo("STOPPING");
+        assertThat(stopping.getStoppedAt()).isNull();
+        verify(repo, never()).save(any());
+        verify(worker).stop("s-2");
+    }
+
+    @Test
+    @DisplayName("第二轮重试：一条出错不影响同轮其他 STOPPING 会话")
+    void retryPhaseOneFailureDoesNotBlockOthers() {
+        BrowserSessionEntity broken = readyIdle("s-a", 600, 10);
+        broken.setStatus("STOPPING");
+        BrowserSessionEntity good = readyIdle("s-b", 600, 10);
+        good.setStatus("STOPPING");
+        when(repo.findIdleCandidates(any())).thenReturn(List.of());
+        when(repo.findByStatusIn(List.of("STOPPING"))).thenReturn(List.of(broken, good));
+        when(repo.findById("s-a"))
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("db 抖了一下"));
+        when(repo.findById("s-b")).thenReturn(Optional.of(good));
+
+        reaper.reapIdleSessions();
+
+        assertThat(good.getStatus()).isEqualTo("STOPPED");
+        verify(worker).stop("s-b");
+        verify(worker, never()).stop("s-a");
+    }
+
+    @Test
+    @DisplayName("第二轮扫描失败只记日志，不把异常冒给调度器")
+    void retryPhaseScanFailureIsSwallowed() {
+        when(repo.findIdleCandidates(any())).thenReturn(List.of());
+        when(repo.findByStatusIn(List.of("STOPPING")))
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("db 挂了"));
+
+        reaper.reapIdleSessions();
+
+        verify(worker, never()).stop(anyString());
+    }
+
+    @Test
+    @DisplayName("retryStop 只处理 STOPPING：READY 行直接跳过，不碰 worker")
+    void retryStopIgnoresNonStoppingSession() {
+        BrowserSessionEntity ready = readyIdle("s-3", 600, 10);
+        when(repo.findById("s-3")).thenReturn(Optional.of(ready));
+
+        assertThat(sessions.retryStop("s-3")).isFalse();
+        verify(worker, never()).stop(anyString());
+        assertThat(ready.getStatus()).isEqualTo("READY");
+    }
 }

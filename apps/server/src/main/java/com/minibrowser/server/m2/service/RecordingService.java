@@ -1,6 +1,7 @@
 package com.minibrowser.server.m2.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.minibrowser.server.m2.api.ApiException;
 import com.minibrowser.server.m2.api.RecordingDtos;
 import com.minibrowser.server.m2.api.SessionDtos;
@@ -89,6 +90,7 @@ public class RecordingService {
         int fps = requestedFps == null ? defaultFps : requestedFps;
         try {
             registry.begin(e.getProjectId(), e.getId(), e.getReadyAt(), fps);
+            rememberFps(e.getId(), fps);
             log.info("M2 会话 {} 开始录像，fps={}，时间轴零点 {}", e.getId(), fps, e.getReadyAt());
         } catch (RuntimeException ex) {
             log.warn("M2 会话 {} 开始录像失败，本次会话将没有回放: {}", e.getId(), ex.toString());
@@ -120,9 +122,20 @@ public class RecordingService {
         String sessionId = e.getId();
         // 先关泵再算清单：否则"算完清单、还没落库"的那一小段时间里还能冒出一帧，
         // 它既不在清单里、又会让 frameCount 与 frames.length 对不上。
-        registry.close(sessionId);
-
-        List<RecordingManifest.Frame> frames = registry.frames(sessionId);
+        // closeAndList 在 registry 的同一临界区里完成 close + 列目录：
+        // close 会同步等待在途那一帧的"落盘 + 记账"（commitIfActive）结束，
+        // 因此这里列出的帧 = 所有已记账的帧，不多一帧（迟到帧会被 active=false 拒绝）也不少一帧。
+        List<RecordingManifest.Frame> frames;
+        try {
+            frames = registry.closeAndList(sessionId);
+        } catch (RuntimeException ex) {
+            // 列目录失败（存储不可读）：绝不能按 0 帧写一份 READY 清单。标 FAILED 让状态如实反映
+            // "这条录像收不了尾"；也不让异常冒出去把 SessionService.stop 的事务整个回滚。
+            log.error("M2 会话 {} 录像收尾列帧失败，标 FAILED（不写 0 帧清单）", sessionId, ex);
+            long startedAtMs = e.getReadyAt() == null ? stoppedAt.toEpochMilli() : e.getReadyAt().toEpochMilli();
+            long durationMs = Math.max(0, stoppedAt.toEpochMilli() - startedAtMs);
+            return Optional.of(new Finished(false, null, 0, durationMs, null));
+        }
         long startedAtMs = e.getReadyAt() == null ? stoppedAt.toEpochMilli() : e.getReadyAt().toEpochMilli();
         long lastOffset = frames.isEmpty() ? 0 : frames.get(frames.size() - 1).offsetMs();
         // durationMs 不能小于最后一帧的 offsetMs（契约约束），所以取两者的较大值。
@@ -192,8 +205,9 @@ public class RecordingService {
         for (BrowserSessionEntity e : pending) {
             try {
                 if ("READY".equals(e.getStatus())) {
-                    registry.begin(e.getProjectId(), e.getId(), e.getReadyAt(), defaultFps);
-                    log.info("M2 会话 {} 重启后接着录像（fps 回到默认 {}）", e.getId(), defaultFps);
+                    int fps = recoverFps(e.getId());
+                    registry.begin(e.getProjectId(), e.getId(), e.getReadyAt(), fps);
+                    log.info("M2 会话 {} 重启后接着录像（恢复 fps={}）", e.getId(), fps);
                 } else {
                     finish(e, e.getStoppedAt() == null ? Instant.now() : e.getStoppedAt())
                             .ifPresent(f -> applyTo(e, f));
@@ -278,6 +292,39 @@ public class RecordingService {
     }
 
     // ------------------------------------------------------------------ 内部
+
+    /**
+     * 记住本次录制的 fps，重启恢复时据此续录。否则恢复路径只能拿到 {@code defaultFps}，
+     * 一条按 10fps 录的录像重启后会变成 2fps，时间轴的帧间隔突变。
+     * 写失败不影响本次录制（最坏是重启后按默认值续录）。
+     */
+    private void rememberFps(String sessionId, int fps) {
+        try {
+            byte[] body = json.writeValueAsBytes(java.util.Map.of("fps", fps));
+            store.putAt(RecordingKeys.meta(sessionId), body, "application/json");
+        } catch (IOException | RuntimeException ex) {
+            log.warn("M2 会话 {} 记录录像 fps 失败: {}", sessionId, ex.toString());
+        }
+    }
+
+    /** 读回 begin 时记住的 fps；没有记录（旧数据）或读不出来时退回 defaultFps。 */
+    private int recoverFps(String sessionId) {
+        try {
+            byte[] raw = store.read(RecordingKeys.meta(sessionId));
+            if (raw == null) {
+                return defaultFps;
+            }
+            JsonNode node = json.readTree(raw);
+            int fps = node.path("fps").asInt(defaultFps);
+            if (fps < 1 || fps > 10) {
+                return defaultFps;
+            }
+            return fps;
+        } catch (IOException | RuntimeException ex) {
+            log.warn("M2 会话 {} 读取录像 fps 失败，按默认 {} 续录: {}", sessionId, defaultFps, ex.toString());
+            return defaultFps;
+        }
+    }
 
     /**
      * 按 {@code /recording} 的口径取会话：**404 一律是 recording-not-found**。

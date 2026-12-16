@@ -40,10 +40,11 @@ import org.springframework.stereotype.Component;
  * 读取时先按前 12 字节取 nonce，剩下的整块交给 GCM——不需要额外的长度字段，
  * 因为标签长度固定是 128 位。
  *
- * <p><b>为什么不加 AAD（关联数据）</b>：加了就能把密文"绑死"到某个 profileId/版本上，
- * 防止密文被搬到另一份档案下面。但契约没约定 AAD，加了就变成 worker 单方面的私有格式，
- * 将来做数据迁移工具或让任何第三方校验时都要先猜出这层约定。一期的威胁模型里，
- * 能改对象存储的人已经能改一切，AAD 挡不住什么。所以保持格式最简：非 AEAD 部分零附加。
+ * <p><b>AAD 绑定 profileId（安全修复）</b>：加密/解密时把
+ * {@code "minibrowser-profile-v1:" + profileId} 的 UTF-8 字节作为 GCM 关联数据
+ * （{@code Cipher.updateAAD}）。密文因此被绑死到具体档案：把 profile A 的密文搬到
+ * profile B 下面解密会认证失败（{@code TAG_MISMATCH}），而不会悄悄恢复出 A 的登录态。
+ * 这是有意为之的格式变更：<b>旧格式（无 AAD）的密文不再兼容</b>，需要按新格式重新写入。
  */
 @Component
 public class ProfileCipher {
@@ -61,6 +62,9 @@ public class ProfileCipher {
 
     /** AES-256 的密钥长度。短于 32 字节的密钥在 AES-256 下根本不被接受。 */
     private static final int KEY_BYTES = 32;
+
+    /** AAD 的域分离前缀；后接 profileId 原文，不做 trim/大小写折叠，保证绑定精确。 */
+    private static final String AAD_PREFIX = "minibrowser-profile-v1:";
 
     /** 环境变量名形如 {@code PROFILE_KEY_V1}、{@code PROFILE_KEY_V2}，数字就是 keyVersion。 */
     private static final Pattern KEY_ENV_NAME = Pattern.compile("^PROFILE_KEY_V(\\d+)$");
@@ -195,12 +199,14 @@ public class ProfileCipher {
      * 会让攻击者恢复出明文异或值。随机 12 字节在 2^32 次加密内碰撞概率可忽略，
      * 而一份档案的版本号远到不了那个量级。
      *
+     * @param profileId 档案 ID（{@code prof_xxx}），用于 AAD 绑定，不能为空
      * @param plaintext Playwright {@code storageState()} 序列化后的 UTF-8 字节
      */
-    public Sealed seal(byte[] plaintext) {
+    public Sealed seal(String profileId, byte[] plaintext) {
         if (plaintext == null || plaintext.length == 0) {
             throw new IllegalArgumentException("登录态明文不能为空：空档案应当删除，而不是加密一个空对象");
         }
+        byte[] aad = aad(profileId);
         int version = writeVersion();
         SecretKeySpec key = keys.get(version);
 
@@ -209,6 +215,7 @@ public class ProfileCipher {
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, nonce));
+            cipher.updateAAD(aad);
             byte[] sealed = cipher.doFinal(plaintext);
 
             byte[] out = new byte[NONCE_BYTES + sealed.length];
@@ -224,11 +231,13 @@ public class ProfileCipher {
     /**
      * 解密。用 {@code keyVersion} 指定的那一版密钥。
      *
+     * @param profileId     该密文所属档案 ID；用于 AAD 绑定，不能为空
      * @param sealed        {@code nonce || ciphertext || tag}
      * @param keyVersion    密文是用哪一版密钥加的；来源是 {@code RedeemStorageRefResponse.keyVersion}
      * @throws ProfileCipherException 版本不认识、密文长度不对、或认证标签校验失败
      */
-    public byte[] open(byte[] sealed, int keyVersion) {
+    public byte[] open(String profileId, byte[] sealed, int keyVersion) {
+        byte[] aad = aad(profileId);
         SecretKeySpec key = keys.get(keyVersion);
         if (key == null) {
             throw new ProfileCipherException(ProfileCipherException.Reason.KEY_VERSION_UNKNOWN,
@@ -246,12 +255,13 @@ public class ProfileCipher {
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, nonce));
+            cipher.updateAAD(aad);
             return cipher.doFinal(body);
         } catch (javax.crypto.AEADBadTagException e) {
-            // 认证失败只有两种成因，而且排查方向相反，所以两种都写进消息里
+            // 认证失败常见成因：密文被改、密钥版本记错、或者密文被搬到了别的 profileId 下面
             throw new ProfileCipherException(ProfileCipherException.Reason.TAG_MISMATCH,
-                    "V" + keyVersion + " 密钥下 GCM 认证失败：密文被改动过，或者这份密文其实"
-                            + "不是用 V" + keyVersion + " 加密的（版本号记错）", e);
+                    "V" + keyVersion + " 密钥下 GCM 认证失败：密文被改动过、与当前 profileId 不匹配，"
+                            + "或者这份密文其实不是用 V" + keyVersion + " 加密的（版本号记错）", e);
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("JRE 不支持 AES/GCM", e);
         }
@@ -268,7 +278,15 @@ public class ProfileCipher {
         if (profile == null) {
             throw new IllegalArgumentException("RedeemedProfile 为空");
         }
-        return open(profile.cipher(), profile.keyVersion());
+        return open(profile.profileId(), profile.cipher(), profile.keyVersion());
+    }
+
+    /** AAD = UTF-8("minibrowser-profile-v1:" + profileId)；profileId 缺失直接拒绝，绝不退化成固定值。 */
+    private static byte[] aad(String profileId) {
+        if (profileId == null || profileId.isBlank()) {
+            throw new IllegalArgumentException("profileId 不能为空：登录态密文必须通过 AAD 绑定到具体档案");
+        }
+        return (AAD_PREFIX + profileId).getBytes(java.nio.charset.StandardCharsets.UTF_8);
     }
 
     /** 加密结果：可直接用于 {@code PUT /profiles/{profileId}/storage-ref} 的请求体。 */

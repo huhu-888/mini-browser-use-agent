@@ -52,12 +52,15 @@ public class WsTicketStore {
     private final long ttlSeconds;
 
     /**
-     * 一张已签发的票。{@code sessionId} / {@code projectId} 是握手侧要再核对的两项。
+     * 一张已签发的票。{@code sessionId} / {@code projectId} / {@code userId} 是签发时绑定、
+     * 握手侧要再核对的几项。
      *
+     * @param userId    签发时 JWT 的主体（已认证用户 id）。票据把"已完成授权的主体"搬到握手上；
+     *                  握手侧据此核对 {@code projectId} 归属。
      * @param expiresAt 从**签发**算起，不从握手算起（契约 §2.2）。长连接跨过 300 秒没问题，
      *                  票只在握手那一瞬有用，握手完成后票据和连接再没有关系。
      */
-    public record Issued(String sessionId, String projectId, Instant expiresAt) {
+    public record Issued(String sessionId, String projectId, Long userId, Instant expiresAt) {
     }
 
     public WsTicketStore(@Value("${app.m2.ws-ticket-ttl-seconds:300}") long ttlSeconds) {
@@ -74,7 +77,10 @@ public class WsTicketStore {
      * @return 32 字节随机数的 base64url（无填充）。不用 UUID：UUIDv4 只有 122 位随机，
      *         而且第 3、4 段是版本位和变体位，肉眼看不出但会削弱"猜不到"这条性质。
      */
-    public synchronized String issue(String sessionId, String projectId) {
+    public synchronized String issue(String sessionId, String projectId, long userId) {
+        if (sessionId == null || projectId == null) {
+            throw new IllegalArgumentException("签发 WS ticket 需要 sessionId 与 projectId");
+        }
         sweepExpired();
         while (byTicket.size() >= MAX_LIVE) {
             Iterator<String> it = byTicket.keySet().iterator();
@@ -87,7 +93,7 @@ public class WsTicketStore {
         byte[] raw = new byte[32];
         random.nextBytes(raw);
         String ticket = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
-        byTicket.put(ticket, new Issued(sessionId, projectId, Instant.now().plusSeconds(ttlSeconds)));
+        byTicket.put(ticket, new Issued(sessionId, projectId, userId, Instant.now().plusSeconds(ttlSeconds)));
         return ticket;
     }
 

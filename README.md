@@ -1,13 +1,13 @@
-# Mini Browser Use Agent · monorepo 骨架
+# Mini Browser Use Agent · monorepo
 
-> 状态：Week 1 骨架。前端 12 页占位路由齐全，Java 服务可启动，契约单一真源已建。
+> 状态：骨架之上已落地 M1 账户项目权限、M2 云浏览器会话/WS/录像、M3 任务主链路（任务/运行/事件/产物/案例接口、Agent 执行循环、接管/归还/确认门、截止时间收口）、M4 录制回放读侧、M6 评测与 Profile 加固以及 Worker 端浏览器/Profile 隔离；前端已接入登录、项目切换、M2 直播、M3 任务列表/创建/详情/审批、M4 回放与 M6 页面，M5 工作流页面仍为占位。契约单一真源见 `packages/contracts`。M3 后端已离线编译并通过控制面/截止收口/HTTP 客户端单元测试，真实模型调用与端到端联调需在具备数据库、Worker 与模型 Key 的环境验证。
 > 详细分工与边界见 `../01-调研与方案/Mini Browser Use Agent 调研与实施方案.md`。
 
 ## 目录
 
 | 路径 | 内容 | 负责人 |
 |---|---|---|
-| `apps/web` | Vue 3 + Vite + Element Plus 前端（12 页占位路由） | 各模块前端部分 |
+| `apps/web` | Vue 3 + Vite + Element Plus 前端（部分页面已实现，其余为占位路由） | 各模块前端部分 |
 | `apps/server` | Spring Boot 3 主服务（任务控制面） | 各模块后端部分 |
 | `apps/browser-worker` | Playwright Java 浏览器 Worker | M2 认领人 |
 | `packages/contracts` | C1~C6 契约单一真源 + 生成脚本 | 全员，Week 1 冻结 |
@@ -118,8 +118,7 @@ java -jar apps/server/target/server-0.1.0-SNAPSHOT.jar
   reason=`timeout_auto_release`），实测 1.5 秒时仍归人、31 秒后回 AGENT/2。
 - `stop` 先广播 `status{STOPPED}` 再 `close(1000)`——先关前端就只会看到"莫名断线"并去重连。
 
-还差录像链路的两个读接口（`/recording`、`/recording/frames`）：worker 侧采帧逻辑还没有，
-`SessionDtos.Recording` 也还缺 manifest/startedAt/durationMs 等字段，M4 的回放页要等这条链。
+> 以上为 2026-12-10 端到端实测记录；后续修复见本文件末尾“2026-12-16 审查修复”一节。
 
 ## M2 录像与回放（2026-12-10 端到端实测）
 
@@ -229,20 +228,19 @@ M2 没重生成那天，Jackson 读到未知枚举值会直接抛错。现在 M2
   加一个可选字段是老客户端天然忽略的；**ws/v0.1.md 需要补一行说明**（待组长确认后再动真源）。
 - **降帧是单向的**：掉到 5fps 之后不会自己升回去，恢复要重连。契约没给恢复条件，
   凭空造一个"连续 N 帧 ack 就恢复"会让降帧在临界点来回抖。要改这条得先改契约。
-- **`ws-ticket` 只做了两道校验里的第二道**：契约要求「① JWT 主体有效 ② 主体+projectId 反查归属」，
-  但 server 里 M1 的鉴权一行都还没有（`m1` 包只有 package-info，全仓无 JWT 过滤器），
-  ①无处可做。Controller 已经接住 `Authorization` 头、服务层留了参数位，M1 落地只改方法体。
-  现状含义：**同项目内任何持有 projectId 的调用方能订阅任意会话画面**（一期可接受，但不是零风险）。
-- **前端页面都是占位**：路由与 meta.module 已固定，认领后只替换 component，别改路径。
+- **M1 鉴权已落地**（`m1` 包：JWT 过滤器、`ServiceTokenFilter`、`ProjectMembershipFilter`）。
+  `ws-ticket` 现在要求 Bearer JWT，`sub` 必须是有效用户，并通过会话归属与项目成员校验；
+  票据绑定 `(sessionId, projectId, userId, expiresAt)`，一次性消费。旧记录中“同项目任何调用方都能订阅”
+  的风险已关闭。
+- **前端部分页面仍是占位**：路由与 meta.module 已固定；已实现页面见文件开头状态说明，其余认领后替换 component，别改路径。
 - **录像帧的 key 是单段的、目录是平铺的**：`recf-<sid>-<offsetMs 九位>.jpg`，没有子目录。
   这是对象存储 key 形状的硬约束（`/media/{key}` 只有一个 path 变量），换来的是"列目录就能重建时间轴"；
   代价是同一目录里对象数会随录像线性增长。`LocalFileObjectStore.list` 每次扫一层目录，
   万级对象时是毫秒级——真到十万级要换 MinIO 或改成按 `rec-<sid>-` 前缀分桶。
 - **录像清单在每次分页时读一次盘**：不做缓存。清单可能几百 KB，但一天也没几个读者；
   而缓存引入的失效逻辑会让"回放少最后几秒"变成一个没人能归因的 bug。
-- **`recording.fps` 不落库**：建会话时传的 fps 只活在 recorder 里，进程重启后回到默认 2。
-  影响只是"重启前后采样密度不同"，时间轴仍然对得上（offsetMs 由绝对时间算）。
-  要持久化得加列，而那条"恰好 31 列"的断言就得跟着改——等真有人需要再动。
+- **`recording.fps` 不落库**：建会话时传的 fps 只活在 recorder 里，录制恢复时 `RecordingService` 会尽量从既有录像清单读回 fps（旧数据或读失败退回默认 2），因此不再必然回到默认值；
+  时间轴仍由绝对时间算得。要持久化得加列，而那条"恰好 31 列"的断言就得跟着改——等真有人需要再动。
 - **录像与 `browser_session` 是同一行**：契约要求「recording 记录自带 projectId 冗余列」，
   而本实现里两者本来就在同一行、同一个 `project_id`，不可能分叉。代价是**会话行不能删**；
   一期没有任何代码删会话行（契约里会话终止后长期保留，报告要按它统计）。
@@ -264,3 +262,17 @@ M2 没重生成那天，Jackson 读到未知枚举值会直接抛错。现在 M2
   构建 worker 前**建议**在 `deploy/.env` 写 `M2_REPO=<本机 ~/.m2/repository 绝对路径>`：`driver-bundle` 是 165MB 单文件，容器内直连 Maven Central 会在 13MB 处断流；配了就走宿主缓存，实测 maven 阶段 0 下载。不配也能构建，只是要联网硬拉。
   另：`eclipse-temurin:17-jre` 是浮动 tag，2026-12-09 已指向 Ubuntu 25.10，`libasound2` 改名 `libasound2t64`；Dockerfile 里改成了「固定名先装、改过名的逐个试」，发行版换代不用再动它。
 - **docker-compose 密码是开发默认值**：部署到公网前必须换掉。
+
+## 2026-12-16 审查修复
+
+本轮按全量代码审查结果做了针对性修复（未提交，工作区改动）。
+
+- **M1 / 鉴权**：JWT 密钥不再回退到公开默认值；`/auth/**` 与 `/projects` 的匿名暴露面收紧；`/storage-refs/redeem` 要求服务令牌；项目归属成员校验统一走 `ProjectMembershipFilter`；401/403 统一为 Problem 响应；前端 401 清理会话态并跳登录。
+- **M2 / 会话与 WS**：`WsTicketService` 签发票据强制 JWT + 会话归属 + 成员校验；`WsConnection.sendFrame` 先登记在途帧再发送，失败回滚；连接注册表改为原子 compute；降帧 status 只发给该连接；新增 `HumanControlWatchdog` 处理 HUMAN 控制权 30 秒自动交还（含“本拍不重复计时”兜底）；close reason 按 UTF-8 字节截断；心跳独立线程池，避免慢连接阻塞控制帧；`RecordingRegistry.closeAndList` 在同一临界区关闭并锁清单，列目录失败标 `FAILED`；`LocalFileObjectStore.list` 不再吞 IO 异常；恢复录制时读回 fps。
+- **M4 / 回放**：`ReplayStatusResolver` 以 C2 真实 Recording 状态为准：`NO_SESSION → DISABLED → FAILED → EXPIRED → READY → RECORDING/未封口→FAILED`（Run 已终态但录像仍 RECORDING 时不再无限报 RECORDING，也不伪造 READY）。该顺序与历史评审记录不同，以本实现及 `ReplayStatusResolver` Javadoc 为准。
+- **M6 / 评测**：评测请求校验与数值边界加固；评测 worker 不匹配/僵死任务可恢复；前端评测/Profile 页面轮询与 401 处理同步。
+- **M6 / Profile**：`verify` 保持诚实语义——不再以“密文存在/可读”推断 `VALID` 或改写 `status/lastVerifiedAt/lastUsedAt`，无真实探测通道时统一返回 `result="UNKNOWN"` + 当前真实 `profileStatus`；状态只由真实验证会话的当前版本观测（`observations`）推进，`VALID`/`EXPIRED` 按 `LOGGED_IN`/`LOGIN_REQUIRED` 单调更新，迟到/旧版本观测只落事件不回写。`load/update/delete/observe` 通过行锁与绑定唯一约束处理并发，签发 ref 失败/回滚会吊销孤儿 ref；`delete` 为幂等墓碑（保留原 `deletedAt`、不延长留存），写 `retentionUntil = max(now+30d, 原值)` 并吊销已签发 storageRef；`ObjectStoreJanitor` 按 `retention_until` 精确清理 Profile 密文。
+- **Worker**：`BrowserSessionService` 的 Javadoc 修复 `route("**/*")` 提前闭合注释的编译错误；新增 `NavigationPolicy` 导航白名单校验；`act` 返回 `Outcome` 与 server `WorkerActResponse` 字段对齐；`start` 接收 `allowedDomains`；输入参数严格校验（非法参数 400 `invalid-argument`）；Profile 密文/隔离相关加固与测试补全。
+- **前端**：新增/完善登录态 store、`ProjectSwitcher`、`LoginView`、401 处理；M2 直播、M4 回放、M6 页面与 API 客户端适配鉴权头。
+
+验证边界（如实记录）：Java 17 离线手工 `javac` 编译 server 主代码与测试源码通过；非 Spring 单测 19 个类 243/243 通过；worker 在本地缓存 Playwright 1.51.0 下 `mvn -o test` 62/62 通过（仓库 pom 声明 1.48.0，验证时用 `-Dplaywright.version=1.51.0` 覆盖，未改 pom）；12 个 `@SpringBootTest/@DataJpaTest` 集成测试仅编译未运行（本机 Maven 缓存的 H2 包损坏，且离线无法补）；前端未执行 `vue-tsc` / Vite 构建（缺离线 npm 包）。请在有网络/完整依赖的环境执行 `./mvnw -pl apps/server test`（或 `mvn -pl apps/server test`）与 `apps/web` 的 `npm run build` 做最终确认。

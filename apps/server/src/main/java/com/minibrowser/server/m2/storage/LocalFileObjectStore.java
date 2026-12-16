@@ -235,6 +235,30 @@ public class LocalFileObjectStore implements ObjectStore {
     }
 
     /**
+     * 按精确 key 删除单个对象，返回是否真的删掉了一个已存在的对象。
+     *
+     * <p>key 先过与 {@link #read}/{@link #putAt} 相同的 {@link #resolve} 校验：形状非法、
+     * 为空或解析后逃出 root 一律返回 {@code false} 且不碰文件系统。删除失败（被占用、权限）
+     * 只记 warn 并返回 {@code false}，不中断调用方的批量清理——下一轮还会再试。
+     *
+     * <p>{@code deleteIfExists} 只删这一个路径，符号链接被删的是链接本身而不是它指向的目标；
+     * 不跟随链接、不递归目录。
+     */
+    @Override
+    public boolean delete(String key) {
+        Path target = resolve(key);
+        if (target == null) {
+            return false;
+        }
+        try {
+            return Files.deleteIfExists(target);
+        } catch (IOException e) {
+            log.warn("删除对象失败 {}: {}", key, e.toString());
+            return false;
+        }
+    }
+
+    /**
      * 列对象目录。root 下是平铺的单段 key（见 {@link #KEY_SHAPE}），所以只扫一层，
      * 不用 {@code Files.walk}——那是给"以后真弄成目录树"留的，现在用不上。
      *
@@ -251,10 +275,11 @@ public class LocalFileObjectStore implements ObjectStore {
                     .sorted()
                     .toList();
         } catch (IOException e) {
-            // 列不出来不是"没有对象"，是存储坏了。返空列表会让调用方以为录像 0 帧，
-            // 所以这里至少留一条 warn，且不吞掉原因。
-            log.warn("列出对象前缀 {} 失败: {}", p, e.toString());
-            return List.of();
+            // 列不出来不是"没有对象"，是存储坏了。旧实现吞掉 IOException 返回空列表，
+            // 调用方（录像收尾）于是把"目录读不了"当成"一帧都没有"，写出一份 0 帧的 READY 清单。
+            // 与 putAt 一致：以运行时异常向调用方传播（ObjectStore.list 的约定）。
+            log.error("列出对象前缀 {} 失败: {}", p, e.toString());
+            throw new IllegalStateException("列出对象前缀失败: " + p, e);
         }
     }
 
@@ -282,7 +307,9 @@ public class LocalFileObjectStore implements ObjectStore {
             return null;
         }
         Path p = root.resolve(key).normalize();
-        return p.startsWith(root) ? p : null;
+        // 必须排除 p 恰好等于 root 的退化情形：KEY_SHAPE 允许 "."，root.resolve(".").normalize()
+        // 就是 root 自己——delete(".") 会把根目录本身删掉（空目录时直接成功），put/read 也会打在目录上。
+        return p.startsWith(root) && !p.equals(root) ? p : null;
     }
 
     /**

@@ -67,36 +67,66 @@ public class SessionReaper {
             log.warn("M2 空闲回收扫描失败，下一轮重试: {}", e.toString());
             return;
         }
-        if (candidates.isEmpty()) {
+        if (!candidates.isEmpty()) {
+            Instant now = Instant.now();
+            int reaped = 0;
+            int skipped = 0;
+            for (BrowserSessionEntity e : candidates) {
+                // 两个判断分工：SQL 给"READY 且 idle_since 早于现在"的候选（能走索引），
+                // 这里按每行自己的阈值精判。阈值是每行可配的，所以只能逐行算。
+                if (!isExpired(e, now)) {
+                    continue;
+                }
+                try {
+                    if (sessions.reapIdle(e.getId())) {
+                        reaped++;
+                    } else {
+                        // 抢占失败：用户刚好点了停止，或另一个实例先扫到了；或者 worker 未确认关闭，
+                        // 会话保持 STOPPING 等第二轮重试。正常竞争/可重试状态，不是错误。
+                        skipped++;
+                    }
+                } catch (RuntimeException ex) {
+                    // 单条失败不连累其他：这一条下轮再来，其余照常回收。
+                    log.warn("M2 会话 {} 空闲回收失败，下一轮重试: {}", e.getId(), ex.toString());
+                }
+            }
+
+            // 只在真的有动作时打 INFO：每 30 秒一条「什么都没做」会把有用的日志淹掉
+            // （和 ObjectStoreJanitor 同一个取舍）。
+            if (reaped > 0 || skipped > 0) {
+                log.info("M2 空闲回收完成：回收 {} 个，抢占失败 {} 个（候选 {} 个）", reaped, skipped, candidates.size());
+            }
+        }
+
+        // 第二轮：上一轮停在 STOPPING 的会话重试收尾。
+        // 为什么必须有：completeStop 在 worker 未确认关闭时故意不写 STOPPED（否则就是
+        // 假终态 + 幽灵浏览器），状态保持 STOPPING 提交；而 findIdleCandidates 只扫 READY，
+        // 它们不会再次出现在第一轮候选里。没有这一轮，worker 一恢复这些会话也永远卡在
+        // STOPPING 占着容量额度。retryStop 只在状态仍为 STOPPING 时执行，幂等。
+        // 注意第一轮的 `candidates.isEmpty()` 不能提前 return，否则没空闲候选时永远不会重试。
+        List<BrowserSessionEntity> stopping;
+        try {
+            stopping = repo.findByStatusIn(List.of("STOPPING"));
+        } catch (RuntimeException e) {
+            log.warn("M2 STOPPING 会话扫描失败，下一轮重试: {}", e.toString());
             return;
         }
-
-        Instant now = Instant.now();
-        int reaped = 0;
-        int skipped = 0;
-        for (BrowserSessionEntity e : candidates) {
-            // 两个判断分工：SQL 给"READY 且 idle_since 早于现在"的候选（能走索引），
-            // 这里按每行自己的阈值精判。阈值是每行可配的，所以只能逐行算。
-            if (!isExpired(e, now)) {
-                continue;
-            }
+        if (stopping == null || stopping.isEmpty()) {
+            return;
+        }
+        int retried = 0;
+        for (BrowserSessionEntity e : stopping) {
             try {
-                if (sessions.reapIdle(e.getId())) {
-                    reaped++;
-                } else {
-                    // 抢占失败：用户刚好点了停止，或另一个实例先扫到了。正常竞争，不是错误。
-                    skipped++;
+                if (sessions.retryStop(e.getId())) {
+                    retried++;
                 }
             } catch (RuntimeException ex) {
-                // 单条失败不连累其他：这一条下轮再来，其余照常回收。
-                log.warn("M2 会话 {} 空闲回收失败，下一轮重试: {}", e.getId(), ex.toString());
+                // 单条失败不连累其他，下一轮再来。
+                log.warn("M2 会话 {} STOPPING 重试收尾失败，下一轮重试: {}", e.getId(), ex.toString());
             }
         }
-
-        // 只在真的有动作时打 INFO：每 30 秒一条「什么都没做」会把有用的日志淹掉
-        // （和 ObjectStoreJanitor 同一个取舍）。
-        if (reaped > 0 || skipped > 0) {
-            log.info("M2 空闲回收完成：回收 {} 个，抢占失败 {} 个（候选 {} 个）", reaped, skipped, candidates.size());
+        if (retried > 0) {
+            log.info("M2 STOPPING 会话重试收尾完成：{} 个（候选 {} 个）", retried, stopping.size());
         }
     }
 

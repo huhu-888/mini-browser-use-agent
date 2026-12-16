@@ -40,4 +40,9 @@ final class EvalTaskCatalog {
     static List<String> defaultTasks() {
         return DEFAULT_TASKS;
     }
+
+    /** 显式传入的 taskIds 必须来自当前固定子集目录，未知任务直接走请求校验错误。 */
+    static boolean contains(String taskId) {
+        return taskId != null && DEFAULT_TASKS.contains(taskId);
+    }
 }

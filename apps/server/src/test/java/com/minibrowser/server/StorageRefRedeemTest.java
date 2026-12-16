@@ -151,6 +151,23 @@ class StorageRefRedeemTest {
         ApiException ex = catchThrowableOfType(() -> service.redeem(ref), ApiException.class);
         assertThat(ex.getStatus()).isEqualTo(410);
         assertThat(ex.getCode()).isEqualTo("storage-ref-expired");
+        // 过期 ref 必须**先读后抢占**：失败路径根本不能执行 claim，否则 Redis 里会留下
+        // :used 占位，把一条从未被兑换过的 ref 标成 consumed（并发下还会误伤重新签发的同值 ref）。
+        // 手工 claim 仍返回 true，说明 redeem 没有动过消费标记。
+        assertThat(refs.claim(ref)).as("过期 ref 被 redeem 执行了 claim").isTrue();
+    }
+
+    @Test
+    @DisplayName("从未签发过的 ref（形状合法但内容不存在）→ 410 storage-ref-expired，且不留下消费占位")
+    void unknownRefIsNotClaimed(@TempDir Path root) {
+        InMemoryRefStore refs = new InMemoryRefStore();
+        StorageRefService service = new StorageRefService(refs, new ProfileCipherStore(objectStore(root)));
+        String neverIssued = "srf_" + "0".repeat(32);
+
+        ApiException ex = catchThrowableOfType(() -> service.redeem(neverIssued), ApiException.class);
+        assertThat(ex.getStatus()).isEqualTo(410);
+        assertThat(ex.getCode()).isEqualTo("storage-ref-expired");
+        assertThat(refs.claim(neverIssued)).as("不存在的 ref 被 redeem 执行了 claim").isTrue();
     }
 
     @Test
@@ -210,22 +227,39 @@ class StorageRefRedeemTest {
     }
 
     @Test
-    @DisplayName("密文不会被清理器当临时对象删掉：放 31 天仍然读得出来")
-    void janitorKeepsProfileCipher(@TempDir Path root) throws Exception {
+    @DisplayName("24h 临时档不误删 profile 密文：放 25 小时仍然读得出来")
+    void janitorKeepsProfileCipherAtTempAge(@TempDir Path root) throws Exception {
         LocalFileObjectStore store = objectStore(root);
         ProfileCipherStore ciphers = new ProfileCipherStore(store);
         ObjectStoreJanitor janitor = new ObjectStoreJanitor(store, 24, 30);
 
         String key = ciphers.write(PROFILE_ID, 1, CIPHER);
 
-        // 密文的寿命由 profile.retention_until 决定，跟对象年龄无关。清理器默认按 24h 删，
-        // 少了 profile- 这一条豁免，今天建好的档案明天兑换就报 410，而人只会去查 ref。
-        Files.setLastModifiedTime(root.resolve(key), FileTime.from(Instant.now().minus(Duration.ofDays(31))));
+        // 密文的寿命由 profile.retention_until 决定，不是临时截图的 24h：超过 24h 仍须可兑换。
+        Files.setLastModifiedTime(root.resolve(key), FileTime.from(Instant.now().minus(Duration.ofHours(25))));
         janitor.purgeExpired();
 
         assertThat(ciphers.read(PROFILE_ID, 1))
-                .as("登录态密文被当临时截图删掉了")
+                .as("登录态密文被当临时截图在 24h 档删掉了")
                 .isEqualTo(CIPHER);
+    }
+
+    @Test
+    @DisplayName("没有档案记录可查的孤儿 profile 密文，超过 30 天兜底期由清理器回收")
+    void janitorPurgesOrphanProfileCipherAfterRetention(@TempDir Path root) throws Exception {
+        LocalFileObjectStore store = objectStore(root);
+        ProfileCipherStore ciphers = new ProfileCipherStore(store);
+        ObjectStoreJanitor janitor = new ObjectStoreJanitor(store, 24, 30);
+
+        String key = ciphers.write(PROFILE_ID, 1, CIPHER);
+
+        // 旧实现把 profile- 当永久前缀，这里放 31 天也删不掉，retention_until 形同虚设。
+        // 新策略：没有档案行可查的孤儿对象至少保留 30 天兜底期，到期由 janitor 回收。
+        Files.setLastModifiedTime(root.resolve(key), FileTime.from(Instant.now().minus(Duration.ofDays(31))));
+        janitor.purgeExpired();
+
+        assertThat(store.read(key)).as("无主且超过 30 天兜底期的 profile 密文必须被回收").isNull();
+        assertThat(ciphers.read(PROFILE_ID, 1)).isNull();
     }
 
     // ---------------------------------------------------------------- 服务令牌

@@ -18,6 +18,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -39,7 +40,7 @@ class EvalControllerTest {
         String project = uniqueProject();
         String body = baseRequest(project)
                 + ",\"maxSteps\":5,\"maxBudget\":12.5,"
-                + "\"taskIds\":[\"miniwob.alpha\",\"miniwob.beta\",\"miniwob.gamma\"]}";
+                + "\"taskIds\":[\"miniwob.click-button\",\"miniwob.click-checkboxes\",\"miniwob.click-dialog\"]}";
 
         MvcResult created = mvc.perform(post("/api/eval/runs")
                         .header("X-Project-Id", project)
@@ -54,7 +55,7 @@ class EvalControllerTest {
                 .andExpect(jsonPath("$.finishedTasks").value(0))
                 .andExpect(jsonPath("$.maxSteps").value(5))
                 .andExpect(jsonPath("$.maxBudget").value(12.5))
-                .andExpect(jsonPath("$.taskIds[0]").value("miniwob.alpha"))
+                .andExpect(jsonPath("$.taskIds[0]").value("miniwob.click-button"))
                 .andExpect(jsonPath("$.profileId").doesNotExist())
                 .andExpect(jsonPath("$.startedAt").doesNotExist())
                 .andReturn();
@@ -231,6 +232,31 @@ class EvalControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("invalid-argument"));
 
+        mvc.perform(post("/api/eval/runs")
+                        .header("X-Project-Id", project)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(baseRequest(project) + ",\"maxSteps\":2147483647}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("invalid-argument"));
+
+        mvc.perform(get("/api/eval/runs").header("X-Project-Id", project))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(0));
+    }
+
+    @Test
+    void unknownTaskIdsAreRejectedAsInvalidRequestNotModelFailure() throws Exception {
+        String project = uniqueProject();
+        mvc.perform(post("/api/eval/runs")
+                        .header("X-Project-Id", project)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(baseRequest(project)
+                                + ",\"taskIds\":[\"miniwob.click-button\",\"miniwob.does-not-exist\"]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("invalid-argument"))
+                .andExpect(jsonPath("$.detail").value(containsString("miniwob.does-not-exist")));
+
+        // 非法请求不能落库成批次或任务，也不能伪装成模型失败。
         mvc.perform(get("/api/eval/runs").header("X-Project-Id", project))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.total").value(0));

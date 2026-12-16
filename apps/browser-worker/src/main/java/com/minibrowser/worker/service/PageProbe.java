@@ -85,14 +85,7 @@ public final class PageProbe {
                 if (!(o instanceof Map<?, ?> m)) {
                     continue;
                 }
-                all.add(new Node(
-                        all.size(),
-                        str(m.get("role")),
-                        str(m.get("name")),
-                        str(m.get("value")),
-                        str(m.get("htmlTag")),
-                        num(m.get("x")), num(m.get("y")), num(m.get("w")), num(m.get("h")),
-                        bool(m.get("enabled")), bool(m.get("focused")), bool(m.get("inViewport"))));
+                all.add(mapNode(all.size(), m));
             }
         }
 
@@ -100,6 +93,30 @@ public final class PageProbe {
         boolean truncated = total > maxNodes;
         List<Node> nodes = truncated ? all.subList(0, maxNodes) : all;
         return new Probe(url, title, vw, vh, nodes, total, truncated);
+    }
+
+    /**
+     * 页面脚本交回的单个节点 → Java 节点。
+     *
+     * <p><b>密码脱敏在这里再做一遍（纵深防御）</b>：页面脚本已经按 input.type 把口令框的
+     * value 置为 null 并打上 {@code secret} 标记，这里仍按标记与 role=password 双重判断，
+     * 保证即使脚本只改了标记或 role 被 aria role 覆盖，明文口令也不会进入节点表、
+     * 更不会回传给 server / 前端。密码节点的 value 是 {@code null}（不是空串），
+     * 以区分"没有值"和"有值但被脱敏"。hidden 输入在脚本里本来就不收集，不在此列。
+     */
+    static Node mapNode(int ref, Map<?, ?> m) {
+        String role = str(m.get("role"));
+        boolean secret = bool(m.get("secret")) || "password".equalsIgnoreCase(role);
+        String rawValue = m.get("value") == null ? null : m.get("value").toString();
+        String value = secret ? null : rawValue;
+        return new Node(
+                ref,
+                role,
+                str(m.get("name")),
+                value,
+                str(m.get("htmlTag")),
+                num(m.get("x")), num(m.get("y")), num(m.get("w")), num(m.get("h")),
+                bool(m.get("enabled")), bool(m.get("focused")), bool(m.get("inViewport")));
     }
 
     private static String safeTitle(Page page) {
@@ -204,15 +221,22 @@ public final class PageProbe {
                 const inVp = rect.bottom > 0 && rect.right > 0
                           && rect.top < window.innerHeight && rect.left < window.innerWidth;
 
+                // 密码框按**真实 input type** 判定，而不是按 role：aria role 可能把
+                // <input type="password"> 标成 textbox，按 role 判会漏掉它。
+                const tagLower = el.tagName.toLowerCase();
+                const inputType = tagLower === 'input' ? String(el.type || '').toLowerCase() : '';
+                const isSecret = inputType === 'password';
                 let value = '';
-                if (typeof el.value === 'string') value = el.value;
+                if (!isSecret && typeof el.value === 'string') value = el.value;
 
                 els.push(el);
                 out.push({
                   role: role,
                   name: nameOf(el),
-                  value: value,
-                  htmlTag: el.tagName.toLowerCase(),
+                  // 口令明文不发出去，连空串都不发：null 表示"不提供该值"。
+                  value: isSecret ? null : value,
+                  secret: isSecret,
+                  htmlTag: tagLower,
                   x: Math.round(rect.left + window.scrollX),
                   y: Math.round(rect.top + window.scrollY),
                   w: w,

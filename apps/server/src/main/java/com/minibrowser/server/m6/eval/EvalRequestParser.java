@@ -22,6 +22,7 @@ final class EvalRequestParser {
 
     private static final Pattern PROFILE_ID = Pattern.compile("^prof_[A-Za-z0-9_]+$");
     private static final BigDecimal MAX_BUDGET = new BigDecimal("99999999.9999");
+    private static final int MAX_STEPS = 1000;
 
     record Command(
             String tasksetVersion,
@@ -108,6 +109,9 @@ final class EvalRequestParser {
             if (maxSteps < 1) {
                 throw invalid("maxSteps 必须 >=1");
             }
+            if (maxSteps > MAX_STEPS) {
+                throw invalid("maxSteps 不能超过 " + MAX_STEPS);
+            }
         }
 
         BigDecimal maxBudget = null;
@@ -155,6 +159,9 @@ final class EvalRequestParser {
                 }
                 if (!seen.add(taskId)) {
                     throw invalid("taskIds 不能重复: " + taskId);
+                }
+                if (!EvalTaskCatalog.contains(taskId)) {
+                    throw invalid("未知的 taskId（不在当前评测任务目录中）: " + taskId);
                 }
                 taskIds.add(taskId);
             }

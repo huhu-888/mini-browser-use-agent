@@ -28,8 +28,10 @@ class ProfileRepositoryTest {
         assertThat(found.getCurrentVersion()).isEqualTo(1);
         assertThat(repository.existsByProjectIdAndNameAndDeletedAtIsNull("proj_1", "demo")).isTrue();
 
+        Instant now = Instant.now();
+        Instant retainUntil = now.plus(ProfileService.RETENTION_AFTER_DELETE);
         int updated = repository.casUpdateStorage(
-                "prof_test", 1, 2, ProfileStatus.VALID, "prf_prof_test@v2", Instant.now());
+                "prof_test", 1, 2, ProfileStatus.VALID, "prf_prof_test@v2", now, retainUntil);
         assertThat(updated).isEqualTo(1);
 
         ProfileEntity after = repository.findById("prof_test").orElseThrow();
@@ -37,5 +39,11 @@ class ProfileRepositoryTest {
         assertThat(after.getKeyVersion()).isEqualTo(2);
         assertThat(after.getStatus()).isEqualTo(ProfileStatus.VALID);
         assertThat(after.getProfileRef()).isEqualTo("prf_prof_test@v2");
+        assertThat(after.getRetentionUntil()).isEqualTo(retainUntil);
+
+        // 版本过期后 CAS 不生效（已不是 expectedVersion=1）。
+        int stale = repository.casUpdateStorage(
+                "prof_test", 1, 3, ProfileStatus.UNVERIFIED, "prf_prof_test@v2", now, retainUntil);
+        assertThat(stale).isZero();
     }
 }

@@ -167,10 +167,15 @@ public class WsFramePump {
         for (WsConnection conn : ready) {
             // duplicate 是必须的：BinaryMessage 会从同一个 ByteBuffer 读，共享一个实例时
             // 第一个连接读完 position 就到底了，后面的人收到空帧。
-            if (conn.sendBinary(payload.duplicate())) {
-                conn.markFrameSent(frameId, System.nanoTime());
+            //
+            // 记账与发送必须在 WsConnection 的同一把锁里原子完成（见 sendFrame）：
+            // SENT → 帧号和发送时刻都已记账；BUSY → 槽位已被占，不改任何状态、不关连接；
+            // FAILED → 写入失败，在途帧号已回滚，这里只负责把坏连接摘掉。
+            WsConnection.FrameSendResult result =
+                    conn.sendFrame(payload.duplicate(), frameId, System.nanoTime());
+            if (result == WsConnection.FrameSendResult.SENT) {
                 sent++;
-            } else {
+            } else if (result == WsConnection.FrameSendResult.FAILED) {
                 registry.unregister(conn);
             }
         }
@@ -195,8 +200,10 @@ public class WsFramePump {
             // 会话没了：交给握手/关闭路径处理，这里不发假状态。
             return;
         }
-        registry.broadcast(sessionId, new WsDownlinkFrames.Status(status, null, WsConnection.DEGRADED_FPS));
-        log.info("M2 会话 {} 一条连接 5 秒没有 ack，降到 {}fps", sessionId, WsConnection.DEGRADED_FPS);
+        // 背压状态只属于触发降帧的那一条连接：只发给它本人，绝不广播给同会话的其它观众。
+        registry.sendTo(conn, new WsDownlinkFrames.Status(status, null, WsConnection.DEGRADED_FPS));
+        log.info("M2 会话 {} 连接 {} 5 秒没有 ack，降到 {}fps", sessionId, conn.connectionId(),
+                WsConnection.DEGRADED_FPS);
     }
 
     @PreDestroy

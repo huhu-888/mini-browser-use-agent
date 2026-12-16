@@ -5,10 +5,13 @@ import org.slf4j.LoggerFactory;
 import org.springframework.web.socket.BinaryMessage;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketMessage;
 import org.springframework.web.socket.WebSocketSession;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -17,12 +20,18 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p>这个类存在的唯一理由是：**{@code WebSocketSession} 的 {@code sendMessage} 不是线程安全的**，
  * 而本服务会从三个地方同时往同一条连接写——心跳线程（{@code ping}）、帧泵线程（二进制帧）、
  * 状态变更（{@code control} / {@code status} 帧，可能来自任意 HTTP 请求线程）。
- * 不加锁的后果不是"帧乱序"，而是 Tomcat 的 `WsRemoteEndpoint` 在并发写时抛
+ * 不加锁的后果不是"帧乱序"，而是 Tomcat 的 {@code WsRemoteEndpoint} 在并发写时抛
  * {@code IllegalStateException: The remote endpoint was in state [TEXT_PARTIAL_WRITING]}，
  * 然后这条连接就废了，而且日志上看不出来是谁写坏的。
  *
  * <p>锁放在**连接**上而不是全局：一条卡住的连接只该拖住它自己（契约 §2.5
  * "一条慢连接不许拖累其他连接"）。
+ *
+ * <p><b>帧发送与背压记账的原子性</b>：{@code inflightFrameId} / {@code inflightSinceNanos}
+ * 以前分两步写（先记录再发送，失败不回滚），会出现"发送失败但账上仍挂着一帧在途"，
+ * 500ms 后被当作丢帧并计入降帧。现在帧的"占位（记录在途）→ 写 socket"在 {@link #sendFrame}
+ * 中一次完成：写入失败回滚在途帧号、不计入已发送；槽位已被占用时返回 {@link FrameSendResult#BUSY}
+ * 且不改任何状态。
  */
 public final class WsConnection {
 
@@ -44,6 +53,19 @@ public final class WsConnection {
      */
     static final int DEGRADED_FPS = 5;
 
+    /** RFC 6455 §5.5 / §7.4.1：控制帧 payload ≤ 125 字节，close code 占 2 字节 → reason ≤ 123 字节。 */
+    static final int MAX_CLOSE_REASON_BYTES = 123;
+
+    /** 一帧二进制画面的投递结果。 */
+    public enum FrameSendResult {
+        /** 已成功写入 socket，并在途帧号已记账。 */
+        SENT,
+        /** 该连接当前已有一帧在途（或正在发送），本帧不应计入。 */
+        BUSY,
+        /** 写入失败：连接被标记关闭，在途帧号已回滚，不计已发送。 */
+        FAILED
+    }
+
     private final WebSocketSession ws;
     private final String sessionId;
     private final String projectId;
@@ -55,13 +77,17 @@ public final class WsConnection {
     /** 心跳：上次发 ping 的时刻、连续未回 pong 的次数。都不续期空闲计时（契约 §5.3 / §6）。 */
     private volatile long lastPingAtNanos;
     private volatile int missedPongs;
+    /** 是否已有一个 ping 正在/等待发送（异步心跳路径防止慢连接上任务堆积）。 */
+    private final AtomicBoolean pingScheduled = new AtomicBoolean(false);
+    /** 是否已经安排了"心跳超时关闭"，避免每个节拍重复提交关闭任务。 */
+    private final AtomicBoolean timeoutCloseScheduled = new AtomicBoolean(false);
 
     /** 背压：正在途中的帧号（-1 = 没有在途帧）与它发出去的时刻。 */
     private final AtomicLong inflightFrameId = new AtomicLong(-1L);
     private volatile long inflightSinceNanos;
     private volatile long lastAckAtNanos;
-    private volatile boolean degraded;
-    private volatile boolean degradeNotified;
+    private final AtomicBoolean degraded = new AtomicBoolean(false);
+    private final AtomicBoolean degradeNotified = new AtomicBoolean(false);
     private final AtomicLong droppedFrames = new AtomicLong();
 
     WsConnection(WebSocketSession ws, String sessionId, String projectId) {
@@ -95,19 +121,14 @@ public final class WsConnection {
         return deliver(new TextMessage(json));
     }
 
-    /**
-     * 发一条二进制帧。{@code payload} 必须已经是"13 字节头 + JPEG"，头部在这里拼
-     * 会让"帧格式只有一个真源"这件事多一个副本。
-     */
-    public boolean sendBinary(ByteBuffer payload) {
-        return deliver(new BinaryMessage(payload));
-    }
-
-    private boolean deliver(org.springframework.web.socket.WebSocketMessage<?> msg) {
+    private boolean deliver(WebSocketMessage<?> msg) {
         if (isClosed()) {
             return false;
         }
         synchronized (sendLock) {
+            if (closed) {
+                return false;
+            }
             try {
                 ws.sendMessage(msg);
                 return true;
@@ -122,6 +143,44 @@ public final class WsConnection {
         }
     }
 
+    /**
+     * 原子地"占住在途槽位 → 写一帧二进制"。整段在 {@link #sendLock} 内完成，
+     * 与文本帧写入、关闭互斥；与 {@link #markAck} 的交互靠 {@code inflightFrameId} 的 CAS 保证：
+     *
+     * <ul>
+     *   <li>先记录在途帧号再写 socket：客户端收到帧后立刻 ack 时，在途帧号已经可见，ack 不会落空；</li>
+     *   <li>写入失败：CAS 回滚在途帧号（只有仍是我们这一帧时才清），不留下"幽灵在途帧"
+     *       让 500ms 后误记一次丢帧/误触发降帧；</li>
+     *   <li>槽位已被占用（在途帧号 != -1）：不改任何状态直接返回 {@link FrameSendResult#BUSY}。</li>
+     * </ul>
+     *
+     * @param payload   已经包含 13 字节头的完整帧；调用方保证是本连接独占的 buffer
+     * @param frameId   本帧号
+     * @param nowNanos  发送时刻
+     */
+    public FrameSendResult sendFrame(ByteBuffer payload, long frameId, long nowNanos) {
+        synchronized (sendLock) {
+            if (closed) {
+                return FrameSendResult.FAILED;
+            }
+            if (inflightFrameId.get() >= 0L) {
+                return FrameSendResult.BUSY;
+            }
+            inflightSinceNanos = nowNanos;
+            inflightFrameId.set(frameId);
+            try {
+                ws.sendMessage(new BinaryMessage(payload));
+                return FrameSendResult.SENT;
+            } catch (IOException | RuntimeException ex) {
+                log.debug("M2 WS {} 帧 {} 写入失败，标记关闭并回滚在途记账: {}",
+                        connectionId, frameId, ex.toString());
+                closed = true;
+                inflightFrameId.compareAndSet(frameId, -1L);
+                return FrameSendResult.FAILED;
+            }
+        }
+    }
+
     /** 主动关闭。{@code code} 必须取自 {@link WsCloseCode}。 */
     public void close(int code, String reason) {
         synchronized (sendLock) {
@@ -132,7 +191,8 @@ public final class WsConnection {
             try {
                 // reason 会被浏览器拿到（CloseEvent.reason），所以写人话、不写堆栈。
                 // 长度上限 123 字节（RFC 6455），超了整个 close 帧会被对端判为协议错误。
-                ws.close(new CloseStatus(code, truncate(reason, 100)));
+                // 按 UTF-8 字节截断且不切断多字节字符，否则 CloseStatus 构造或对端解码会出错。
+                ws.close(new CloseStatus(code, truncateUtf8(reason, MAX_CLOSE_REASON_BYTES)));
             } catch (IOException | RuntimeException ex) {
                 log.debug("M2 WS {} 关闭失败: {}", connectionId, ex.toString());
             }
@@ -148,7 +208,7 @@ public final class WsConnection {
      */
     static void closeRaw(WebSocketSession ws, int code, String reason) {
         try {
-            ws.close(new CloseStatus(code, truncate(reason, 100)));
+            ws.close(new CloseStatus(code, truncateUtf8(reason, MAX_CLOSE_REASON_BYTES)));
         } catch (IOException | RuntimeException ex) {
             log.debug("M2 WS 拒绝握手时关闭失败（对端可能已经走了）: {}", ex.toString());
         }
@@ -161,17 +221,42 @@ public final class WsConnection {
     }
 
     void markPingSent(long nowNanos) {
-        this.lastPingAtNanos = nowNanos;
-        this.missedPongs++;
+        synchronized (sendLock) {
+            this.lastPingAtNanos = nowNanos;
+            this.missedPongs++;
+        }
     }
 
     int missedPongs() {
         return missedPongs;
     }
 
+    /** 该连接是否在超时判定上可以安排一次关闭（同一个超时只安排一次）。 */
+    boolean tryScheduleTimeoutClose() {
+        return timeoutCloseScheduled.compareAndSet(false, true);
+    }
+
+    /** 抢占"正在安排一次 ping"的标记；慢连接上任务未完时，后续节拍不会重复提交 ping。 */
+    boolean trySchedulePing() {
+        return pingScheduled.compareAndSet(false, true);
+    }
+
+    /** 撤销"正在发 ping"标记（发送任务结束时调用，无论成功失败）。 */
+    void clearPingScheduled() {
+        pingScheduled.set(false);
+    }
+
+    /** 撤销"已安排心跳超时关闭"标记（任务执行前发现 pong 已回来时调用）。 */
+    void clearTimeoutCloseScheduled() {
+        timeoutCloseScheduled.set(false);
+    }
+
     /** 收到 {@code pong}：清零未回计数。**注意它不续期会话空闲计时**（契约 §5.3 最后一句）。 */
     void markPongReceived() {
-        this.missedPongs = 0;
+        synchronized (sendLock) {
+            this.missedPongs = 0;
+            this.timeoutCloseScheduled.set(false);
+        }
     }
 
     // ---- 背压 ----
@@ -187,21 +272,18 @@ public final class WsConnection {
             }
             // 500ms 没 ack：这一帧作废。画面要的是"现在"，不是"补播"——
             // 攒着等它 ack 只会让画面越来越滞后，最后彻底追不上（契约 §4 第 2 条）。
-            inflightFrameId.set(-1L);
-            droppedFrames.incrementAndGet();
-            maybeDegrade(nowNanos);
+            // 用 CAS 清槽位：若 ack 在超时判定的同时恰好到达并已清槽，这里不能再重复记一次丢帧。
+            if (inflightFrameId.compareAndSet(inflight, -1L)) {
+                droppedFrames.incrementAndGet();
+                maybeDegrade(nowNanos);
+            }
         }
-        if (degraded) {
+        if (degraded.get()) {
             // 降帧之后按 5fps 限速：只靠"丢弃 + 不缓存"是不够的，那会让一条慢连接仍然
             // 每 500ms 收到一整张 80KB 的图并持续丢——带宽白花，画面也没变好。
             return nowNanos - inflightSinceNanos >= 1_000_000_000L / DEGRADED_FPS;
         }
         return true;
-    }
-
-    void markFrameSent(long frameId, long nowNanos) {
-        inflightFrameId.set(frameId);
-        inflightSinceNanos = nowNanos;
     }
 
     /**
@@ -225,18 +307,17 @@ public final class WsConnection {
      *         返回 false 表示早就降过了（或一直很健康），不重复提示。
      */
     boolean maybeDegrade(long nowNanos) {
-        if (degraded) {
+        if (degraded.get()) {
             return false;
         }
         if (nowNanos - lastAckAtNanos < DEGRADE_AFTER_NANOS) {
             return false;
         }
-        degraded = true;
-        return true;
+        return degraded.compareAndSet(false, true);
     }
 
     boolean isDegraded() {
-        return degraded;
+        return degraded.get();
     }
 
     /**
@@ -247,11 +328,7 @@ public final class WsConnection {
      * 越提示越慢。
      */
     boolean takeDegradeNotice() {
-        if (degraded && !degradeNotified) {
-            degradeNotified = true;
-            return true;
-        }
-        return false;
+        return degraded.get() && degradeNotified.compareAndSet(false, true);
     }
 
     long droppedFrames() {
@@ -263,10 +340,26 @@ public final class WsConnection {
         return lastAckAtNanos;
     }
 
-    private static String truncate(String s, int maxBytes) {
-        if (s == null) {
+    /**
+     * 把关闭原因截断到不超过 {@code maxBytes} 个 UTF-8 字节，且只在完整字符边界处截断
+     * （RFC 6455：控制帧 payload ≤ 125 字节，close code 占 2 字节，reason ≤ 123 字节）。
+     *
+     * <p>不能按 Java {@code char} 截断：一个汉字 3 字节、一个 emoji 4 字节（代理对 2 个 char），
+     * 按 char 截会既超字节上限、又可能把多字节字符/代理对劈成两半。
+     */
+    static String truncateUtf8(String s, int maxBytes) {
+        if (s == null || s.isEmpty() || maxBytes <= 0) {
             return "";
         }
-        return s.length() <= maxBytes ? s : s.substring(0, maxBytes);
+        byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length <= maxBytes) {
+            return s;
+        }
+        int end = maxBytes;
+        // 回退到某个码点的起始字节：UTF-8 续字节形如 10xxxxxx。
+        while (end > 0 && (bytes[end] & 0xC0) == 0x80) {
+            end--;
+        }
+        return new String(bytes, 0, end, StandardCharsets.UTF_8);
     }
 }

@@ -119,7 +119,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type {
   RecordingFrame,
@@ -127,6 +127,7 @@ import type {
   RunArtifact,
   TaskEvent,
 } from '@contracts/types'
+import { isAbortError } from '@/api/client'
 import {
   getAllArtifacts,
   getAllEvents,
@@ -218,25 +219,65 @@ const frameEmptyText = computed(() => {
   }
 })
 
-async function load(): Promise<void> {
-  loading.value = true
+/**
+ * 竞态控制：
+ *  - 每次 load（含刷新、任务/runId 切换）都会先取消上一轮并递增 requestSeq；
+ *  - 每个 await 之后都用 isStale(seq) 判断，只允许最新一轮请求写状态，慢响应不会覆盖新选择的任务；
+ *  - AbortController 传给底层 fetch，让被取代/卸载后的请求尽快结束；
+ *  - 卸载时 disposed=true 并取消在途请求，之后任何回调都不再写响应式状态。
+ * 本页当前没有轮询定时器（只有 watch 触发的一次性加载）；若后续加入轮询，需在 cancelPending/onBeforeUnmount 中同样清理定时器。
+ */
+let requestSeq = 0
+let disposed = false
+let activeController: AbortController | null = null
+
+function isStale(seq: number): boolean {
+  return disposed || seq !== requestSeq
+}
+
+function cancelPending(): void {
+  requestSeq += 1
+  if (activeController) {
+    activeController.abort()
+    activeController = null
+  }
+}
+
+/** 切换任务/切换 runId/重新加载前清空上一份回放的全部可见状态与选择 */
+function resetReplayState(): void {
+  loading.value = false
   error.value = ''
   warnings.value = []
+  emptyText.value = '没有可显示的 Run'
+  activeRunId.value = ''
   summary.value = null
   events.value = []
   artifacts.value = []
   frames.value = []
   selectedSeq.value = null
   selectedFrameIndex.value = -1
+}
+
+async function load(): Promise<void> {
+  cancelPending()
+  const seq = requestSeq
+  const controller = new AbortController()
+  activeController = controller
+  const signal = controller.signal
+
+  resetReplayState()
+  loading.value = true
 
   try {
-    if (!taskId.value) {
+    const currentTaskId = taskId.value
+    if (!currentTaskId) {
       throw new Error('URL 缺少 taskId')
     }
 
     let runId = explicitRunId.value
     if (!runId) {
-      const task = await getTask(taskId.value)
+      const task = await getTask(currentTaskId, signal)
+      if (isStale(seq)) return
       runId = task.currentRun?.runId ?? ''
       if (!runId) {
         emptyText.value = '该任务还没有 Run'
@@ -244,32 +285,48 @@ async function load(): Promise<void> {
       }
     }
     activeRunId.value = runId
-    summary.value = await getReplaySummary(runId)
+    const nextSummary = await getReplaySummary(runId, signal)
+    if (isStale(seq)) return
+    // 归属校验：只展示当前任务/当前 run 的数据，避免错误归属的响应被渲染
+    if (nextSummary.run.runId !== runId) {
+      throw new Error(
+        `回放摘要归属不一致：请求 Run ${runId}，响应为 ${String(nextSummary.run.runId)}`,
+      )
+    }
+    if (nextSummary.run.taskId !== currentTaskId) {
+      throw new Error(`该 Run 不属于当前任务：${runId}`)
+    }
+    summary.value = nextSummary
 
     const [eventResult, artifactResult] = await Promise.allSettled([
-      getAllEvents(runId),
-      getAllArtifacts(runId),
+      getAllEvents(runId, signal),
+      getAllArtifacts(runId, signal),
     ])
+    if (isStale(seq)) return
 
     if (eventResult.status === 'fulfilled') {
       events.value = eventResult.value
-    } else {
+    } else if (!isAbortError(eventResult.reason)) {
       warnings.value.push(`事件时间轴加载失败：${readableError(eventResult.reason)}`)
     }
 
     if (artifactResult.status === 'fulfilled') {
       artifacts.value = artifactResult.value
-    } else {
+    } else if (!isAbortError(artifactResult.reason)) {
       warnings.value.push(`证据产物加载失败：${readableError(artifactResult.reason)}`)
     }
 
     if (summary.value.replayStatus === 'READY' && summary.value.run.sessionId) {
       try {
-        frames.value = await getAllRecordingFrames(summary.value.run.sessionId)
+        const nextFrames = await getAllRecordingFrames(summary.value.run.sessionId, signal)
+        if (isStale(seq)) return
+        frames.value = nextFrames
       } catch (reason) {
+        if (isStale(seq) || isAbortError(reason)) return
         warnings.value.push(`关键帧加载失败：${readableError(reason)}`)
       }
     }
+    if (isStale(seq)) return
 
     const failureSeq = summary.value.run.failureSeq
     const initialEvent = failureSeq == null
@@ -279,9 +336,17 @@ async function load(): Promise<void> {
       selectEvent(initialEvent)
     }
   } catch (reason) {
+    // 被新一轮请求取代、或组件已卸载导致的 abort 不写状态、不报错
+    if (isStale(seq) || isAbortError(reason)) return
     error.value = readableError(reason)
   } finally {
-    loading.value = false
+    // 只有最新一轮请求才有资格结束 loading 状态
+    if (seq === requestSeq && !disposed) {
+      loading.value = false
+    }
+    if (activeController === controller) {
+      activeController = null
+    }
   }
 }
 
@@ -312,7 +377,15 @@ function selectNextFrame(): void {
   }
 }
 
-watch([taskId, explicitRunId], load, { immediate: true })
+watch([taskId, explicitRunId], () => {
+  // 任务或 runId 变化：load 内部会同步取消旧请求并重置 activeRunId/摘要/事件/帧/选择
+  void load()
+}, { immediate: true })
+
+onBeforeUnmount(() => {
+  disposed = true
+  cancelPending()
+})
 </script>
 
 <style scoped>

@@ -350,6 +350,127 @@ class RecordingTest {
         org.mockito.Mockito.verify(repo).save(stopped);
     }
 
+    // ------------------------------------------------------------------ 收尾与在途帧的原子性 / 存储故障 / fps 恢复
+
+    @Test
+    @DisplayName("commitIfActive：deactivate 之后的迟到帧不落盘也不记账；写入抛异常时不记账")
+    void commitIfActiveRejectsLateFrameAndDoesNotCountFailedWrite() {
+        com.minibrowser.server.m2.recording.RecordingRecorder recorder =
+                new com.minibrowser.server.m2.recording.RecordingRecorder(SESSION, PROJECT, Instant.ofEpochMilli(READY_AT), 2);
+        byte[] jpeg = "--jpeg--".getBytes(StandardCharsets.UTF_8);
+
+        long off1 = recorder.reserveOffset(READY_AT + 500);
+        assertThat(recorder.commitIfActive(
+                () -> store.putAt(RecordingKeys.frame(SESSION, off1), jpeg, "image/jpeg"))).isTrue();
+        assertThat(recorder.frameCount()).isEqualTo(1);
+
+        long off2 = recorder.reserveOffset(READY_AT + 1000);
+        assertThat(catchThrowableOfType(() -> recorder.commitIfActive(() -> {
+            throw new IllegalStateException("disk full");
+        }), IllegalStateException.class)).hasMessage("disk full");
+        assertThat(recorder.frameCount()).as("写入失败不记账").isEqualTo(1);
+        assertThat(store.read(RecordingKeys.frame(SESSION, off2))).as("失败的那一帧没有落盘").isNull();
+
+        // 收尾冻结之后，还在截图途中的迟到帧：既不写盘也不记账
+        recorder.deactivate();
+        long off3 = recorder.reserveOffset(READY_AT + 1500);
+        assertThat(recorder.commitIfActive(
+                () -> store.putAt(RecordingKeys.frame(SESSION, off3), jpeg, "image/jpeg"))).isFalse();
+        assertThat(recorder.frameCount()).isEqualTo(1);
+        assertThat(store.read(RecordingKeys.frame(SESSION, off3))).as("收尾后的迟到帧必须被拒绝").isNull();
+    }
+
+    @Test
+    @DisplayName("收尾与在途帧互斥：closeAndList 等在途帧写完并冻结后，磁盘帧数 = 记账帧数 = 清单帧数")
+    void closeAndListWaitsForInFlightFrameAndRejectsLateWrites() throws Exception {
+        service.begin(session(READY_AT), 10);
+        com.minibrowser.server.m2.recording.RecordingRecorder recorder = registry.get(SESSION);
+        assertThat(recorder).isNotNull();
+        byte[] jpeg = "--jpeg--".getBytes(StandardCharsets.UTF_8);
+        int total = 200;
+        java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger committed = new java.util.concurrent.atomic.AtomicInteger();
+        Thread pump = new Thread(() -> {
+            started.countDown();
+            for (int i = 0; i < total; i++) {
+                long offset = recorder.reserveOffset(READY_AT + i);
+                boolean ok = recorder.commitIfActive(
+                        () -> store.putAt(RecordingKeys.frame(SESSION, offset), jpeg, "image/jpeg"));
+                if (ok) {
+                    committed.incrementAndGet();
+                }
+                if (i > 20) {
+                    try {
+                        Thread.sleep(1);
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+        });
+        pump.start();
+        started.await();
+        Thread.sleep(10);
+
+        // 模拟 finish：冻结 + 列目录。返回后不应再有任何新帧能写进存储
+        List<RecordingManifest.Frame> snapshot = registry.closeAndList(SESSION);
+        int countAtClose = snapshot.size();
+        pump.join(5000);
+        assertThat(pump.isAlive()).as("采帧线程应在 5 秒内结束").isFalse();
+
+        assertThat(countAtClose).as("收尾前应已有帧落盘").isGreaterThan(0);
+        assertThat(committed.get()).as("记账帧数必须等于收尾快照帧数（不多不少）").isEqualTo(countAtClose);
+        assertThat(recorder.frameCount()).as("recorder.frameCount 与磁盘帧数一致").isEqualTo(countAtClose);
+        assertThat(registry.frames(SESSION)).as("收尾之后不再冒出清单之外的迟到帧")
+                .extracting(RecordingManifest.Frame::offsetMs)
+                .containsExactlyElementsOf(snapshot.stream().map(RecordingManifest.Frame::offsetMs).toList());
+    }
+
+    @Test
+    @DisplayName("存储不可读时收尾标 FAILED，不写 0 帧 READY 清单")
+    void storageUnreadableMarksFailedInsteadOfZeroFrameManifest() throws Exception {
+        BrowserSessionEntity e = session(READY_AT);
+        e.setRecordingStatus("RECORDING");
+        when(repo.findById(SESSION)).thenReturn(Optional.of(e));
+
+        // 根目录被删（空目录可直接删）：list 必须抛运行时异常，而不是返回空列表冒充"0 帧"
+        java.nio.file.Files.delete(root);
+
+        RecordingService.Finished done = service.finish(e, Instant.ofEpochMilli(READY_AT + 900))
+                .orElseThrow(() -> new AssertionError("RECORDING 状态必须返回收尾结果"));
+        service.applyTo(e, done);
+
+        assertThat(done.ok()).isFalse();
+        assertThat(done.manifestKey()).isNull();
+        assertThat(e.getRecordingStatus()).as("列不出帧只能标 FAILED，不能标 READY").isEqualTo("FAILED");
+        assertThat(e.getRecordingManifestKey()).isNull();
+    }
+
+    @Test
+    @DisplayName("重启恢复保留原 fps：请求 10fps 的会话恢复后仍是 10fps，不回落到默认 2fps")
+    void recoverKeepsRequestedFps() {
+        BrowserSessionEntity ready = session(READY_AT);
+        ready.setStatus("READY");
+        ready.setRecordingStatus("RECORDING");
+        when(repo.findByStatusIn(org.mockito.ArgumentMatchers.any())).thenReturn(List.of(ready));
+
+        // 首进程：以 10fps 开始录（intervalMs=100），随后"进程重启"
+        service.begin(ready, 10);
+        assertThat(registry.get(SESSION).intervalMs()).isEqualTo(100L);
+        registry.close(SESSION);
+
+        // 新进程：新的 registry + 新的 service（默认 2fps），走启动恢复
+        RecordingRegistry restarted = new RecordingRegistry(store);
+        RecordingService boot = new RecordingService(repo, store, restarted, json, 30, 3600, 2);
+        boot.recover();
+
+        assertThat(restarted.get(SESSION)).as("READY 会话必须恢复登记").isNotNull();
+        assertThat(restarted.get(SESSION).intervalMs())
+                .as("恢复后必须沿用请求时的 10fps（intervalMs=100），不能回落到默认 2fps（500）")
+                .isEqualTo(100L);
+    }
+
     // ------------------------------------------------------------------ 助手
 
     /** 直接往对象存储里写帧：模拟采帧泵干的事，不启动泵（泵要真 worker）。 */

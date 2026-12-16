@@ -220,6 +220,22 @@ class ObjectStoreTest {
     }
 
     @Test
+    @DisplayName("存储不可读时 list 抛运行时异常，不能吞掉 IOException 返回空列表")
+    void listPropagatesWhenRootIsUnreadable(@TempDir Path root) throws Exception {
+        LocalFileObjectStore s = store(root);
+        // 根目录被删（空目录可直接删）：前缀下"没有对象"和"目录根本读不了"是两回事。
+        // 旧实现吞掉 IOException 返回空列表，录像收尾会把 0 帧固化成 READY 清单。
+        Files.delete(root);
+
+        org.assertj.core.api.ThrowableAssert.ThrowingCallable call = () -> s.list("recf-s-1-");
+        org.assertj.core.api.Assertions.assertThatThrownBy(call)
+                .as("list 失败必须是运行时存储异常，且带上可排查的前缀信息")
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("recf-s-1-")
+                .hasCauseInstanceOf(java.io.IOException.class);
+    }
+
+    @Test
     @DisplayName("清单地址可以指定有效期，且验签不受 TTL 影响")
     void urlWithExplicitTtl(@TempDir Path root) {
         LocalFileObjectStore s = store(root);
@@ -233,5 +249,43 @@ class ObjectStoreTest {
         assertThat(s.verify(key, exp, sig)).isTrue();
         assertThat(s.contentType(key)).as("清单必须是 application/json，否则浏览器只会下载不会解析")
                 .isEqualTo("application/json");
+    }
+
+    @Test
+    @DisplayName("delete 按精确 key 只删一个对象，重复删返回 false")
+    void deleteRemovesOnlyExactKey(@TempDir Path root) throws Exception {
+        LocalFileObjectStore s = store(root);
+        String keep = s.put("obs/s-1", bytes("keep"), "image/jpeg");
+        String gone = s.putAt("profile-p1-v1.enc", bytes("cipher"), "application/octet-stream");
+
+        assertThat(s.delete(gone)).as("首次删除必须真的删掉对象").isTrue();
+        assertThat(s.read(gone)).isNull();
+        assertThat(Files.exists(root.resolve(gone))).as("磁盘上的文件也必须真的没了").isFalse();
+        assertThat(s.read(keep)).as("只删指定 key，邻近对象一个不动").isEqualTo(bytes("keep"));
+        assertThat(s.delete(gone)).as("幂等：已删除/不存在的 key 返回 false 而不是抛异常").isFalse();
+        assertThat(s.delete("never-existed.enc")).isFalse();
+    }
+
+    @Test
+    @DisplayName("delete 拒绝空 key、非法形状与路径穿越，也不碰根目录本身")
+    void deleteRejectsInvalidKeysAndTraversal(@TempDir Path root) throws Exception {
+        LocalFileObjectStore s = store(root);
+        Path outside = root.getParent().resolve("outside-" + System.nanoTime() + ".txt");
+        Files.write(outside, bytes("outside"));
+        Path nested = Files.createDirectories(root.resolve("sub"));
+        String inside = s.put("obs", bytes("inside"), "image/jpeg");
+        try {
+            for (String bad : new String[]{null, "", ".", "..", "../outside.txt", "obs/../../x.jpg",
+                    "a/../../b", "sub/x", "sub\\x", "bad key", "bad:key"}) {
+                assertThat(s.delete(bad)).as("非法 key 必须拒绝且返回 false: " + bad).isFalse();
+            }
+            assertThat(Files.isDirectory(root)).as("delete(\".\") 绝不能把根目录本身删掉").isTrue();
+            assertThat(Files.exists(outside)).as("绝不能越界删掉 root 之外的文件").isTrue();
+            assertThat(Files.isDirectory(nested)).as("带斜杠的 key 不得落到子目录").isTrue();
+            assertThat(s.read(inside)).isEqualTo(bytes("inside"));
+            assertThat(s.list("obs-")).as("拒绝之后目录里还是只有原来那个对象").containsExactly(inside);
+        } finally {
+            Files.deleteIfExists(outside);
+        }
     }
 }

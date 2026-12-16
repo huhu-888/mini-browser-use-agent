@@ -52,10 +52,16 @@ public class ServiceTokenFilter extends OncePerRequestFilter {
                                     FilterChain filterChain) throws ServletException, IOException {
         String presented = request.getHeader(HEADER);
 
-        if (expectedToken == null || expectedToken.isBlank() || presented == null
+        // 与 m2 的 ServiceTokenVerifier 保持同一套 trim 语义：配置值与请求头都 trim 后
+        // 再按 UTF-8 字节做常量时间比较。以前这里不 trim，带首尾空白的同一个令牌在
+        // 服务链被拒 401、到了 Verifier 却通过，同一种凭证出现两种判定。
+        String expected = expectedToken == null ? "" : expectedToken.trim();
+        String actual = presented == null ? "" : presented.trim();
+
+        if (expected.isEmpty() || actual.isEmpty()
                 || !MessageDigest.isEqual(
-                        presented.getBytes(StandardCharsets.UTF_8),
-                        expectedToken.getBytes(StandardCharsets.UTF_8))) {
+                        actual.getBytes(StandardCharsets.UTF_8),
+                        expected.getBytes(StandardCharsets.UTF_8))) {
             problemResponder.write(response, request, HttpServletResponse.SC_UNAUTHORIZED,
                     ErrorCode.UNAUTHENTICATED, "服务令牌缺失或不匹配");
             return;

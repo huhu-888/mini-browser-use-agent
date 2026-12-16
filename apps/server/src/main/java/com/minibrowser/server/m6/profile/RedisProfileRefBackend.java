@@ -85,6 +85,19 @@ public class RedisProfileRefBackend implements ProfileRefBackend {
                 Duration.ofSeconds(TTL_SECONDS));
     }
 
+    @Override
+    public void revokeRef(String ref) {
+        if (!useRedis) {
+            memoryRefs.remove(ref);
+            return;
+        }
+        // 顺序不能反：先落 :used 标记（让已在途的 redeem 在 claim 阶段失败），
+        // 再删 payload（让后续 redeem 直接 410 storage-ref-expired）。
+        redis.opsForValue().set(REF_PREFIX + ref + USED_SUFFIX, "1",
+                Duration.ofSeconds(TTL_SECONDS));
+        redis.delete(REF_PREFIX + ref);
+    }
+
     private record MemoryRef(String profileId, long profileVersion, int keyVersion, long expiresAt) {
     }
 

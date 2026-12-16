@@ -2,6 +2,7 @@ package com.minibrowser.server.m2.api;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -68,6 +69,22 @@ public class ApiExceptionHandler {
     public ResponseEntity<Map<String, Object>> handleValidation(MethodArgumentNotValidException ex) {
         log.debug("M2 请求体校验失败");
         return handleApi(new ApiException(400, "invalid-argument", "请求参数校验失败，请按契约补齐必填字段并修正取值范围"));
+    }
+
+    /**
+     * 数据库约束拒绝写入（典型：字符串超过 VARCHAR 长度、非空列收到 null）：按契约归为
+     * 400 {@code invalid-argument}，**不落 500、不把 SQL/约束名/表名回给调用方**。
+     *
+     * <p>响应体用固定文案，日志也只记异常类名（最多再记最具体 cause 的类名）——Hibernate 的
+     * 异常 message 里常带整条 INSERT 与列名，进日志是运维需要，进响应就是泄露内部结构。
+     */
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<Map<String, Object>> handleDataIntegrity(DataIntegrityViolationException ex) {
+        Throwable cause = ex.getMostSpecificCause();
+        log.warn("M2 数据库约束拒绝写入: {}（cause={}）", ex.getClass().getSimpleName(),
+                cause == null ? "unknown" : cause.getClass().getSimpleName());
+        return handleApi(new ApiException(400, "invalid-argument",
+                "请求参数超出契约允许的长度或取值范围，已被数据约束拒绝；请核对字段长度与必填项后重试"));
     }
 
     /**

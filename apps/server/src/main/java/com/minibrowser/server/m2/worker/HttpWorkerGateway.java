@@ -63,7 +63,8 @@ public class HttpWorkerGateway implements WorkerGateway {
     }
 
     @Override
-    public WorkerHandle start(String sessionId, int width, int height, String storageRef) {
+    public WorkerHandle start(String sessionId, int width, int height, String storageRef,
+                              List<String> allowedDomains) {
         try {
             // 用 HashMap 而不是 Map.of：Map.of 不接受 null 值，而 storageRef 在匿名会话里
             // 就是 null。匿名会话不该多发一个 "storageRef": null 的键——worker 那边靠
@@ -74,6 +75,10 @@ public class HttpWorkerGateway implements WorkerGateway {
             if (storageRef != null && !storageRef.isBlank()) {
                 body.put("storageRef", storageRef);
             }
+            // 导航白名单随启动下发：空 list 表示不限（worker 侧跳过拦截）；坏 JSON 时
+            // SessionService 给的是哨兵 List.of(" ")，原样下发即可，worker 用同一后缀匹配
+            // 规则会拒绝所有主机。永远发这个键（哪怕空表），让 worker 不必猜"没带"的含义。
+            body.put("allowedDomains", allowedDomains == null ? List.of() : allowedDomains);
             WorkerStartResponse res = httpLong.post()
                     .uri("/internal/sessions")
                     .contentType(MediaType.APPLICATION_JSON)
@@ -99,10 +104,19 @@ public class HttpWorkerGateway implements WorkerGateway {
                     .uri("/internal/sessions/{id}", sessionId)
                     .retrieve()
                     .toBodilessEntity();
+        } catch (HttpClientErrorException e) {
+            // 幂等语义：worker 说"没这个会话"（404）不算错误，会话本来就要没了。
+            // 其余 4xx 是请求本身不被接受（不是"已关闭"），不能假装成功。
+            if (e.getStatusCode().value() == 404) {
+                return;
+            }
+            throw new WorkerUnavailableException(
+                    "worker 拒绝关闭会话（HTTP " + e.getStatusCode().value() + "），sessionId=" + sessionId, e);
         } catch (Exception e) {
-            // 幂等语义：worker 说"没这个会话"不算错误，会话本来就要没了。
-            // 连不上也只记日志——停会话是回收动作，不能因为 worker 挂了就把状态机卡在 STOPPING。
-            log.warn("M2 通知 worker 关闭会话 {} 失败（按已关闭处理）: {}", sessionId, e.toString());
+            // 连接失败、超时、5xx：浏览器是否真的停了**无法确认**。不能吞掉后让上层
+            // 写 STOPPED 并广播——那会造出一条"库里已结束、Chromium 还在占容量"的幽灵状态。
+            // 抛给 Service：会话保持 STOPPING，由 reaper 下一轮重试。
+            throw new WorkerUnavailableException("调用 worker 关闭会话失败，sessionId=" + sessionId, e);
         }
     }
 

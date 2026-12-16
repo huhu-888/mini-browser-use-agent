@@ -284,6 +284,118 @@ class StorageRefClientTest {
         assertThat(hits.get()).isZero();
     }
 
+    @Test
+    @DisplayName("响应体超过上限：流式读到上限即拒绝，判 BAD_RESPONSE（启动失败→503），不回显内容")
+    void oversizedResponseBodyIsRejected() {
+        respondWith(200, "{\"pad\":\"" + "A".repeat(StorageRefClient.MAX_RESPONSE_BYTES + 16) + "\"}",
+                "application/json");
+
+        assertThatThrownBy(() -> client(TOKEN, 5000).redeem(REF))
+                .isInstanceOf(StorageRefException.class)
+                .satisfies(e -> {
+                    StorageRefException ex = (StorageRefException) e;
+                    assertThat(ex.reason()).isEqualTo(StorageRefException.Reason.BAD_RESPONSE);
+                    assertThat(ex.getMessage()).contains("超过上限");
+                    assertThat(ex.refMayBeConsumed()).isFalse();
+                });
+        assertThat(hits.get()).as("一次性 ref 不自动重试").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("storageStateCipher 的 Base64 长度超限：解码前就拒绝，不分配巨型数组")
+    void oversizedCipherBase64LengthIsRejected() {
+        String oversized = "A".repeat(StorageRefClient.MAX_CIPHER_BASE64_LENGTH + 4);
+        respondWith(200, """
+                {"profileId":"prof_01HX","profileVersion":3,"storageStateCipher":"%s",
+                 "keyVersion":2,"sha256":"%s","redeemedAt":1765770000000}
+                """.formatted(oversized, "0".repeat(64)),
+                "application/json");
+
+        assertThatThrownBy(() -> client(TOKEN, 5000).redeem(REF))
+                .isInstanceOf(StorageRefException.class)
+                .satisfies(e -> {
+                    StorageRefException ex = (StorageRefException) e;
+                    assertThat(ex.reason()).isEqualTo(StorageRefException.Reason.BAD_RESPONSE);
+                    assertThat(ex.getMessage()).contains("Base64 长度");
+                    assertThat(ex.getMessage()).contains("超过上限");
+                });
+        assertThat(hits.get()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Base64 解码后的密文字节数超限：拒绝，不交给完整性校验/解密")
+    void oversizedDecodedCipherIsRejected() {
+        byte[] cipher = new byte[StorageRefClient.MAX_CIPHER_BYTES + 1];
+        respondOk(cipher);
+
+        assertThatThrownBy(() -> client(TOKEN, 5000).redeem(REF))
+                .isInstanceOf(StorageRefException.class)
+                .satisfies(e -> {
+                    StorageRefException ex = (StorageRefException) e;
+                    assertThat(ex.reason()).isEqualTo(StorageRefException.Reason.BAD_RESPONSE);
+                    assertThat(ex.getMessage()).contains("解码后");
+                    assertThat(ex.getMessage()).contains("超过上限");
+                });
+    }
+
+    @Test
+    @DisplayName("缺必填字段的异常信息只列字段名，绝不拼接 RedeemResponse/密文")
+    void missingFieldErrorDoesNotLeakCiphertext() {
+        String secretCipher = "U0VDUkVUX0lQSEVSX1RFWFRfQkFTRTY0X1NFTlRJTkVM";
+        respondWith(200, """
+                {"profileId":"prof_01HX","profileVersion":3,"storageStateCipher":"%s",
+                 "sha256":"%s","redeemedAt":1765770000000}
+                """.formatted(secretCipher, "a".repeat(64)),
+                "application/json");
+
+        assertThatThrownBy(() -> client(TOKEN, 5000).redeem(REF))
+                .isInstanceOf(StorageRefException.class)
+                .satisfies(e -> {
+                    StorageRefException ex = (StorageRefException) e;
+                    assertThat(ex.reason()).isEqualTo(StorageRefException.Reason.BAD_RESPONSE);
+                    assertThat(ex.getMessage()).contains("keyVersion");
+                    assertThat(ex.getMessage()).doesNotContain(secretCipher);
+                    assertThat(ex.getMessage()).doesNotContain("storageStateCipher=");
+                    assertThat(ex.toString()).doesNotContain(secretCipher);
+                });
+    }
+
+    @Test
+    @DisplayName("非法 JSON 的异常信息不携带 Jackson 的响应体片段（避免密文进日志）")
+    void malformedJsonErrorDoesNotLeakCiphertext() {
+        String secretCipher = "U0VDUkVUX0lQSEVSX1RFWFRfQkFTRTY0X1NFTlRJTkVM";
+        respondWith(200, "{\"storageStateCipher\":\"" + secretCipher + "\", BROKEN",
+                "application/json");
+
+        assertThatThrownBy(() -> client(TOKEN, 5000).redeem(REF))
+                .isInstanceOf(StorageRefException.class)
+                .satisfies(e -> {
+                    StorageRefException ex = (StorageRefException) e;
+                    assertThat(ex.reason()).isEqualTo(StorageRefException.Reason.BAD_RESPONSE);
+                    assertThat(ex.getMessage()).doesNotContain(secretCipher);
+                    assertThat(ex.toString()).doesNotContain(secretCipher);
+                });
+    }
+
+    @Test
+    @DisplayName("非法 Base64 的错误信息不回显 storageStateCipher 内容")
+    void malformedBase64ErrorDoesNotLeakCiphertext() {
+        String secretCipher = "!!!NOT_BASE64_SENTINEL!!!";
+        respondWith(200, """
+                {"profileId":"prof_01HX","profileVersion":3,"storageStateCipher":"%s",
+                 "keyVersion":2,"sha256":"%s","redeemedAt":1765770000000}
+                """.formatted(secretCipher, "a".repeat(64)),
+                "application/json");
+
+        assertThatThrownBy(() -> client(TOKEN, 5000).redeem(REF))
+                .isInstanceOf(StorageRefException.class)
+                .satisfies(e -> {
+                    StorageRefException ex = (StorageRefException) e;
+                    assertThat(ex.reason()).isEqualTo(StorageRefException.Reason.BAD_RESPONSE);
+                    assertThat(ex.getMessage()).doesNotContain(secretCipher);
+                });
+    }
+
     private static String sha256Hex(byte[] data) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));

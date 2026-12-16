@@ -3,6 +3,8 @@ package com.minibrowser.worker.storage;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.ConnectException;
 import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpTimeoutException;
@@ -10,8 +12,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,7 +26,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
-import org.springframework.web.client.RestClientResponseException;
 
 /**
  * 调 {@code POST /api/storage-refs/redeem}，把一次性 {@code storageRef} 换成登录态密文。
@@ -64,6 +67,22 @@ public class StorageRefClient {
      * 而且服务端那条 400 会在它的日志里留一条"有人发了畸形 ref"的记录，那条记录会误导排查。
      */
     private static final int MAX_REF_LENGTH = 64;
+
+    /**
+     * 兑换响应体的最大字节数（4 MiB）。响应里只有密文的 Base64 与少量元数据，
+     * 正常远小于这个量级；超过的一律按坏响应拒绝，避免恶意/异常 server 用无限响应体拖垮 worker。
+     * 注意用流式限长读取（最多读上限+1 字节），不是先整个读进内存再量长度。
+     */
+    static final int MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+
+    /** 非 2xx 错误响应只用于提取错误码，最多读 16 KiB，超出部分直接丢弃。 */
+    static final int MAX_ERROR_BODY_BYTES = 16 * 1024;
+
+    /** storageStateCipher Base64 解码后的最大字节数（2 MiB）。 */
+    static final int MAX_CIPHER_BYTES = 2 * 1024 * 1024;
+
+    /** Base64 字符串长度的上限，与解码后上限对应（含 padding 的最坏情况）。 */
+    static final int MAX_CIPHER_BASE64_LENGTH = 4 * ((MAX_CIPHER_BYTES + 2) / 3);
 
     private final String serverUrl;
     private final String serviceToken;
@@ -126,17 +145,23 @@ public class StorageRefClient {
                     "storageRef 长度 " + ref.length() + " 超过契约上限 " + MAX_REF_LENGTH);
         }
 
-        String body;
+        RawResponse raw;
         try {
-            body = http.post()
+            raw = http.post()
                     .uri(REDEEM_PATH)
                     .header(SERVICE_TOKEN_HEADER, serviceToken)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(Map.of("storageRef", ref))
-                    .retrieve()
-                    .body(String.class);
-        } catch (RestClientResponseException e) {
-            throw fromStatus(e);
+                    .exchange((request, response) -> {
+                        int status = response.getStatusCode().value();
+                        if (status >= 200 && status < 300) {
+                            return new RawResponse(status, readSuccessBody(response.getBody()));
+                        }
+                        return new RawResponse(status, readErrorBody(response.getBody()));
+                    });
+        } catch (StorageRefException e) {
+            // 响应超限/结构不对：已经按 BAD_RESPONSE 构造好，原样抛出
+            throw e;
         } catch (ResourceAccessException e) {
             throw fromIo(e);
         } catch (RestClientException e) {
@@ -144,6 +169,15 @@ public class StorageRefClient {
                     "兑换 storageRef 时与 server 通信失败: " + e.getMessage(), e);
         }
 
+        if (raw == null) {
+            throw new StorageRefException(StorageRefException.Reason.BAD_RESPONSE,
+                    "server 未返回兑换响应");
+        }
+        if (raw.status() < 200 || raw.status() >= 300) {
+            throw fromStatus(raw.status(), codeOf(raw.body()));
+        }
+
+        String body = raw.body();
         RedeemResponse response = parse(body);
         byte[] cipher = decodeCipher(response);
         verifyIntegrity(cipher, response.sha256());
@@ -162,43 +196,64 @@ public class StorageRefClient {
     }
 
     /**
+     * 流式读取成功响应体并限长。最多读 {@code MAX_RESPONSE_BYTES + 1} 字节：
+     * 多出的那 1 字节就是"已超限"的证据，不会把超大响应整个读进堆。
+     */
+    private static String readSuccessBody(InputStream in) throws IOException {
+        byte[] bytes = readAtMost(in, MAX_RESPONSE_BYTES + 1);
+        if (bytes.length > MAX_RESPONSE_BYTES) {
+            throw new StorageRefException(StorageRefException.Reason.BAD_RESPONSE,
+                    "server 返回的兑换响应体超过上限 " + MAX_RESPONSE_BYTES + " 字节，拒绝处理");
+        }
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    private static String readErrorBody(InputStream in) throws IOException {
+        return new String(readAtMost(in, MAX_ERROR_BODY_BYTES), StandardCharsets.UTF_8);
+    }
+
+    private static byte[] readAtMost(InputStream in, int limit) throws IOException {
+        if (in == null) {
+            return new byte[0];
+        }
+        return in.readNBytes(limit);
+    }
+
+    /**
      * 把 HTTP 状态码 + 契约错误码翻成 {@link StorageRefException.Reason}。
      *
      * <p>注意 401 是单独一支：它说的是"令牌不对"，不是"这张 ref 不对"。
      * 把 401 混进 ref 失效那一支，会让一个部署配置错误看起来像一堆坏 ref。
      */
-    private StorageRefException fromStatus(RestClientResponseException e) {
-        int status = e.getStatusCode().value();
-        String code = codeOf(e.getResponseBodyAsString());
+    private StorageRefException fromStatus(int status, String code) {
         String detail = "server 返回 " + status + (code == null ? "" : " " + code);
 
         if (status == 401) {
             return new StorageRefException(StorageRefException.Reason.TOKEN_REJECTED,
-                    detail + "：服务令牌被拒绝。检查 server 与 worker 的 SERVICE_TOKEN 是否同值",
-                    e);
+                    detail + "：服务令牌被拒绝。检查 server 与 worker 的 SERVICE_TOKEN 是否同值");
         }
         if (status == 410) {
             // 410 三码的动作完全不同，不能合并成一个"ref 不可用"
             if ("storage-ref-expired".equals(code)) {
                 return new StorageRefException(StorageRefException.Reason.REF_EXPIRED,
-                        detail + "：ref 超过 600 秒有效期，重新签发一张即可", e);
+                        detail + "：ref 超过 600 秒有效期，重新签发一张即可");
             }
             if ("storage-ref-consumed".equals(code)) {
                 return new StorageRefException(StorageRefException.Reason.REF_CONSUMED,
-                        detail + "：这张 ref 已经兑换过。不要重试，先确认上一次兑换到的密文去了哪", e);
+                        detail + "：这张 ref 已经兑换过。不要重试，先确认上一次兑换到的密文去了哪");
             }
             log.warn("兑换 storageRef 收到 410 但错误码不在契约三码内: {}", code);
-            return new StorageRefException(StorageRefException.Reason.REF_INVALID, detail, e);
+            return new StorageRefException(StorageRefException.Reason.REF_INVALID, detail);
         }
         if (status == 400) {
             return new StorageRefException(StorageRefException.Reason.REF_INVALID,
-                    detail + "：ref 缺失或格式非法（服务端签发的 ref 形如 srf_ 加 32 位小写十六进制）", e);
+                    detail + "：ref 缺失或格式非法（服务端签发的 ref 形如 srf_ 加 32 位小写十六进制）");
         }
         if (status >= 500) {
             return new StorageRefException(StorageRefException.Reason.SERVER_ERROR,
-                    detail + "：server 侧错误，ref 大概率未被消费", e);
+                    detail + "：server 侧错误，ref 大概率未被消费");
         }
-        return new StorageRefException(StorageRefException.Reason.BAD_RESPONSE, detail, e);
+        return new StorageRefException(StorageRefException.Reason.BAD_RESPONSE, detail);
     }
 
     /**
@@ -258,25 +313,63 @@ public class StorageRefClient {
         try {
             response = json.readValue(body, RedeemResponse.class);
         } catch (Exception e) {
+            // 不拼接 e.getMessage()、也不把 Jackson 异常挂成 cause：它的消息可能带响应体片段，
+            // 而响应体里有 storageStateCipher（密文 Base64）。
             throw new StorageRefException(StorageRefException.Reason.BAD_RESPONSE,
-                    "响应体不是合法的 RedeemStorageRefResponse: " + e.getMessage(), e);
+                    "响应体不是合法的 RedeemStorageRefResponse");
         }
-        if (response.profileId() == null || response.storageStateCipher() == null
-                || response.sha256() == null || response.profileVersion() == null
-                || response.keyVersion() == null || response.redeemedAt() == null) {
+        // 错误信息只列字段名，绝不拼 response.toString()（record 默认 toString 会带出整段密文）。
+        List<String> missing = new ArrayList<>();
+        if (response.profileId() == null || response.profileId().isBlank()) {
+            missing.add("profileId");
+        }
+        if (response.profileVersion() == null) {
+            missing.add("profileVersion");
+        }
+        if (response.storageStateCipher() == null || response.storageStateCipher().isEmpty()) {
+            missing.add("storageStateCipher");
+        }
+        if (response.keyVersion() == null) {
+            missing.add("keyVersion");
+        }
+        if (response.sha256() == null || response.sha256().isBlank()) {
+            missing.add("sha256");
+        }
+        if (response.redeemedAt() == null) {
+            missing.add("redeemedAt");
+        }
+        if (!missing.isEmpty()) {
             throw new StorageRefException(StorageRefException.Reason.BAD_RESPONSE,
-                    "响应缺少契约要求的必填字段: " + response);
+                    "响应缺少契约要求的必填字段: " + String.join(", ", missing));
         }
         return response;
     }
 
     private byte[] decodeCipher(RedeemResponse response) {
+        String encoded = response.storageStateCipher();
+        // 先看 Base64 字符串长度再解码：避免超长串直接被解码器分配出巨大的字节数组。
+        if (encoded.length() > MAX_CIPHER_BASE64_LENGTH) {
+            throw new StorageRefException(StorageRefException.Reason.BAD_RESPONSE,
+                    "storageStateCipher 的 Base64 长度 " + encoded.length()
+                            + " 超过上限 " + MAX_CIPHER_BASE64_LENGTH + "，拒绝处理");
+        }
+        byte[] decoded;
         try {
-            return Base64.getDecoder().decode(response.storageStateCipher());
+            decoded = Base64.getDecoder().decode(encoded);
         } catch (IllegalArgumentException e) {
             throw new StorageRefException(StorageRefException.Reason.BAD_RESPONSE,
-                    "storageStateCipher 不是合法的 Base64：" + e.getMessage(), e);
+                    "storageStateCipher 不是合法的 Base64，拒绝处理");
         }
+        if (decoded.length > MAX_CIPHER_BYTES) {
+            throw new StorageRefException(StorageRefException.Reason.BAD_RESPONSE,
+                    "storageStateCipher 解码后 " + decoded.length + " 字节，超过上限 "
+                            + MAX_CIPHER_BYTES + " 字节，拒绝处理");
+        }
+        if (decoded.length == 0) {
+            throw new StorageRefException(StorageRefException.Reason.BAD_RESPONSE,
+                    "storageStateCipher 解码后为空，拒绝处理");
+        }
+        return decoded;
     }
 
     /**
@@ -333,5 +426,9 @@ public class StorageRefClient {
             @JsonProperty("keyVersion") Integer keyVersion,
             @JsonProperty("sha256") String sha256,
             @JsonProperty("redeemedAt") Long redeemedAt) {
+    }
+
+    /** 一次 HTTP 交换的原始结果（成功体已限长读入；错误体只用于取 code）。 */
+    private record RawResponse(int status, String body) {
     }
 }
