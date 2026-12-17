@@ -26,7 +26,6 @@ export async function request<T>(
     headers.set('X-Project-Id', projectId)
   }
 
-  // TODO(C1): M1 登录页落地后调用 setToken()/setProjectId() 写入同一套会话。
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers,

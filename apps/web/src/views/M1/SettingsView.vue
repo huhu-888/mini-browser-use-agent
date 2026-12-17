@@ -126,13 +126,19 @@ async function load() {
     const list = await request<ProjectList>('/projects')
     items.value = list.items
 
-    // 本地还记着一个已不存在的项目时，必须清掉：
-    // 否则后续请求会带着无效的 X-Project-Id，后端统一报 project-mismatch。
+    // 本地记着的项目可能已经不在列表里（换了账号、被移出项目、项目被删）：
+    // 必须重新校正，否则后续请求会带着无效的 X-Project-Id，后端统一报 project-mismatch。
+    const stored = getProjectId()
     if (items.value.length === 0) {
       setProjectId(null)
       currentId.value = null
     } else {
-      currentId.value = getProjectId()
+      const matched = stored ? items.value.find((item) => item.id === stored) : undefined
+      const resolved = matched ? matched.id : items.value[0].id
+      if (resolved !== stored) {
+        setProjectId(resolved)
+      }
+      currentId.value = resolved
     }
   } catch (err) {
     if (isUnauthorized(err)) {
