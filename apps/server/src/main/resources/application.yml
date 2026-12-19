@@ -145,3 +145,20 @@ app:
     # M4 只穿过已冻结的 HTTP 契约读取 C2/C3，不 import 其他模块的 Service/Entity。
     # 默认指向本机同一个 server；接入网关后只改环境变量 M4_CONTRACT_BASE_URL。
     contract-base-url: ${M4_CONTRACT_BASE_URL:http://localhost:8080/api}
+  # M3 任务主链路（Agent 运行循环）。跨模块只走 HTTP：M3 -> M2/M6 契约与模型服务。
+  m3:
+    contract-base-url: ${M3_CONTRACT_BASE_URL:http://localhost:8080/api}
+    max-concurrent-runs: ${M3_MAX_CONCURRENT_RUNS:4}
+    queue-capacity: ${M3_QUEUE_CAPACITY:20}
+    default-max-steps: ${M3_DEFAULT_MAX_STEPS:30}
+    default-deadline-seconds: ${M3_DEFAULT_DEADLINE_SECONDS:600}
+    default-budget-tokens: ${M3_DEFAULT_BUDGET_TOKENS:200000}
+    evidence-retention-days: ${M3_EVIDENCE_RETENTION_DAYS:30}
+    llm-scope-timeout-ms: ${M3_LLM_SCOPE_TIMEOUT_MS:120000}
+    deadline-scan-interval-ms: ${M3_DEADLINE_SCAN_INTERVAL_MS:5000}
+    max-rejects: ${M3_MAX_REJECTS:2}
+    model:
+      base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
+      api-key: ${DEEPSEEK_API_KEY:}
+      name: ${DEEPSEEK_MODEL:deepseek-chat}
+      max-retries: ${DEEPSEEK_MAX_RETRIES:3}
