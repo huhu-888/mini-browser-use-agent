@@ -1,21 +1,34 @@
 /**
- * 统一 HTTP 客户端骨架。
- * 边界：真实实现需要携带 JWT + X-Project-Id（契约 C1），
- * 当前骨架只做 URL 拼接和错误透传，不要在此写模块业务逻辑。
+ * 统一 HTTP 客户端。
+ * 边界：自动读取统一会话并携带 JWT + X-Project-Id；不要在此写模块业务逻辑。
  */
+import { getProjectId, getToken } from './session'
+
 export const API_BASE = '/api'
 
 export async function request<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
+  const headers = new Headers(init?.headers)
+  if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+
+  // 只在值非空时注入：X-Project-Id: '' 仍会被后端判为 project-mismatch，
+  // 且和完全不发头难以区分，排查成本更高。
+  const token = getToken()
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`)
+  }
+  const projectId = getProjectId()
+  if (projectId && !headers.has('X-Project-Id')) {
+    headers.set('X-Project-Id', projectId)
+  }
+
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      // TODO(C1): 登录后注入 JWT 与 X-Project-Id，由 M1 提供 token 存储
-      ...init?.headers,
-    },
+    headers,
   })
 
   if (!res.ok) {

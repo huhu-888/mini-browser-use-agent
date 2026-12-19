@@ -3,6 +3,9 @@ import PagePlaceholder from '@/components/PagePlaceholder.vue'
 import M2LiveView from '@/views/M2/LiveView.vue'
 import EvaluationPage from '@/views/M6/EvaluationPage.vue'
 import ProfilesPage from '@/views/M6/ProfilesPage.vue'
+import LoginView from '@/views/M1/LoginView.vue'
+import SettingsView from '@/views/M1/SettingsView.vue'
+import { getToken } from '@/api/session'
 
 /**
  * 12 个页面路由一次建齐，与产品方案第 4 章模块边界一一对应。
@@ -11,7 +14,7 @@ import ProfilesPage from '@/views/M6/ProfilesPage.vue'
  */
 const routes: RouteRecordRaw[] = [
   { path: '/', name: 'home', component: PagePlaceholder, props: { title: '首页 · 案例库', owner: 'M3 任务主链路' }, meta: { title: '首页', module: 'M3' } },
-  { path: '/login', name: 'login', component: PagePlaceholder, props: { title: '注册与登录', owner: 'M1 账户·项目·权限' }, meta: { title: '登录', module: 'M1' } },
+  { path: '/login', name: 'login', component: LoginView, meta: { title: '登录', module: 'M1' } },
   { path: '/tasks', name: 'tasks', component: PagePlaceholder, props: { title: '任务列表', owner: 'M3 任务主链路' }, meta: { title: '任务', module: 'M3' } },
   { path: '/tasks/new', name: 'task-create', component: PagePlaceholder, props: { title: '创建任务', owner: 'M3 任务主链路' }, meta: { title: '创建任务', module: 'M3' } },
   { path: '/tasks/:id', name: 'task-detail', component: PagePlaceholder, props: { title: '任务详情 · 实时浏览器', owner: 'M3 任务主链路' }, meta: { title: '任务详情', module: 'M3' } },
@@ -21,12 +24,36 @@ const routes: RouteRecordRaw[] = [
   { path: '/profiles', name: 'profiles', component: ProfilesPage, meta: { title: 'Profile', module: 'M6' } },
   { path: '/workflows', name: 'workflows', component: PagePlaceholder, props: { title: '工作流', owner: 'M5 工作流' }, meta: { title: '工作流', module: 'M5' } },
   { path: '/evaluation', name: 'evaluation', component: EvaluationPage, meta: { title: '评测', module: 'M6' } },
-  { path: '/settings', name: 'settings', component: PagePlaceholder, props: { title: '项目设置', owner: 'M1 账户·项目·权限' }, meta: { title: '设置', module: 'M1' } },
+  { path: '/settings', name: 'settings', component: SettingsView, meta: { title: '设置', module: 'M1' } },
 ]
 
-export default createRouter({
+const router = createRouter({
   history: createWebHistory(),
   routes,
 })
+
+/**
+ * 未登录只能停在 /login，其余页面一律要求先登录。
+ *
+ * 只做单向拦截：已登录访问 /login 时不跳转。因为登录页 onMounted 会清空本地会话，
+ * 这正是 token 失效后重新登录、或换账号的入口；若在这里跳走，过期用户会被反复弹回，
+ * 永远进不了登录页。
+ *
+ * 守卫只能判断"有没有 token"，判断不了"是否过期"；过期由接口 401 兜底，
+ * 页面收到 401 后清会话再跳回登录。
+ */
+const PUBLIC_PATHS = new Set(['/login'])
+
+router.beforeEach((to) => {
+  const loggedIn = Boolean(getToken())
+
+  if (!loggedIn && !PUBLIC_PATHS.has(to.path)) {
+    return { path: '/login', query: { redirect: to.fullPath } }
+  }
+
+  return true
+})
+
+export default router
 
 export { routes }
