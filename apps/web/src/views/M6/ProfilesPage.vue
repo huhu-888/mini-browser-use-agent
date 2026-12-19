@@ -68,15 +68,30 @@
           <template #default="{ row }">
             <div class="row-actions">
               <el-button link type="primary" @click="openDetail(row)">详情</el-button>
-              <el-button
-                link
-                type="success"
-                :loading="verifyingId === row.profileId"
-                @click="verifyRow(row)"
+              <el-tooltip
+                content="占位实现：当前仅检查密文是否存在，不代表真实登录态探测"
+                placement="top"
               >
-                {{ row.status === 'VALID' ? '重新验证' : '验证' }}
-              </el-button>
-              <el-button link type="warning" @click="openLoad(row)">加载</el-button>
+                <el-button
+                  link
+                  type="success"
+                  :loading="verifyingId === row.profileId"
+                  @click="verifyRow(row)"
+                >
+                  {{ row.status === 'VALID' ? '重新验证（占位）' : '验证（占位）' }}
+                </el-button>
+              </el-tooltip>
+              <el-tooltip
+                :content="canLoad(row) ? '' : '登录态已失效，请先点击「更新登录态」'"
+                :disabled="canLoad(row)"
+                placement="top"
+              >
+                <span class="action-tooltip-wrap">
+                  <el-button link type="warning" :disabled="!canLoad(row)" @click="openLoad(row)">
+                    加载
+                  </el-button>
+                </span>
+              </el-tooltip>
               <el-button link type="primary" @click="openStorage(row)">更新登录态</el-button>
               <el-button
                 link
@@ -310,6 +325,7 @@ import {
 
 /**
  * Profile 管理页：覆盖 C5 的 list / create / get / delete / storage-ref / load / verify。
+ * 其中 verify 当前是占位实现（只检查密文存在），按钮与提示明确标注“占位”。
  * redeem 由 M2 worker 直连，observations 由 M3 上报，不在本页提供入口。
  * 当前项目取自 M1 统一会话，请求头由 @/api/client 自动注入。
  */
@@ -418,6 +434,10 @@ function statusInfo(status: string) {
   return STATUS_META[status as ProfileMeta['status']] ?? { label: status, type: 'info' as const }
 }
 
+function canLoad(row: ProfileMeta): boolean {
+  return row.status === 'VALID' || row.status === 'UNVERIFIED'
+}
+
 function formatTime(ts?: number): string {
   if (ts == null) return '-'
   const date = new Date(ts)
@@ -478,11 +498,11 @@ async function verifyRow(row: ProfileMeta) {
   if (row.status === 'VALID') {
     try {
       await ElMessageBox.confirm(
-        `Profile「${row.name}」当前为有效状态，确定重新验证吗？`,
-        '重新验证',
+        `Profile「${row.name}」当前为有效状态，确定重新验证（占位）吗？当前仅检查密文是否存在，不代表真实登录态探测。`,
+        '重新验证（占位）',
         {
           type: 'warning',
-          confirmButtonText: '重新验证',
+          confirmButtonText: '重新验证（占位）',
           cancelButtonText: '取消',
         },
       )
@@ -494,7 +514,7 @@ async function verifyRow(row: ProfileMeta) {
   verifyingId.value = row.profileId
   try {
     const result = await verifyProfile(row.profileId)
-    const message = `验证完成：${VERIFY_RESULT_LABEL[result.result] ?? result.result}，Profile 状态：${statusInfo(result.profileStatus).label}`
+    const message = `验证（占位）完成：${VERIFY_RESULT_LABEL[result.result] ?? result.result}，Profile 状态：${statusInfo(result.profileStatus).label}。当前仅检查密文是否存在，不代表真实登录态探测。`
     ElMessage({
       type: result.result === 'LOGGED_IN' ? 'success' : 'warning',
       message,
@@ -630,6 +650,10 @@ function newSessionId(): string {
 }
 
 function openLoad(row: ProfileMeta) {
+  if (!canLoad(row)) {
+    ElMessage.warning('登录态已过期或已登出，请先点击「更新登录态」')
+    return
+  }
   loadTarget.value = row
   loadForm.purpose = row.status === 'VALID' ? 'run' : 'verify'
   loadForm.sessionId = newSessionId()
@@ -806,6 +830,10 @@ onMounted(() => {
 
 .row-actions .el-button {
   margin-left: 0;
+}
+
+.action-tooltip-wrap {
+  display: inline-flex;
 }
 
 .dialog-body {

@@ -48,6 +48,9 @@ class ProfileC5ControllerTest {
     @Autowired
     private ProfileRefBackend refBackend;
 
+    @Autowired
+    private ProfileRepository profileRepository;
+
     @Test
     void updateStorageWritesObjectBeforeAndBumpsVersion() throws Exception {
         String id = create("storage-ok");
@@ -157,7 +160,7 @@ class ProfileC5ControllerTest {
                 .andExpect(jsonPath("$.checkedAt").isNumber())
                 .andExpect(jsonPath("$.latencyMs").isNumber());
 
-        // UNVERIFIED 不允许 run，但允许 purpose=verify 签发。
+        // 尚无密文时，run 仍按状态报 profile-not-verified；verify 也不能签发指向空对象的 ref。
         mvc.perform(post("/api/profiles/load")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -167,25 +170,14 @@ class ProfileC5ControllerTest {
                 .andExpect(jsonPath("$.profileId").value(id))
                 .andExpect(jsonPath("$.profileStatus").value("UNVERIFIED"));
 
-        String verifyLoad = mvc.perform(post("/api/profiles/load")
-                        .header("X-Project-Id", PROJECT)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(loadBody("prf_" + id + "@v1", "session-verify", "verify")))
-                .andExpect(status().isOk())
-                .andExpect(header().string("Cache-Control", "no-store"))
-                .andExpect(jsonPath("$.profileId").value(id))
-                .andExpect(jsonPath("$.profileVersion").value(1))
-                .andExpect(jsonPath("$.storageRef", matchesPattern("^srf_[a-f0-9]{32}$")))
-                .andReturn().getResponse().getContentAsString();
-        String verifyRef = om.readTree(verifyLoad).get("storageRef").asText();
-
-        // 同会话幂等复用；不同 purpose 不能复用 verify 的 ref。
         mvc.perform(post("/api/profiles/load")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(loadBody("prf_" + id + "@v1", "session-verify", "verify")))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.storageRef").value(verifyRef));
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("profile-login-required"))
+                .andExpect(jsonPath("$.profileId").value(id))
+                .andExpect(jsonPath("$.profileStatus").value("UNVERIFIED"));
 
         // 先写密文并 verify 成 VALID。
         mvc.perform(put("/api/profiles/" + id + "/storage-ref")
@@ -198,6 +190,9 @@ class ProfileC5ControllerTest {
                 .andExpect(jsonPath("$.profileVersion").value(2))
                 .andExpect(jsonPath("$.result").value("LOGGED_IN"))
                 .andExpect(jsonPath("$.profileStatus").value("VALID"));
+        // verify 不算“使用”：lastVerifiedAt 写入，但 lastUsedAt 保持不变（仍为 null）。
+        assertThat(profileRepository.findById(id).orElseThrow().getLastUsedAt()).isNull();
+        assertThat(profileRepository.findById(id).orElseThrow().getLastVerifiedAt()).isNotNull();
 
         // VALID 后 run 可签发，且同会话幂等。
         String runLoad = mvc.perform(post("/api/profiles/load")
@@ -205,6 +200,7 @@ class ProfileC5ControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(loadBody("prf_" + id + "@v2", "session-run", "run")))
                 .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.profileVersion").value(2))
                 .andExpect(jsonPath("$.status").value("VALID"))
                 .andExpect(jsonPath("$.storageRef", matchesPattern("^srf_[a-f0-9]{32}$")))
@@ -268,18 +264,32 @@ class ProfileC5ControllerTest {
     @Test
     void consumedVerifySessionCannotLoadAgain() throws Exception {
         String id = create("verify-once");
+        byte[] cipher = "cipher".getBytes(StandardCharsets.UTF_8);
+        String base64 = Base64.getEncoder().encodeToString(cipher);
+        mvc.perform(put("/api/profiles/" + id + "/storage-ref")
+                        .header("X-Project-Id", PROJECT)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(updateBody(1, 1, base64, sha256(cipher))))
+                .andExpect(status().isOk());
         String body = mvc.perform(post("/api/profiles/load")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(loadBody("prf_" + id + "@v1", "verify-once-session", "verify")))
+                        .content(loadBody("prf_" + id + "@v2", "verify-once-session", "verify")))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
         String ref = om.readTree(body).get("storageRef").asText();
+        // 同一 verify 会话在未兑换前幂等复用。
+        mvc.perform(post("/api/profiles/load")
+                        .header("X-Project-Id", PROJECT)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(loadBody("prf_" + id + "@v2", "verify-once-session", "verify")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.storageRef").value(ref));
         refBackend.markRefUsed(ref);
         mvc.perform(post("/api/profiles/load")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(loadBody("prf_" + id + "@v1", "verify-once-session", "verify")))
+                        .content(loadBody("prf_" + id + "@v2", "verify-once-session", "verify")))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("profile-not-verified"));
     }

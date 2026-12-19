@@ -9,6 +9,7 @@
 - `frontend-ui-e2e.json`：2026-12-16 第一轮前端 UI 验收（旧的手工项目 ID 输入流程）。
 - `frontend-ui-e2e-login.json`：2026-12-19 接入 M1 统一登录会话后的前端 UI 验收。
 - `frontend-profiles-c5-entries.json`：2026-12-19 `/profiles` 补齐 C5 四个前端入口（详情/更新登录态/验证/加载）后的验收。
+- `frontend-profiles-c5-fixes.json`：2026-12-19 PR #51 复检（load 无密文 409、verify 占位标注、EXPIRED 禁用加载）的真实验收与截图索引。
 - `frontend-*.png`：上述前端验收的页面截图，文件名与对应 JSON 中的 `screenshot*` 字段一致。
 
 ## 环境口径
