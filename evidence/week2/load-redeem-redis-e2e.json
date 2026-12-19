@@ -1,0 +1,22 @@
+﻿{
+    "timestamp":  1797426449016,
+    "email":  "m6e2e_1797426449016@example.com",
+    "projectId":  "452ad2ef-60f4-4477-a664-ffee25a7a8cd",
+    "profileId":  "prof_f9681bc8147e40429124f13290683d99",
+    "profileStatusAfterPut":  "UNVERIFIED",
+    "profileVersionAfterPut":  2,
+    "storageRef":  "srf_ded299f7adbf368af94ca76326b24d78",
+    "loadStatus":  200,
+    "redeemStatus":  200,
+    "replayStatus":  410,
+    "redeemBody":  "{\"profileId\":\"prof_f9681bc8147e40429124f13290683d99\",\"profileVersion\":2,\"storageStateCipher\":\"eyJjb29raWVzIjpbXX0=\",\"keyVersion\":1,\"sha256\":\"0f490e818e16b4db4e58034daa7e9d60b69cbfbb7cc0ff100511f81f56c8ce47\",\"redeemedAt\":1797426449852}",
+    "replayBody":  "{\"type\":\"urn:minibrowser:error:storage-ref-consumed\",\"title\":\"storageRef 已被兑换\",\"status\":410,\"detail\":\"这条 storageRef 已经被兑换过。一次性凭据不能重复兑换，需要新的请重新创建会话或重新加载档案\",\"code\":\"storage-ref-consumed\"}",
+    "redisKeys":  [
+                      "m2:ref:srf_ded299f7adbf368af94ca76326b24d78",
+                      "m2:ref:srf_ded299f7adbf368af94ca76326b24d78:used"
+                  ],
+    "redisTtls":  [
+                      "m2:ref:srf_ded299f7adbf368af94ca76326b24d78 ttl=600",
+                      "m2:ref:srf_ded299f7adbf368af94ca76326b24d78:used ttl=600"
+                  ]
+}
