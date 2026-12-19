@@ -29,6 +29,37 @@
       </div>
     </div>
 
+    <!-- 验收项「Profile、Session、Run 的定义在产品内清晰可查」。
+         默认收起：老手不该被一段术语表挡在第一屏；但必须是**能点开的**，
+         而不是只写在交付文档里——用户第一次看到「关联 ID」的时候就在这一页。 -->
+    <el-collapse v-model="helpOpen" class="m2-help">
+      <el-collapse-item name="glossary" title="概念说明：Profile / Session / Run 分别是什么？">
+        <dl class="glossary">
+          <dt>Profile（登录态）</dt>
+          <dd>
+            一份加密的浏览器登录态（cookies + localStorage，AES-256-GCM 落库）。会话启动时注入，
+            让远端页面直接处于已登录状态，不用每次扫码。只有 <b>VALID</b> 能用于跑任务；
+            <b>UNVERIFIED</b> 是刚导入还没校验过，<b>EXPIRED / LOGGED_OUT</b> 要去「登录态」页重新更新。
+            校验只是确认密文能解开、能还原成 storageState，<b>不等于真的登上了目标站点</b>。
+          </dd>
+          <dt>Session（浏览器会话）</dt>
+          <dd>
+            一次云浏览器实例。生命周期 启动中 → 可用 → 停止中 → 已停止（失败走另一条终态）。
+            带 viewport 尺寸；控制权是 <b>AGENT / HUMAN + 版本号</b>，改控制权必须带当前版本号做 CAS，
+            版本号过期不会排队，直接 409——所以两边同时抢会出现「刚才那下没生效」。
+            空闲超过阈值（默认 600s）会被回收，<b>停止或回收后画面里那个地址仍会显示</b>，
+            别把它当成「还在跑」。一个会话默认最多 8 路同时观看。
+          </dd>
+          <dt>Run（任务运行）</dt>
+          <dd>
+            M3 的一次任务执行。每次执行借走一个会话，并把 runId 写进会话的「关联 ID」。
+            所以<b>关联 ID 为空 = 手工 / 测试开的会话</b>（本文档里演示用的都是这种），
+            有值 = 某个 Run 正在用或用过。M2 不保证它唯一，不能拿它当幂等键。
+          </dd>
+        </dl>
+      </el-collapse-item>
+    </el-collapse>
+
     <!-- 没有项目上下文时接口会返 403 project-mismatch，那种报错对使用者毫无指向性，
          所以在发请求之前先拦住，直接告诉他去登录/选项目。 -->
     <el-alert
@@ -70,12 +101,25 @@
       :empty-text="emptyText"
       @row-dblclick="openSession"
     >
-      <el-table-column label="会话" min-width="150">
+      <el-table-column label="会话" min-width="170">
         <template #default="{ row }">
           <el-tooltip :content="row.sessionId" placement="top">
             <span class="mono">{{ shortId(row.sessionId) }}</span>
           </el-tooltip>
-          <span v-if="row.correlationId" class="corr">{{ row.correlationId }}</span>
+          <!-- 来源：不加单独一列。七列在 1024 宽屏下必出横向滚动，
+               而这行字本来就是「这个会话是谁开的」，和会话 ID 放一起最省地方。 -->
+          <div class="src">
+            <template v-if="row.correlationId">
+              <el-tag size="small" type="info" effect="plain">Run</el-tag>
+              <el-tooltip
+                :content="`关联 ID：${row.correlationId}（由调用方写入，M2 不保证唯一）`"
+                placement="top"
+              >
+                <span class="corr">{{ row.correlationId.slice(0, 8) }}</span>
+              </el-tooltip>
+            </template>
+            <span v-else class="corr dim">手工创建</span>
+          </div>
         </template>
       </el-table-column>
 
@@ -96,8 +140,21 @@
 
       <el-table-column label="当前页面" min-width="200">
         <template #default="{ row }">
-          <el-tooltip v-if="row.currentUrl" :content="row.currentUrl" placement="top">
-            <span class="url">{{ row.currentUrl }}</span>
+          <!-- 这个地址是**远端浏览器**里的页面地址，不是你本机能去访问的站点：
+               点它只会进入「观看这个会话」的画面页，不会新开标签页。
+               早先它是纯文本，点上去毫无反应，用户会以为链接坏了——所以这里做成可点的，
+               并在 tooltip 里把「点了会发生什么」说清楚。 -->
+          <el-tooltip
+            v-if="row.currentUrl"
+            :content="`${row.currentUrl}　—　远端浏览器里的地址，点击进入观看（不会新开标签页）`"
+            placement="top"
+          >
+            <a
+              class="url"
+              :class="{ 'url-live': row.status === 'READY' }"
+              role="button"
+              @click.stop="openSession(row)"
+            >{{ row.currentUrl }}</a>
           </el-tooltip>
           <span v-else class="dim">—</span>
         </template>
@@ -201,6 +258,8 @@ const notice = ref('')
 const lastLoadedAt = ref<number | null>(null)
 const stoppingId = ref('')
 const projectId = ref('')
+/** 概念说明默认收起，记住用户展开过就一直展开 */
+const helpOpen = ref<string[]>([])
 
 /** 轮询定时器。放模块作用域会跨实例泄漏，所以挂在 setup 里，卸载时清掉。 */
 let pollTimer: number | null = null
@@ -326,9 +385,19 @@ function onSizeChange(nextSize: number): void {
   void load()
 }
 
-/** 参数只取用到的两个字段，让 SessionListItem 和 SessionResponse 都能直接传进来。 */
+/**
+ * 参数只取用到的两个字段，让 SessionListItem 和 SessionResponse 都能直接传进来。
+ *
+ * 非 READY 一律**给一句话**再返回。原先这里是静默 return：双击一行什么都没发生，
+ * 用户看不出是「点错了地方」还是「页面坏了」——而这正好是验收里「交互不给反馈」的典型。
+ * 双击和点地址栏都会走到这里，所以提示必须说明**为什么**不能看，而不是只说「不行」。
+ */
 function openSession(row: { sessionId: string; status: SessionStatus }): void {
   if (row.status !== 'READY') {
+    ElMessage.warning({
+      message: `会话${statusMeta(row.status).label}，没有可观看的画面。浏览器还在时才能连实时通道，请先新建或等它变成「可用」。`,
+      grouping: true,
+    })
     return
   }
   // 画面页自己读 ?sessionId= 和 ?projectId=，所以这里只负责把两个参数带过去，
@@ -473,9 +542,51 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #606266;
+  color: #a8abb2;
   font-size: 12px;
   vertical-align: bottom;
+}
+
+/* 只有 READY 的才给主色和手型：否则等于在承诺一个点下去没结果的动作 */
+.url-live {
+  color: var(--el-color-primary);
+  cursor: pointer;
+}
+
+.url-live:hover {
+  text-decoration: underline;
+}
+
+.src {
+  margin-top: 2px;
+  line-height: 18px;
+}
+
+.m2-help {
+  margin-bottom: 10px;
+  border-top: none;
+}
+
+.glossary {
+  margin: 0;
+  padding: 0 4px;
+  font-size: 12px;
+  line-height: 1.8;
+  color: #606266;
+}
+
+.glossary dt {
+  margin-top: 8px;
+  font-weight: 600;
+  color: #303133;
+}
+
+.glossary dt:first-child {
+  margin-top: 0;
+}
+
+.glossary dd {
+  margin: 2px 0 0;
 }
 
 .idle {
