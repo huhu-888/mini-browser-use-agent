@@ -2,18 +2,24 @@ package com.minibrowser.server.m6.profile;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.minibrowser.server.m2.storage.ObjectStore;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.matchesPattern;
@@ -34,7 +40,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class ProfileC5ControllerTest {
 
     private static final String PROJECT = "proj-test";
+    private static final String OTHER_PROJECT = "proj-other";
     private static final String SERVICE_TOKEN = "test-service-token";
+    private static final String PASSWORD = "Passw0rd!2026";
 
     @Autowired
     private MockMvc mvc;
@@ -51,13 +59,56 @@ class ProfileC5ControllerTest {
     @Autowired
     private ProfileRepository profileRepository;
 
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    @Autowired
+    private JwtDecoder jwtDecoder;
+
+    private String token;
+
+    /**
+     * 鉴权收紧后，用户链上的请求必须带真实身份。
+     *
+     * <p>这里同时把 {@code proj-test} 与 {@code proj-other} 都建成该用户的项目：
+     * {@code observationsRejectProfileFromAnotherProject} 要造一个"属于另一个项目的 profile"，
+     * 而创建它本身也得过成员校验——不放行的话，那条用例会在第一步就被 403 卡住，
+     * 测不到真正想测的"C5 用 SERVICE_TOKEN_PROJECT_ID 判归属"。
+     */
+    @BeforeEach
+    void setUp() throws Exception {
+        String email = "c5-" + UUID.randomUUID() + "@test.local";
+        mvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\",\"password\":\"" + PASSWORD + "\"}"))
+                .andExpect(status().isCreated());
+        String body = mvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\",\"password\":\"" + PASSWORD + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        token = om.readTree(body).get("token").asText();
+
+        long userId = Long.parseLong(jwtDecoder.decode(token).getSubject());
+        for (String project : new String[]{PROJECT, OTHER_PROJECT}) {
+            jdbc.update("insert into projects (id, name) values (?, ?)", project, "test-" + project);
+            jdbc.update("insert into project_members (user_id, project_id, role) values (?, ?, ?)",
+                    userId, project, "OWNER");
+        }
+    }
+
+    /** 统一带身份：只是让业务断言能跑到，不在每个请求里重复写 Authorization。 */
+    private ResultActions perform(MockHttpServletRequestBuilder builder) throws Exception {
+        return mvc.perform(builder.header("Authorization", "Bearer " + token));
+    }
+
     @Test
     void updateStorageWritesObjectBeforeAndBumpsVersion() throws Exception {
         String id = create("storage-ok");
         byte[] cipher = "cipher-v2".getBytes(StandardCharsets.UTF_8);
         String base64 = Base64.getEncoder().encodeToString(cipher);
 
-        mvc.perform(put("/api/profiles/" + id + "/storage-ref")
+        perform(put("/api/profiles/" + id + "/storage-ref")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(updateBody(1, 1, base64, sha256(cipher))))
@@ -71,7 +122,7 @@ class ProfileC5ControllerTest {
                 .andExpect(jsonPath("$.updatedAt").isNumber());
 
         assertThat(objectStore.read("profile-" + id + "-v2.enc")).isEqualTo(cipher);
-        mvc.perform(get("/api/profiles/" + id).header("X-Project-Id", PROJECT))
+        perform(get("/api/profiles/" + id).header("X-Project-Id", PROJECT))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.currentVersion").value(2))
                 .andExpect(jsonPath("$.profileRef").value("prf_" + id + "@v2"));
@@ -83,7 +134,7 @@ class ProfileC5ControllerTest {
         byte[] cipher = "cipher-v2".getBytes(StandardCharsets.UTF_8);
         String base64 = Base64.getEncoder().encodeToString(cipher);
 
-        mvc.perform(put("/api/profiles/" + id + "/storage-ref")
+        perform(put("/api/profiles/" + id + "/storage-ref")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(updateBody(2, 1, base64, sha256(cipher))))
@@ -94,21 +145,21 @@ class ProfileC5ControllerTest {
                 .andExpect(jsonPath("$.requestedVersion").value(2))
                 .andExpect(jsonPath("$.profileStatus").value("UNVERIFIED"));
 
-        mvc.perform(put("/api/profiles/" + id + "/storage-ref")
+        perform(put("/api/profiles/" + id + "/storage-ref")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(updateBody(1, 1, base64, "0".repeat(64))))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.code").value("profile-storage-invalid"));
 
-        mvc.perform(put("/api/profiles/" + id + "/storage-ref")
+        perform(put("/api/profiles/" + id + "/storage-ref")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(updateBody(1, 99, base64, sha256(cipher))))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.code").value("profile-storage-invalid"));
 
-        mvc.perform(put("/api/profiles/" + id + "/storage-ref")
+        perform(put("/api/profiles/" + id + "/storage-ref")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(updateBody(1, 1, "not-base64!!", sha256(cipher))))
@@ -116,7 +167,7 @@ class ProfileC5ControllerTest {
                 .andExpect(jsonPath("$.code").value("profile-storage-invalid"));
 
         // 失败的写入不能推进版本或留下 v2 对象。
-        mvc.perform(get("/api/profiles/" + id).header("X-Project-Id", PROJECT))
+        perform(get("/api/profiles/" + id).header("X-Project-Id", PROJECT))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.currentVersion").value(1))
                 .andExpect(jsonPath("$.profileRef").value("prf_" + id + "@v1"));
@@ -129,7 +180,7 @@ class ProfileC5ControllerTest {
         byte[] cipher = "cipher".getBytes(StandardCharsets.UTF_8);
         String base64 = Base64.getEncoder().encodeToString(cipher);
 
-        mvc.perform(put("/api/profiles/" + id + "/storage-ref")
+        perform(put("/api/profiles/" + id + "/storage-ref")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"storageStateCipher\":\"" + base64
@@ -138,7 +189,7 @@ class ProfileC5ControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("invalid-argument"));
 
-        mvc.perform(put("/api/profiles/" + id + "/storage-ref")
+        perform(put("/api/profiles/" + id + "/storage-ref")
                         .header("X-Project-Id", "other")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(updateBody(1, 1, base64, sha256(cipher))))
@@ -153,7 +204,7 @@ class ProfileC5ControllerTest {
         String base64 = Base64.getEncoder().encodeToString(cipher);
 
         // 尚无密文时 verify 为 UNKNOWN，不能推进状态。
-        mvc.perform(post("/api/profiles/" + id + "/verify").header("X-Project-Id", PROJECT))
+        perform(post("/api/profiles/" + id + "/verify").header("X-Project-Id", PROJECT))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result").value("UNKNOWN"))
                 .andExpect(jsonPath("$.profileStatus").value("UNVERIFIED"))
@@ -161,7 +212,7 @@ class ProfileC5ControllerTest {
                 .andExpect(jsonPath("$.latencyMs").isNumber());
 
         // 尚无密文时，run 仍按状态报 profile-not-verified；verify 也不能签发指向空对象的 ref。
-        mvc.perform(post("/api/profiles/load")
+        perform(post("/api/profiles/load")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(loadBody("prf_" + id + "@v1", "session-run", "run")))
@@ -170,7 +221,7 @@ class ProfileC5ControllerTest {
                 .andExpect(jsonPath("$.profileId").value(id))
                 .andExpect(jsonPath("$.profileStatus").value("UNVERIFIED"));
 
-        mvc.perform(post("/api/profiles/load")
+        perform(post("/api/profiles/load")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(loadBody("prf_" + id + "@v1", "session-verify", "verify")))
@@ -180,12 +231,12 @@ class ProfileC5ControllerTest {
                 .andExpect(jsonPath("$.profileStatus").value("UNVERIFIED"));
 
         // 先写密文并 verify 成 VALID。
-        mvc.perform(put("/api/profiles/" + id + "/storage-ref")
+        perform(put("/api/profiles/" + id + "/storage-ref")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(updateBody(1, 1, base64, sha256(cipher))))
                 .andExpect(status().isOk());
-        mvc.perform(post("/api/profiles/" + id + "/verify").header("X-Project-Id", PROJECT))
+        perform(post("/api/profiles/" + id + "/verify").header("X-Project-Id", PROJECT))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.profileVersion").value(2))
                 .andExpect(jsonPath("$.result").value("LOGGED_IN"))
@@ -195,7 +246,7 @@ class ProfileC5ControllerTest {
         assertThat(profileRepository.findById(id).orElseThrow().getLastVerifiedAt()).isNotNull();
 
         // VALID 后 run 可签发，且同会话幂等。
-        String runLoad = mvc.perform(post("/api/profiles/load")
+        String runLoad = perform(post("/api/profiles/load")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(loadBody("prf_" + id + "@v2", "session-run", "run")))
@@ -206,7 +257,7 @@ class ProfileC5ControllerTest {
                 .andExpect(jsonPath("$.storageRef", matchesPattern("^srf_[a-f0-9]{32}$")))
                 .andReturn().getResponse().getContentAsString();
         String runRef = om.readTree(runLoad).get("storageRef").asText();
-        mvc.perform(post("/api/profiles/load")
+        perform(post("/api/profiles/load")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(loadBody("prf_" + id + "@v2", "session-run", "run")))
@@ -214,7 +265,7 @@ class ProfileC5ControllerTest {
                 .andExpect(jsonPath("$.storageRef").value(runRef));
 
         // VALID 状态的重新验证走 verifyProfile + 正常 load，不借 purpose=verify 绕过。
-        mvc.perform(post("/api/profiles/load")
+        perform(post("/api/profiles/load")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(loadBody("prf_" + id + "@v2", "session-reverify", "verify")))
@@ -227,15 +278,15 @@ class ProfileC5ControllerTest {
         String id = create("ref-reuse");
         byte[] cipher = "cipher".getBytes(StandardCharsets.UTF_8);
         String base64 = Base64.getEncoder().encodeToString(cipher);
-        mvc.perform(put("/api/profiles/" + id + "/storage-ref")
+        perform(put("/api/profiles/" + id + "/storage-ref")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(updateBody(1, 1, base64, sha256(cipher))))
                 .andExpect(status().isOk());
-        mvc.perform(post("/api/profiles/" + id + "/verify").header("X-Project-Id", PROJECT))
+        perform(post("/api/profiles/" + id + "/verify").header("X-Project-Id", PROJECT))
                 .andExpect(status().isOk());
 
-        String body = mvc.perform(post("/api/profiles/load")
+        String body = perform(post("/api/profiles/load")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(loadBody("prf_" + id + "@v2", "session-a", "run")))
@@ -243,7 +294,7 @@ class ProfileC5ControllerTest {
                 .andReturn().getResponse().getContentAsString();
         String first = om.readTree(body).get("storageRef").asText();
 
-        mvc.perform(post("/api/profiles/load")
+        perform(post("/api/profiles/load")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(loadBody("prf_" + id + "@v2", "session-b", "run")))
@@ -251,7 +302,7 @@ class ProfileC5ControllerTest {
                 .andExpect(jsonPath("$.storageRef", matchesPattern("^srf_[a-f0-9]{32}$")));
 
         refBackend.markRefUsed(first);
-        String afterConsume = mvc.perform(post("/api/profiles/load")
+        String afterConsume = perform(post("/api/profiles/load")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(loadBody("prf_" + id + "@v2", "session-a", "run")))
@@ -266,12 +317,12 @@ class ProfileC5ControllerTest {
         String id = create("verify-once");
         byte[] cipher = "cipher".getBytes(StandardCharsets.UTF_8);
         String base64 = Base64.getEncoder().encodeToString(cipher);
-        mvc.perform(put("/api/profiles/" + id + "/storage-ref")
+        perform(put("/api/profiles/" + id + "/storage-ref")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(updateBody(1, 1, base64, sha256(cipher))))
                 .andExpect(status().isOk());
-        String body = mvc.perform(post("/api/profiles/load")
+        String body = perform(post("/api/profiles/load")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(loadBody("prf_" + id + "@v2", "verify-once-session", "verify")))
@@ -279,14 +330,14 @@ class ProfileC5ControllerTest {
                 .andReturn().getResponse().getContentAsString();
         String ref = om.readTree(body).get("storageRef").asText();
         // 同一 verify 会话在未兑换前幂等复用。
-        mvc.perform(post("/api/profiles/load")
+        perform(post("/api/profiles/load")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(loadBody("prf_" + id + "@v2", "verify-once-session", "verify")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.storageRef").value(ref));
         refBackend.markRefUsed(ref);
-        mvc.perform(post("/api/profiles/load")
+        perform(post("/api/profiles/load")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(loadBody("prf_" + id + "@v2", "verify-once-session", "verify")))
@@ -297,14 +348,14 @@ class ProfileC5ControllerTest {
     @Test
     void loadRejectsBadProfileRefAndWrongVersion() throws Exception {
         String id = create("bad-ref");
-        mvc.perform(post("/api/profiles/load")
+        perform(post("/api/profiles/load")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(loadBody("prf_bad", "s", "run")))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("profile-ref-invalid"));
 
-        mvc.perform(post("/api/profiles/load")
+        perform(post("/api/profiles/load")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(loadBody("prf_" + id + "@v2", "s", "run")))
@@ -320,19 +371,19 @@ class ProfileC5ControllerTest {
         String id = create("observe");
         byte[] cipher = "cipher".getBytes(StandardCharsets.UTF_8);
         String base64 = Base64.getEncoder().encodeToString(cipher);
-        mvc.perform(put("/api/profiles/" + id + "/storage-ref")
+        perform(put("/api/profiles/" + id + "/storage-ref")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(updateBody(1, 1, base64, sha256(cipher))))
                 .andExpect(status().isOk());
 
-        mvc.perform(post("/api/profiles/" + id + "/observations")
+        perform(post("/api/profiles/" + id + "/observations")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(observationBody(2, "LOGGED_IN", "run-1", 1, 1000L)))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("unauthenticated"));
 
-        mvc.perform(post("/api/profiles/" + id + "/observations")
+        perform(post("/api/profiles/" + id + "/observations")
                         .header("X-Service-Token", "wrong-token")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(observationBody(2, "LOGGED_IN", "run-1", 1, 1000L)))
@@ -340,17 +391,17 @@ class ProfileC5ControllerTest {
                 .andExpect(jsonPath("$.code").value("unauthenticated"));
 
         // 旧版本只记事件，不改当前状态。
-        mvc.perform(post("/api/profiles/" + id + "/observations")
+        perform(post("/api/profiles/" + id + "/observations")
                         .header("X-Service-Token", SERVICE_TOKEN)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(observationBody(1, "LOGIN_REQUIRED", "run-old", 0, 1000L)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.stored").value(false))
                 .andExpect(jsonPath("$.profileStatus").value("UNVERIFIED"));
-        mvc.perform(get("/api/profiles/" + id).header("X-Project-Id", PROJECT))
+        perform(get("/api/profiles/" + id).header("X-Project-Id", PROJECT))
                 .andExpect(jsonPath("$.status").value("UNVERIFIED"));
 
-        mvc.perform(post("/api/profiles/" + id + "/observations")
+        perform(post("/api/profiles/" + id + "/observations")
                         .header("X-Service-Token", SERVICE_TOKEN)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(observationBody(2, "LOGGED_IN", "run-1", 1, 1000L)))
@@ -359,14 +410,14 @@ class ProfileC5ControllerTest {
                 .andExpect(jsonPath("$.profileStatus").value("VALID"));
 
         // 相同幂等键重放返回 202，不覆盖首次判定的状态。
-        mvc.perform(post("/api/profiles/" + id + "/observations")
+        perform(post("/api/profiles/" + id + "/observations")
                         .header("X-Service-Token", SERVICE_TOKEN)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(observationBody(2, "LOGIN_REQUIRED", "run-1", 1, 1000L)))
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.stored").value(false))
                 .andExpect(jsonPath("$.profileStatus").value("VALID"));
-        mvc.perform(get("/api/profiles/" + id).header("X-Project-Id", PROJECT))
+        perform(get("/api/profiles/" + id).header("X-Project-Id", PROJECT))
                 .andExpect(jsonPath("$.status").value("VALID"));
     }
 
@@ -375,12 +426,12 @@ class ProfileC5ControllerTest {
         String id = create("observe-expired");
         byte[] cipher = "cipher".getBytes(StandardCharsets.UTF_8);
         String base64 = Base64.getEncoder().encodeToString(cipher);
-        mvc.perform(put("/api/profiles/" + id + "/storage-ref")
+        perform(put("/api/profiles/" + id + "/storage-ref")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(updateBody(1, 1, base64, sha256(cipher))))
                 .andExpect(status().isOk());
-        mvc.perform(post("/api/profiles/" + id + "/observations")
+        perform(post("/api/profiles/" + id + "/observations")
                         .header("X-Service-Token", SERVICE_TOKEN)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(observationBody(2, "LOGIN_REQUIRED", "run-exp", 2, 2000L)))
@@ -388,7 +439,7 @@ class ProfileC5ControllerTest {
                 .andExpect(jsonPath("$.stored").value(true))
                 .andExpect(jsonPath("$.profileStatus").value("EXPIRED"));
 
-        mvc.perform(post("/api/profiles/load")
+        perform(post("/api/profiles/load")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(loadBody("prf_" + id + "@v2", "session-exp", "run")))
@@ -396,7 +447,7 @@ class ProfileC5ControllerTest {
                 .andExpect(jsonPath("$.code").value("profile-login-required"))
                 .andExpect(jsonPath("$.profileStatus").value("EXPIRED"));
 
-        mvc.perform(post("/api/profiles/" + id + "/verify").header("X-Project-Id", PROJECT))
+        perform(post("/api/profiles/" + id + "/verify").header("X-Project-Id", PROJECT))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result").value("LOGIN_REQUIRED"))
                 .andExpect(jsonPath("$.profileStatus").value("EXPIRED"));
@@ -405,7 +456,7 @@ class ProfileC5ControllerTest {
     @Test
     void observationsRejectMalformedBodyAndMissingProfile() throws Exception {
         String id = create("observe-bad");
-        mvc.perform(post("/api/profiles/" + id + "/observations")
+        perform(post("/api/profiles/" + id + "/observations")
                         .header("X-Service-Token", SERVICE_TOKEN)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"profileVersion\":1,\"result\":\"LOGGED_IN\","
@@ -413,7 +464,7 @@ class ProfileC5ControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("invalid-argument"));
 
-        mvc.perform(post("/api/profiles/prof_missing/observations")
+        perform(post("/api/profiles/prof_missing/observations")
                         .header("X-Service-Token", SERVICE_TOKEN)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(observationBody(1, "LOGGED_IN", "r", 0, 1L)))
@@ -424,18 +475,18 @@ class ProfileC5ControllerTest {
     @Test
     void updateAndObservationOnDeletedProfileReturnGone() throws Exception {
         String id = create("deleted");
-        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+        perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
                         .delete("/api/profiles/" + id).header("X-Project-Id", PROJECT))
                 .andExpect(status().isNoContent());
         byte[] cipher = "cipher".getBytes(StandardCharsets.UTF_8);
         String base64 = Base64.getEncoder().encodeToString(cipher);
-        mvc.perform(put("/api/profiles/" + id + "/storage-ref")
+        perform(put("/api/profiles/" + id + "/storage-ref")
                         .header("X-Project-Id", PROJECT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(updateBody(1, 1, base64, sha256(cipher))))
                 .andExpect(status().isGone())
                 .andExpect(jsonPath("$.code").value("profile-deleted"));
-        mvc.perform(post("/api/profiles/" + id + "/observations")
+        perform(post("/api/profiles/" + id + "/observations")
                         .header("X-Service-Token", SERVICE_TOKEN)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(observationBody(1, "LOGGED_IN", "r-del", 0, 1L)))
@@ -446,13 +497,13 @@ class ProfileC5ControllerTest {
     @Test
     void observationsRejectProfileFromAnotherProject() throws Exception {
         String id = create("other-project-profile", "proj-other");
-        mvc.perform(post("/api/profiles/" + id + "/observations")
+        perform(post("/api/profiles/" + id + "/observations")
                         .header("X-Service-Token", SERVICE_TOKEN)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(observationBody(1, "LOGGED_IN", "run-other", 0, 1L)))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("project-mismatch"));
-        mvc.perform(get("/api/profiles/" + id).header("X-Project-Id", "proj-other"))
+        perform(get("/api/profiles/" + id).header("X-Project-Id", "proj-other"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("UNVERIFIED"));
     }
@@ -462,7 +513,7 @@ class ProfileC5ControllerTest {
     }
 
     private String create(String name, String project) throws Exception {
-        String body = mvc.perform(post("/api/profiles")
+        String body = perform(post("/api/profiles")
                         .header("X-Project-Id", project)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"" + name + "\"}"))

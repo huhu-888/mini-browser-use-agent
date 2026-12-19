@@ -44,6 +44,15 @@ public class JwtConfig {
     private static final int MIN_SECRET_BYTES = 32;
 
     /**
+     * 仓库里曾经公开过的开发占位密钥前缀。
+     *
+     * <p>这串值已经进入版本历史，任何拿到仓库的人都能用它伪造任意用户的 JWT。
+     * 所以即使有人把它原样塞回 {@code JWT_SECRET}，也必须在启动时拒绝——
+     * "曾经泄露"不会因为换了个地方配置就变得安全。
+     */
+    private static final String LEGACY_PLACEHOLDER_PREFIX = "dev-only-placeholder";
+
+    /**
      * 从 {@code app.security.jwt-secret} 构造对称密钥。
      *
      * <p>密钥是"原样字节"，不做 base64 解码：配置里写什么就是什么。
@@ -51,7 +60,22 @@ public class JwtConfig {
      * 部署时不需要先跑一遍编码。
      */
     @Bean
-    public SecretKey jwtSecretKey(@Value("${app.security.jwt-secret}") String secret) {
+    public SecretKey jwtSecretKey(@Value("${app.security.jwt-secret:}") String secret) {
+        // 没有默认密钥：application.yml 写的是 ${JWT_SECRET:}，不带兜底值。
+        // 兜底值一旦写进仓库，就等于把"能伪造所有用户令牌"的钥匙一起提交了——
+        // 32 字节的占位串能顺利通过下面的长度校验，谁都发现不了。
+        if (secret == null || secret.isBlank()) {
+            throw new IllegalStateException(
+                    "app.security.jwt-secret 未配置或为空白（环境变量 JWT_SECRET 为空）。"
+                            + "请设置为不少于 " + MIN_SECRET_BYTES + " 字节的随机串；"
+                            + "本仓库不再提供默认签名密钥。");
+        }
+        if (secret.trim().startsWith(LEGACY_PLACEHOLDER_PREFIX)) {
+            throw new IllegalStateException(
+                    "app.security.jwt-secret 仍是仓库里公开过的开发占位密钥（"
+                            + LEGACY_PLACEHOLDER_PREFIX + "*），任何人都能伪造令牌。"
+                            + "请换成不少于 " + MIN_SECRET_BYTES + " 字节的全新随机串。");
+        }
         byte[] keyBytes = secret.getBytes(StandardCharsets.UTF_8);
         if (keyBytes.length < MIN_SECRET_BYTES) {
             throw new IllegalStateException(
