@@ -2,13 +2,18 @@ package com.minibrowser.server.m6.eval;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -34,6 +39,41 @@ class EvalControllerTest {
     @Autowired
     private ObjectMapper om;
 
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    @Autowired
+    private JwtDecoder jwtDecoder;
+
+    private String token;
+    private long userId;
+
+    /**
+     * 鉴权收紧后，用户链上的请求必须带真实身份：注册 → 登录 → 记下 userId，
+     * 之后 {@link #uniqueProject()} 每造一个项目就把这个用户加成 OWNER。
+     */
+    @BeforeEach
+    void setUp() throws Exception {
+        String email = "eval-" + UUID.randomUUID() + "@test.local";
+        String password = "Passw0rd!2026";
+        mvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\",\"password\":\"" + password + "\"}"))
+                .andExpect(status().isCreated());
+        String body = mvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\",\"password\":\"" + password + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        token = om.readTree(body).get("token").asText();
+        userId = Long.parseLong(jwtDecoder.decode(token).getSubject());
+    }
+
+    /** 统一带身份：这些用例关注评测逻辑，不该在每个请求里重复写 Authorization。 */
+    private ResultActions perform(MockHttpServletRequestBuilder builder) throws Exception {
+        return mvc.perform(builder.header("Authorization", "Bearer " + token));
+    }
+
     @Test
     void createRunCompletesAndReportAggregates() throws Exception {
         String project = uniqueProject();
@@ -41,7 +81,7 @@ class EvalControllerTest {
                 + ",\"maxSteps\":5,\"maxBudget\":12.5,"
                 + "\"taskIds\":[\"miniwob.alpha\",\"miniwob.beta\",\"miniwob.gamma\"]}";
 
-        MvcResult created = mvc.perform(post("/api/eval/runs")
+        MvcResult created = perform(post("/api/eval/runs")
                         .header("X-Project-Id", project)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body))
@@ -67,7 +107,7 @@ class EvalControllerTest {
         assertThat(run.has("startedAt")).isTrue();
         assertThat(run.has("finishedAt")).isTrue();
 
-        MvcResult tasksResult = mvc.perform(get("/api/eval/runs/" + runId + "/tasks")
+        MvcResult tasksResult = perform(get("/api/eval/runs/" + runId + "/tasks")
                         .header("X-Project-Id", project))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.total").value(3))
@@ -111,7 +151,7 @@ class EvalControllerTest {
                 ? BigDecimal.ZERO
                 : totalCost.divide(BigDecimal.valueOf(effective), 6, RoundingMode.HALF_UP);
 
-        MvcResult reportResult = mvc.perform(get("/api/eval/runs/" + runId + "/report")
+        MvcResult reportResult = perform(get("/api/eval/runs/" + runId + "/report")
                         .header("X-Project-Id", project))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.runId").value(runId))
@@ -136,22 +176,22 @@ class EvalControllerTest {
         }
         assertThat(actualDistribution).isEqualTo(expectedDistribution);
 
-        mvc.perform(get("/api/eval/runs").header("X-Project-Id", project))
+        perform(get("/api/eval/runs").header("X-Project-Id", project))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.total").value(1))
                 .andExpect(jsonPath("$.items[0].runId").value(runId));
 
-        mvc.perform(post("/api/eval/runs/" + runId + "/cancel")
+        perform(post("/api/eval/runs/" + runId + "/cancel")
                         .header("X-Project-Id", project))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("eval-run-state-conflict"));
 
-        mvc.perform(get("/api/eval/runs/" + runId)
+        perform(get("/api/eval/runs/" + runId)
                         .header("X-Project-Id", project + "_other"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("project-mismatch"));
 
-        mvc.perform(get("/api/eval/runs/run_missing")
+        perform(get("/api/eval/runs/run_missing")
                         .header("X-Project-Id", project))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("run-not-found"));
@@ -161,55 +201,55 @@ class EvalControllerTest {
     void validationAndIsolation() throws Exception {
         String project = uniqueProject();
 
-        mvc.perform(post("/api/eval/runs")
+        perform(post("/api/eval/runs")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(baseRequest(project) + "}"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("project-mismatch"));
 
-        mvc.perform(post("/api/eval/runs")
+        perform(post("/api/eval/runs")
                         .header("X-Project-Id", project)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("invalid-argument"));
 
-        mvc.perform(post("/api/eval/runs")
+        perform(post("/api/eval/runs")
                         .header("X-Project-Id", project)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("invalid-argument"));
 
-        mvc.perform(post("/api/eval/runs")
+        perform(post("/api/eval/runs")
                         .header("X-Project-Id", project)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"subsetId\":\"s\",\"modelVersion\":\"m\",\"promptVersion\":\"p\",\"mode\":\"dev\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("invalid-argument"));
 
-        mvc.perform(post("/api/eval/runs")
+        perform(post("/api/eval/runs")
                         .header("X-Project-Id", project)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(baseRequest(project).replace("\"mode\":\"dev\"", "\"mode\":\"prod\"") + "}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("invalid-argument"));
 
-        mvc.perform(post("/api/eval/runs")
+        perform(post("/api/eval/runs")
                         .header("X-Project-Id", project)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(baseRequest(project) + ",\"taskIds\":{\"a\":1}}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("invalid-argument"));
 
-        mvc.perform(post("/api/eval/runs")
+        perform(post("/api/eval/runs")
                         .header("X-Project-Id", project)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(baseRequest(project) + ",\"profileId\":\"prof_abc\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("invalid-argument"));
 
-        mvc.perform(post("/api/eval/runs")
+        perform(post("/api/eval/runs")
                         .header("X-Project-Id", project)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(baseRequest(project)
@@ -217,21 +257,21 @@ class EvalControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("profile-version-invalid"));
 
-        mvc.perform(post("/api/eval/runs")
+        perform(post("/api/eval/runs")
                         .header("X-Project-Id", project)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(baseRequest(project) + ",\"source\":\"WORKFLOW\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("invalid-argument"));
 
-        mvc.perform(post("/api/eval/runs")
+        perform(post("/api/eval/runs")
                         .header("X-Project-Id", project)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(baseRequest(project) + ",\"maxSteps\":null}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("invalid-argument"));
 
-        mvc.perform(get("/api/eval/runs").header("X-Project-Id", project))
+        perform(get("/api/eval/runs").header("X-Project-Id", project))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.total").value(0));
     }
@@ -239,7 +279,7 @@ class EvalControllerTest {
     @Test
     void profilePairIsValidatedAndEchoed() throws Exception {
         String project = uniqueProject();
-        String profileBody = mvc.perform(post("/api/profiles")
+        String profileBody = perform(post("/api/profiles")
                         .header("X-Project-Id", project)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"eval-profile\"}"))
@@ -247,7 +287,7 @@ class EvalControllerTest {
                 .andReturn().getResponse().getContentAsString();
         String profileId = om.readTree(profileBody).get("profileId").asText();
 
-        MvcResult created = mvc.perform(post("/api/eval/runs")
+        MvcResult created = perform(post("/api/eval/runs")
                         .header("X-Project-Id", project)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(baseRequest(project)
@@ -261,7 +301,7 @@ class EvalControllerTest {
         String runId = om.readTree(created.getResponse().getContentAsString()).get("runId").asText();
         assertThat(awaitTerminal(project, runId).get("status").asText()).isEqualTo("SUCCEEDED");
 
-        mvc.perform(post("/api/eval/runs")
+        perform(post("/api/eval/runs")
                         .header("X-Project-Id", project)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(baseRequest(project)
@@ -274,7 +314,7 @@ class EvalControllerTest {
         long deadline = System.currentTimeMillis() + 10_000L;
         JsonNode run = null;
         while (System.currentTimeMillis() < deadline) {
-            MvcResult result = mvc.perform(get("/api/eval/runs/" + runId)
+            MvcResult result = perform(get("/api/eval/runs/" + runId)
                             .header("X-Project-Id", project))
                     .andExpect(status().isOk())
                     .andReturn();
@@ -293,7 +333,17 @@ class EvalControllerTest {
                 + "\"modelVersion\":\"mock-v1\",\"promptVersion\":\"prompt-v1\",\"mode\":\"dev\"";
     }
 
-    private static String uniqueProject() {
-        return "proj_eval_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+    /**
+     * 造一个只属于当前用户的项目。
+     *
+     * <p>不能只生成 id：{@code X-Project-Id} 现在要过成员校验，库里没有这行
+     * {@code project_members} 的话，后面的请求全是 403。
+     */
+    private String uniqueProject() {
+        String project = "proj_eval_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        jdbc.update("insert into projects (id, name) values (?, ?)", project, "test-" + project);
+        jdbc.update("insert into project_members (user_id, project_id, role) values (?, ?, ?)",
+                userId, project, "OWNER");
+        return project;
     }
 }

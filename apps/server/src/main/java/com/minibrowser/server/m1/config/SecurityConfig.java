@@ -1,5 +1,7 @@
 package com.minibrowser.server.m1.config;
 
+import com.minibrowser.server.m1.domain.ProjectMemberRepository;
+import com.minibrowser.server.m1.security.ProjectMembershipFilter;
 import com.minibrowser.server.m1.security.ServiceTokenFilter;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -12,6 +14,7 @@ import org.springframework.security.config.annotation.web.configurers.AbstractHt
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
@@ -37,21 +40,29 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
  * Spring Security 的 matcher 不认，写成 {@code {profileId}} 会匹配不上，
  * 服务链等于不存在，两个服务接口会落进用户链并被要求带 JWT。
  *
- * <p><b>当前处于「结构已拆、行为未收紧」的过渡状态</b>：用户链末尾仍是
- * {@code anyRequest().permitAll()}。这是刻意的——收紧会让 M2/M3/M5/M6 的所有请求
- * 立刻 401，必须与前端 token 注入同一天切换（Week2 开工须知 第六节①）。
- * 收紧那天只改这一行：{@code .anyRequest().authenticated()}。
+ * <p><b>已收紧</b>：用户链末尾是 {@code anyRequest().authenticated()}。前置条件在 main 上已具备——
+ * 前端 token 自动注入（PR #49）与登录页（PR #50）都已合入，未登录请求不再有"半放行"状态。
+ *
+ * <p><b>401 与 403 的分流</b>：未认证 / 无效令牌走 {@code AuthenticationEntryPoint} → 401；
+ * 已认证但不是项目成员走 {@link ProjectMembershipFilter} → 403。
+ * 两处都必须输出 problem+json，且只配 {@code exceptionHandling} <b>不够</b>：无效 Bearer 令牌
+ * 在 {@code BearerTokenAuthenticationFilter} 里就失败了，那时走的是 resource server 自己的
+ * entry point（默认返回空体 401 + {@code WWW-Authenticate}），所以
+ * {@code oauth2ResourceServer} 上也要挂 {@link ProblemResponder}。
  */
 @Configuration
 public class SecurityConfig {
 
     private final ProblemResponder problemResponder;
     private final String serviceToken;
+    private final ProjectMemberRepository memberRepository;
 
     public SecurityConfig(ProblemResponder problemResponder,
-                          @Value("${app.security.service-token:}") String serviceToken) {
+                          @Value("${app.security.service-token:}") String serviceToken,
+                          ProjectMemberRepository memberRepository) {
         this.problemResponder = problemResponder;
         this.serviceToken = serviceToken;
+        this.memberRepository = memberRepository;
     }
 
     /**
@@ -95,10 +106,11 @@ public class SecurityConfig {
     /**
      * 用户链：其余全部路径。
      *
-     * <p>匿名白名单只有三类，多一条都要说清理由：
+     * <p>匿名白名单四类，每条都要说清理由：
      * <ol>
+     *   <li>{@code /error}——容器错误转发。不放行会把真实的 500 洗成 401（上面已详述）。</li>
      *   <li>{@code /api/health}、{@code /api/auth/register}、{@code /api/auth/login}——
-     *       健康检查与免登录入口。</li>
+     *       健康检查与免登录入口，契约这三条都是 {@code security: []}。</li>
      *   <li>{@code GET /api/media/**}——**只放行 GET**。{@code GET /media/{key}} 契约是
      *       {@code security: []}，地址自带 {@code exp + sig}，浏览器 {@code <img src>} 能直接加载。
      *       {@code POST /media/{key}/re-sign} 继承顶层 {@code bearerAuth}，服务端要先知道调用者是谁
@@ -108,7 +120,13 @@ public class SecurityConfig {
      *       本前缀只用于 WS 升级，鉴权由 ticket 完成，不是漏鉴权。</li>
      * </ol>
      *
-     * <p>两条服务接口**不在这份白名单里**：它们由 {@code @Order(1)} 单独匹配并校验服务令牌。
+     * <p>两条服务接口既不在白名单里、也不在这条链上：{@code @Order(1)} 先匹配并校验服务令牌，
+     * 用户 JWT 打不进去，服务令牌也不会被当成 JWT 验签。
+     *
+     * <p><b>"匿名放行"和"不要求项目头"是两件事</b>：{@code /api/auth/me} 与 {@code /api/projects}
+     * 需要认证但不要求 {@code X-Project-Id}，它们能过过滤器，是因为 {@link ProjectMembershipFilter}
+     * 把"没带这个头"当作合法；但请求一旦带了别人的项目 ID，仍会被 403——不需要这个头，
+     * 不等于可以用这个头越权。
      */
     @Bean
     @Order(2)
@@ -119,17 +137,25 @@ public class SecurityConfig {
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)
                 .authorizeHttpRequests(auth -> auth
+                        // 容器错误转发必须放行：AuthorizationFilter 默认也处理 ERROR 分发，
+                        // 不放行的话未处理异常会被判成未认证，真实的 500 变成 401。
+                        .requestMatchers("/error").permitAll()
                         .requestMatchers("/api/health", "/api/auth/register", "/api/auth/login").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/media/**").permitAll()
                         .requestMatchers("/ws/sessions/**").permitAll()
-                        // M1 自己的三条接口现在就必须认证：它们拿不到用户身份就毫无意义。
-                        // 这不算「收紧」——不涉及任何其他模块的路径，只让本模块的接口要 token。
-                        .requestMatchers("/api/auth/me").authenticated()
-                        .requestMatchers(HttpMethod.GET, "/api/projects").authenticated()
-                        .requestMatchers(HttpMethod.POST, "/api/projects").authenticated()
-                        // 过渡状态：其余仍全放行。与前端 token 注入同一天改成 authenticated()
-                        .anyRequest().permitAll())
-                .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()))
+                        // 其余一律要有效 JWT。M1 自己的 /auth/me 与 /projects 也在这条里，
+                        // 不再单独列——单独列会让人误以为"其余接口还可以不带 token"。
+                        .anyRequest().authenticated())
+                .oauth2ResourceServer(oauth2 -> oauth2
+                        // 无效/过期 Bearer 令牌在这里就失败，走的是这个 entry point；
+                        // 不挂它就会返回 resource server 默认的空体 401，不是契约要的 problem+json。
+                        .authenticationEntryPoint(problemResponder)
+                        .jwt(Customizer.withDefaults()))
+                // 项目隔离第一层：验签之后、授权之前查 project_members。
+                // 位置不能提到 BearerTokenAuthenticationFilter 之前——那时 SecurityContext 还是空的，
+                // 取不到 userId，只能退化成"判头在不在"，等于把各 Controller 的逻辑抄一遍。
+                .addFilterAfter(new ProjectMembershipFilter(memberRepository, problemResponder),
+                        BearerTokenAuthenticationFilter.class)
                 .exceptionHandling(ex -> ex
                         .authenticationEntryPoint(problemResponder)
                         .accessDeniedHandler(problemResponder));
