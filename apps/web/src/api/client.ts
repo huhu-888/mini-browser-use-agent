@@ -6,6 +6,23 @@ import { getProjectId, getToken } from './session'
 
 export const API_BASE = '/api'
 
+/**
+ * 契约错误（application/problem+json）。
+ *
+ * 页面要靠 `code` 分支而不是 HTTP 状态猜：比如 profile-version-invalid（重新选 Profile）
+ * 和 invalid-argument（改参数重提）状态都是 400，但该做的动作完全不同。
+ */
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+  ) {
+    super(message)
+    this.name = 'ApiError'
+  }
+}
+
 export async function request<T>(
   path: string,
   init?: RequestInit,
@@ -32,7 +49,17 @@ export async function request<T>(
   })
 
   if (!res.ok) {
-    throw new Error(`HTTP ${res.status}: ${await res.text()}`)
+    const text = await res.text()
+    let code = 'unknown'
+    let detail = text
+    try {
+      const body = JSON.parse(text) as { code?: string; detail?: string }
+      code = body.code ?? code
+      detail = body.detail ?? detail
+    } catch {
+      // 非 problem+json（网关 502 之类）就原样当消息
+    }
+    throw new ApiError(res.status, code, detail)
   }
   if (res.status === 204) {
     return undefined as T

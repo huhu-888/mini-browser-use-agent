@@ -10,6 +10,9 @@ import EvaluationPage from '@/views/M6/EvaluationPage.vue'
 import ProfilesPage from '@/views/M6/ProfilesPage.vue'
 import LoginView from '@/views/M1/LoginView.vue'
 import SettingsView from '@/views/M1/SettingsView.vue'
+import WorkflowListView from '@/views/M5/WorkflowListView.vue'
+import WorkflowEditView from '@/views/M5/WorkflowEditView.vue'
+import WorkflowDetailView from '@/views/M5/WorkflowDetailView.vue'
 import { getToken } from '@/api/session'
 
 /**
@@ -27,7 +30,11 @@ const routes: RouteRecordRaw[] = [
   { path: '/tasks/:id/replay', name: 'replay', component: PagePlaceholder, props: { title: '任务回放', owner: 'M4 录制回放与任务产物' }, meta: { title: '回放', module: 'M4' } },
   { path: '/browsers', name: 'browsers', component: M2SessionsPage, meta: { title: '浏览器', module: 'M2' } },
   { path: '/profiles', name: 'profiles', component: ProfilesPage, meta: { title: 'Profile', module: 'M6' } },
-  { path: '/workflows', name: 'workflows', component: PagePlaceholder, props: { title: '工作流', owner: 'M5 工作流' }, meta: { title: '工作流', module: 'M5' } },
+  // ---- M5 工作流：列表 / 新建 / 编辑 / 详情（运行 + 历史） ----
+  { path: '/workflows', name: 'workflows', component: WorkflowListView, meta: { title: '工作流', module: 'M5' } },
+  { path: '/workflows/new', name: 'workflow-new', component: WorkflowEditView, meta: { title: '新建工作流', module: 'M5' } },
+  { path: '/workflows/:id/edit', name: 'workflow-edit', component: WorkflowEditView, meta: { title: '编辑工作流', module: 'M5' } },
+  { path: '/workflows/:id', name: 'workflow-detail', component: WorkflowDetailView, meta: { title: '运行工作流', module: 'M5' } },
   { path: '/evaluation', name: 'evaluation', component: EvaluationPage, meta: { title: '评测', module: 'M6' } },
   { path: '/settings', name: 'settings', component: SettingsView, meta: { title: '设置', module: 'M1' } },
 ]
