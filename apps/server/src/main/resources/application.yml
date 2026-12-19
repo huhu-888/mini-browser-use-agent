@@ -95,7 +95,7 @@ app:
     ws-pump-tick-ms: ${M2_WS_PUMP_TICK_MS:100}
     # 心跳节拍。契约要求 10 秒一条 ping，节拍给 2 秒是为了让"连续 3 次没 pong"的判定误差在 ±2s 内。
     ws-heartbeat-tick-ms: ${M2_WS_HEARTBEAT_TICK_MS:2000}
-    # ---- 录像（C4 回放），真源 openapi/v0.1.json 的 Recording / getRecording ----
+  # ---- 录像（C4 回放），真源 openapi/v0.1.json 的 Recording / getRecording ----
     recording:
       # 录像产物（清单 + 全部帧）的保留天数。契约承诺 30 天，且要求 retentionUntil
       # 不早于同一 run 的 evidenceRetentionUntil——所以这个值只能比证据留存长，不能短。
@@ -145,3 +145,15 @@ app:
     # M4 只穿过已冻结的 HTTP 契约读取 C2/C3，不 import 其他模块的 Service/Entity。
     # 默认指向本机同一个 server；接入网关后只改环境变量 M4_CONTRACT_BASE_URL。
     contract-base-url: ${M4_CONTRACT_BASE_URL:http://localhost:8080/api}
+  # ---- M5 工作流：调 M3 POST /runs 的出口 ----
+  # M3 的服务端实现还没落（m3 包目前只有 package-info），一期先挂 Mock，让
+  # 「建模板 → 换参数运行 → 历史完整」这条验收链路能跑；渲染、留痕、历史查询都是真的，
+  # 只有最后那一跳是假的。M3 上库后把 mode 改成 http，并确认 base-url。
+  m5:
+    m3:
+      mode: ${M5_M3_MODE:mock}
+      base-url: ${M3_BASE_URL:http://localhost:8080}
+      # M5-04 已签：connect 1s / read 3s（合计最坏 4s），且不自动重试。
+      # 3s+3s=6s 会先撞前端超时，用户看到「M5 挂了」而不是「运行没提交上」。
+      connect-timeout-ms: ${M5_M3_CONNECT_TIMEOUT_MS:1000}
+      read-timeout-ms: ${M5_M3_READ_TIMEOUT_MS:3000}
