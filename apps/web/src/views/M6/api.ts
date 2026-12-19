@@ -10,53 +10,40 @@ import type {
   ProfileMeta,
 } from '@contracts/types'
 
-function headers(projectId: string) {
-  return { 'X-Project-Id': projectId }
-}
+export const listProfiles = () => request<ProfileList>('/profiles')
 
-export const listProfiles = (projectId: string) =>
-  request<ProfileList>('/profiles', { headers: headers(projectId) })
-
-export const createProfile = (projectId: string, body: CreateProfileRequest) =>
+export const createProfile = (body: CreateProfileRequest) =>
   request<ProfileMeta>('/profiles', {
     method: 'POST',
-    headers: headers(projectId),
     body: JSON.stringify(body),
   })
 
-export const deleteProfile = (projectId: string, profileId: string) =>
+export const deleteProfile = (profileId: string) =>
   request<void>(`/profiles/${encodeURIComponent(profileId)}`, {
     method: 'DELETE',
-    headers: headers(projectId),
   })
 
-export const listEvalRuns = (projectId: string) =>
-  request<EvalRunList>('/eval/runs', { headers: headers(projectId) })
+export const listEvalRuns = () => request<EvalRunList>('/eval/runs')
 
-export const createEvalRun = (projectId: string, body: EvalRunRequest) =>
+export const createEvalRun = (body: EvalRunRequest) =>
   request<EvalRun>('/eval/runs', {
     method: 'POST',
-    headers: headers(projectId),
     body: JSON.stringify(body),
   })
 
-export const getEvalRun = (projectId: string, runId: string) =>
+export const getEvalRun = (runId: string) =>
   request<EvalRun>(`/eval/runs/${encodeURIComponent(runId)}`, {
-    headers: headers(projectId),
   })
 
-export const listEvalTasks = (projectId: string, runId: string) =>
+export const listEvalTasks = (runId: string) =>
   request<EvalTaskResultList>(`/eval/runs/${encodeURIComponent(runId)}/tasks`, {
-    headers: headers(projectId),
   })
 
-export const getEvalReport = (projectId: string, runId: string) =>
+export const getEvalReport = (runId: string) =>
   request<EvalReport>(`/eval/runs/${encodeURIComponent(runId)}/report`, {
-    headers: headers(projectId),
   })
 
-export const cancelEvalRun = (projectId: string, runId: string) =>
+export const cancelEvalRun = (runId: string) =>
   request<EvalRun>(`/eval/runs/${encodeURIComponent(runId)}/cancel`, {
     method: 'POST',
-    headers: headers(projectId),
   })

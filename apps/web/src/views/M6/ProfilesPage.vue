@@ -10,17 +10,12 @@
       </template>
 
       <el-form :inline="true" class="toolbar" @submit.prevent>
-        <el-form-item label="项目 ID">
-          <el-input
-            v-model="projectId"
-            class="project-input"
-            placeholder="X-Project-Id，例如 proj_demo"
-            clearable
-            @change="onProjectChange"
-            @keyup.enter="load"
-          />
+        <el-form-item label="当前项目">
+          <span v-if="hasProject" class="project-value" :title="projectId">{{ projectId }}</span>
+          <span v-else class="project-value muted">未选择</span>
         </el-form-item>
         <el-form-item>
+          <el-button @click="goSettings">项目设置</el-button>
           <el-button :disabled="!hasProject" :loading="loading" @click="load">刷新</el-button>
           <el-button type="primary" :disabled="!hasProject" @click="openCreate">
             新建 Profile
@@ -30,7 +25,7 @@
 
       <el-alert
         v-if="!hasProject"
-        title="先填写项目 ID（X-Project-Id），再查看和管理 Profile。"
+        title="请先在项目设置中选择当前项目，再查看和管理 Profile。"
         type="info"
         :closable="false"
         show-icon
@@ -120,17 +115,17 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { CreateProfileRequest, ProfileMeta } from '@contracts/types'
+import { getProjectId } from '@/api/session'
 import { createProfile, deleteProfile, listProfiles } from './api'
 
 /**
  * Profile 管理页：只做 C5 的 list / create / delete。
  * storage-ref、load、verify、redeem 等登录态写入和读取接口不在这里。
+ * 当前项目取自 M1 统一会话，请求头由 @/api/client 自动注入。
  */
-const PROJECT_KEY = 'm6.profiles.projectId'
-
 const STATUS_META: Record<
   ProfileMeta['status'],
   { label: string; type: 'info' | 'success' | 'warning' | 'danger' }
@@ -141,36 +136,8 @@ const STATUS_META: Record<
   LOGGED_OUT: { label: '已登出', type: 'danger' },
 }
 
-const route = useRoute()
-
-function firstQueryValue(value: unknown): string {
-  if (Array.isArray(value)) {
-    return typeof value[0] === 'string' ? value[0] : ''
-  }
-  return typeof value === 'string' ? value : ''
-}
-
-function readStoredProjectId(): string {
-  try {
-    return window.localStorage.getItem(PROJECT_KEY) ?? ''
-  } catch {
-    return ''
-  }
-}
-
-function storeProjectId(value: string): void {
-  try {
-    if (value) {
-      window.localStorage.setItem(PROJECT_KEY, value)
-    } else {
-      window.localStorage.removeItem(PROJECT_KEY)
-    }
-  } catch {
-    /* 隐私模式下 localStorage 可能不可用，忽略即可 */
-  }
-}
-
-const projectId = ref((firstQueryValue(route.query.projectId) || readStoredProjectId()).trim())
+const router = useRouter()
+const projectId = ref((getProjectId() ?? '').trim())
 const hasProject = computed(() => projectId.value.trim().length > 0)
 const items = ref<ProfileMeta[]>([])
 const loading = ref(false)
@@ -181,7 +148,7 @@ const saving = ref(false)
 const deletingId = ref('')
 const createForm = reactive({ name: '', site: '' })
 
-const emptyText = computed(() => (hasProject.value ? '暂无 Profile' : '请先填写项目 ID'))
+const emptyText = computed(() => (hasProject.value ? '暂无 Profile' : '请先在项目设置中选择项目'))
 
 let loadSeq = 0
 
@@ -196,10 +163,9 @@ async function load() {
     return
   }
 
-  storeProjectId(pid)
   loading.value = true
   try {
-    const res = await listProfiles(pid)
+    const res = await listProfiles()
     if (seq !== loadSeq) return
     items.value = res.items ?? []
   } catch (err) {
@@ -211,10 +177,8 @@ async function load() {
   }
 }
 
-function onProjectChange() {
-  projectId.value = projectId.value.trim()
-  storeProjectId(projectId.value)
-  void load()
+function goSettings() {
+  void router.push('/settings')
 }
 
 function statusInfo(status: string) {
@@ -272,7 +236,7 @@ async function submitCreate() {
 
   saving.value = true
   try {
-    await createProfile(projectId.value.trim(), body)
+    await createProfile(body)
     ElMessage.success('已创建 Profile')
     createVisible.value = false
     await load()
@@ -300,7 +264,7 @@ async function removeProfile(row: ProfileMeta) {
 
   deletingId.value = row.profileId
   try {
-    await deleteProfile(projectId.value.trim(), row.profileId)
+    await deleteProfile(row.profileId)
     ElMessage.success('已删除')
     await load()
   } catch (err) {
@@ -311,7 +275,7 @@ async function removeProfile(row: ProfileMeta) {
 }
 
 onMounted(() => {
-  storeProjectId(projectId.value)
+  projectId.value = (getProjectId() ?? '').trim()
   if (projectId.value) void load()
 })
 </script>
@@ -343,8 +307,17 @@ onMounted(() => {
   margin-bottom: 4px;
 }
 
-.project-input {
-  width: 300px;
+.project-value {
+  display: inline-block;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.muted {
+  color: #909399;
 }
 
 .notice {

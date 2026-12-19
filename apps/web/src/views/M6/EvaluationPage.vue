@@ -10,17 +10,12 @@
       </template>
 
       <el-form :inline="true" class="toolbar" @submit.prevent>
-        <el-form-item label="项目 ID">
-          <el-input
-            v-model="projectId"
-            class="project-input"
-            placeholder="X-Project-Id，例如 proj_demo"
-            clearable
-            @change="onProjectChange"
-            @keyup.enter="load()"
-          />
+        <el-form-item label="当前项目">
+          <span v-if="hasProject" class="project-value" :title="projectId">{{ projectId }}</span>
+          <span v-else class="project-value muted">未选择</span>
         </el-form-item>
         <el-form-item>
+          <el-button @click="goSettings">项目设置</el-button>
           <el-button :disabled="!hasProject" :loading="loading" @click="load()">刷新</el-button>
           <el-button type="primary" :disabled="!hasProject" @click="openCreate">
             新建评测
@@ -30,7 +25,7 @@
 
       <el-alert
         v-if="!hasProject"
-        title="先填写项目 ID（X-Project-Id），再查看和创建评测批次。"
+        title="请先在项目设置中选择当前项目，再查看和创建评测批次。"
         type="info"
         :closable="false"
         show-icon
@@ -309,9 +304,10 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { EvalReport, EvalRun, EvalRunRequest, EvalTaskResult } from '@contracts/types'
+import { getProjectId } from '@/api/session'
 import {
   cancelEvalRun,
   createEvalRun,
@@ -320,8 +316,6 @@ import {
   listEvalRuns,
   listEvalTasks,
 } from './api'
-
-const PROJECT_KEY = 'm6.eval.projectId'
 
 type TagType = 'info' | 'success' | 'warning' | 'danger'
 
@@ -360,41 +354,13 @@ const CATEGORY_LABELS: Record<string, string> = {
   LOGIN_REQUIRED: '登录态无效',
 }
 
-const route = useRoute()
-
-function firstQueryValue(value: unknown): string {
-  if (Array.isArray(value)) {
-    return typeof value[0] === 'string' ? value[0] : ''
-  }
-  return typeof value === 'string' ? value : ''
-}
-
-function readStoredProjectId(): string {
-  try {
-    return window.localStorage.getItem(PROJECT_KEY) ?? ''
-  } catch {
-    return ''
-  }
-}
-
-function storeProjectId(value: string): void {
-  try {
-    if (value) {
-      window.localStorage.setItem(PROJECT_KEY, value)
-    } else {
-      window.localStorage.removeItem(PROJECT_KEY)
-    }
-  } catch {
-    /* 隐私模式下 localStorage 可能不可用，忽略即可 */
-  }
-}
-
-const projectId = ref((firstQueryValue(route.query.projectId) || readStoredProjectId()).trim())
+const router = useRouter()
+const projectId = ref((getProjectId() ?? '').trim())
 const hasProject = computed(() => projectId.value.trim().length > 0)
 const runs = ref<EvalRun[]>([])
 const loading = ref(false)
 const errorText = ref('')
-const emptyText = computed(() => (hasProject.value ? '暂无评测批次' : '请先填写项目 ID'))
+const emptyText = computed(() => (hasProject.value ? '暂无评测批次' : '请先在项目设置中选择项目'))
 
 const createVisible = ref(false)
 const creating = ref(false)
@@ -517,10 +483,9 @@ async function load(silent = false) {
     return
   }
 
-  storeProjectId(pid)
   if (!silent) loading.value = true
   try {
-    const res = await listEvalRuns(pid)
+    const res = await listEvalRuns()
     if (seq !== loadSeq) return
     runs.value = res.items ?? []
   } catch (err) {
@@ -534,23 +499,19 @@ async function load(silent = false) {
   }
 }
 
-function onProjectChange() {
-  projectId.value = projectId.value.trim()
-  storeProjectId(projectId.value)
-  detailVisible.value = false
-  detailRun.value = null
-  void load()
+function goSettings() {
+  void router.push('/settings')
 }
 
 function openCreate() {
   if (!hasProject.value) {
-    ElMessage.warning('请先填写项目 ID')
+    ElMessage.warning('请先在项目设置中选择当前项目')
     return
   }
   createVisible.value = true
 }
 
-function buildRequest(pid: string): EvalRunRequest | null {
+function buildRequest(): EvalRunRequest | null {
   const tasksetVersion = createForm.tasksetVersion.trim()
   const subsetId = createForm.subsetId.trim()
   const modelVersion = createForm.modelVersion.trim()
@@ -559,8 +520,8 @@ function buildRequest(pid: string): EvalRunRequest | null {
     ElMessage.warning('请填写 tasksetVersion、subsetId、modelVersion、promptVersion')
     return null
   }
-  if (!pid) {
-    ElMessage.warning('请先填写项目 ID')
+  if (!hasProject.value) {
+    ElMessage.warning('请先在项目设置中选择当前项目')
     return null
   }
 
@@ -614,13 +575,12 @@ function buildRequest(pid: string): EvalRunRequest | null {
 }
 
 async function submitCreate() {
-  const pid = projectId.value.trim()
-  const body = buildRequest(pid)
+  const body = buildRequest()
   if (!body) return
 
   creating.value = true
   try {
-    const run = await createEvalRun(pid, body)
+    const run = await createEvalRun(body)
     ElMessage.success('已创建评测批次')
     createVisible.value = false
     await load()
@@ -643,20 +603,19 @@ async function openDetail(runId: string) {
 }
 
 async function loadDetail(runId: string, silent = false) {
-  const pid = projectId.value.trim()
   const seq = ++detailSeq
   if (!silent) detailLoading.value = true
   if (!silent) detailError.value = ''
   try {
-    const run = await getEvalRun(pid, runId)
+    const run = await getEvalRun(runId)
     if (seq !== detailSeq) return
     detailRun.value = run
-    const taskList = await listEvalTasks(pid, runId)
+    const taskList = await listEvalTasks(runId)
     if (seq !== detailSeq) return
     detailTasks.value = taskList.items ?? []
     if (isTerminal(run.status)) {
       try {
-        const report = await getEvalReport(pid, runId)
+        const report = await getEvalReport(runId)
         if (seq !== detailSeq) return
         detailReport.value = report
         reportError.value = ''
@@ -693,9 +652,8 @@ async function cancelRun(row: EvalRun) {
   }
 
   cancellingId.value = row.runId
-  const pid = projectId.value.trim()
   try {
-    await cancelEvalRun(pid, row.runId)
+    await cancelEvalRun(row.runId)
     ElMessage.success('已取消评测批次')
     await load()
     if (detailVisible.value && detailRun.value?.runId === row.runId) {
@@ -709,7 +667,7 @@ async function cancelRun(row: EvalRun) {
 }
 
 onMounted(() => {
-  storeProjectId(projectId.value)
+  projectId.value = (getProjectId() ?? '').trim()
   if (projectId.value) void load()
 })
 
@@ -745,8 +703,17 @@ onBeforeUnmount(() => {
   margin-bottom: 4px;
 }
 
-.project-input {
-  width: 300px;
+.project-value {
+  display: inline-block;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.muted {
+  color: #909399;
 }
 
 .notice {
