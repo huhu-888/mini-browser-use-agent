@@ -37,5 +37,14 @@ export async function request<T>(
   if (res.status === 204) {
     return undefined as T
   }
-  return res.json() as Promise<T>
+
+  // 先读文本再决定要不要解析：`POST /sessions/{id}/stop` 返回 202 但响应体是空的
+  // （契约写了带 SessionResponse，实现返回的是 `ResponseEntity.status(ACCEPTED).build()`）。
+  // 直接 `res.json()` 会在空串上抛 SyntaxError，页面表现成"取消失败"，而服务端其实已经受理。
+  // 有 body 的响应走 JSON.parse，与原实现完全等价。
+  const text = await res.text()
+  if (!text) {
+    return undefined as T
+  }
+  return JSON.parse(text) as T
 }

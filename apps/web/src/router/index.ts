@@ -1,6 +1,6 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import PagePlaceholder from '@/components/PagePlaceholder.vue'
-import M2LiveView from '@/views/M2/LiveView.vue'
+import M2SessionsPage from '@/views/M2/SessionsPage.vue'
 import EvaluationPage from '@/views/M6/EvaluationPage.vue'
 import ProfilesPage from '@/views/M6/ProfilesPage.vue'
 import LoginView from '@/views/M1/LoginView.vue'
@@ -20,7 +20,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/tasks/:id', name: 'task-detail', component: PagePlaceholder, props: { title: '任务详情 · 实时浏览器', owner: 'M3 任务主链路' }, meta: { title: '任务详情', module: 'M3' } },
   { path: '/tasks/:id/approval', name: 'approval', component: PagePlaceholder, props: { title: '人工确认', owner: 'M3 任务主链路' }, meta: { title: '人工确认', module: 'M3' } },
   { path: '/tasks/:id/replay', name: 'replay', component: PagePlaceholder, props: { title: '任务回放', owner: 'M4 录制回放与任务产物' }, meta: { title: '回放', module: 'M4' } },
-  { path: '/browsers', name: 'browsers', component: M2LiveView, meta: { title: '浏览器', module: 'M2' } },
+  { path: '/browsers', name: 'browsers', component: M2SessionsPage, meta: { title: '浏览器', module: 'M2' } },
   { path: '/profiles', name: 'profiles', component: ProfilesPage, meta: { title: 'Profile', module: 'M6' } },
   { path: '/workflows', name: 'workflows', component: PagePlaceholder, props: { title: '工作流', owner: 'M5 工作流' }, meta: { title: '工作流', module: 'M5' } },
   { path: '/evaluation', name: 'evaluation', component: EvaluationPage, meta: { title: '评测', module: 'M6' } },
