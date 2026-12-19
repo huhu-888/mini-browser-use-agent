@@ -315,7 +315,9 @@ CREATE TABLE IF NOT EXISTS agent_run (
   -- 控制锁 CAS 版本。confirm/takeover/return 都拿它比对，不符返 409
   control_version           INT           NOT NULL DEFAULT 0,
   -- 同一动作被驳回次数（confirm decision=reject 时 +1），达阈值转 FAILED
-  reject_count              SMALLINT      NOT NULL DEFAULT 0,
+  -- 用 INT 而非 SMALLINT：M3 实体 AgentRunEntity.rejectCount 是 Integer，
+  -- SMALLINT 会让 Hibernate ddl-auto=validate 在启动时直接拒绝建 SessionFactory。
+  reject_count              INT           NOT NULL DEFAULT 0,
   -- JPA @Version 乐观锁，防并发覆盖；与 control_version 不是一回事（不外传）
   version                   BIGINT        NOT NULL DEFAULT 0,
   steps_used                INT           NOT NULL DEFAULT 0,
