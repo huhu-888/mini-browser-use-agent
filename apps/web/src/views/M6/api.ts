@@ -6,16 +6,40 @@ import type {
   EvalRunList,
   EvalRunRequest,
   EvalTaskResultList,
+  LoadProfileRequest,
   ProfileList,
   ProfileMeta,
+  StorageRefResponse,
+  UpdateStorageRefRequest,
+  VerifyProfileResult,
 } from '@contracts/types'
 
 export const listProfiles = () => request<ProfileList>('/profiles')
+
+export const getProfile = (profileId: string) =>
+  request<ProfileMeta>(`/profiles/${encodeURIComponent(profileId)}`)
 
 export const createProfile = (body: CreateProfileRequest) =>
   request<ProfileMeta>('/profiles', {
     method: 'POST',
     body: JSON.stringify(body),
+  })
+
+export const updateStorageRef = (profileId: string, body: UpdateStorageRefRequest) =>
+  request<ProfileMeta>(`/profiles/${encodeURIComponent(profileId)}/storage-ref`, {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  })
+
+export const loadProfile = (body: LoadProfileRequest) =>
+  request<StorageRefResponse>('/profiles/load', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+
+export const verifyProfile = (profileId: string) =>
+  request<VerifyProfileResult>(`/profiles/${encodeURIComponent(profileId)}/verify`, {
+    method: 'POST',
   })
 
 export const deleteProfile = (profileId: string) =>
