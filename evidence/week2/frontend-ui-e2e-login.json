@@ -1,0 +1,81 @@
+{
+  "date": "2026-12-19",
+  "webUrl": "http://127.0.0.1:5173",
+  "apiUrl": "http://127.0.0.1:8080/api",
+  "baselineCommit": "c86c969",
+  "branch": "feature/v0.1/huxuanqi",
+  "authFlow": {
+    "unauthProfilesRedirect": "/login?redirect=/profiles",
+    "registerUi": {
+      "email": "m6session_20261219_0009@example.com",
+      "displayName": "M6联调",
+      "result": "注册成功，自动切到登录"
+    },
+    "projectCreatedViaSettingsUi": {
+      "name": "M6 Week2联调项目",
+      "projectId": "a8f87c5b-6cf4-4d74-b6af-088726e15c36",
+      "role": "OWNER",
+      "state": "使用中"
+    },
+    "sessionStorage": {
+      "keys": ["mb.token", "mb.projectId"],
+      "legacyM6KeysAfterCleanup": []
+    },
+    "logoutRedirect": "/login",
+    "guardAfterLogout": "/login?redirect=/profiles",
+    "reloginRedirect": "/profiles"
+  },
+  "profiles": {
+    "route": "/profiles",
+    "displayedProjectId": "a8f87c5b-6cf4-4d74-b6af-088726e15c36",
+    "manualProjectInputPresent": false,
+    "created": {
+      "name": "登录守卫验收-Profile",
+      "site": "example.com",
+      "displayedStatus": "未验证",
+      "displayedVersion": "v1",
+      "displayedProfileRef": "prf_prof_4b6eaa78de204d7389ce46f9f8d3ea99@v1"
+    },
+    "screenshotCreated": "m6/evidence/week2/frontend-profiles-login-created.png",
+    "deleted": true,
+    "deletedEmptyText": "暂无 Profile",
+    "screenshotDeleted": "m6/evidence/week2/frontend-profiles-login-deleted.png"
+  },
+  "evaluation": {
+    "route": "/evaluation",
+    "displayedProjectId": "a8f87c5b-6cf4-4d74-b6af-088726e15c36",
+    "manualProjectInputPresent": false,
+    "createdViaUiDefaults": {
+      "tasksetVersion": "miniwob_v1",
+      "subsetId": "subset_miniwob_20",
+      "modelVersion": "mock-v1",
+      "promptVersion": "prompt-v1",
+      "mode": "dev",
+      "maxSteps": 20,
+      "maxBudget": 5
+    },
+    "runId": "run_a2b55a2e5587471fb3db6c5979764c15",
+    "displayedStatus": "已成功",
+    "displayedProgress": "20 / 20",
+    "displayedReport": {
+      "successCount": 14,
+      "effectiveTasks": 18,
+      "successRate": "77.78%",
+      "invalidTasks": 2,
+      "totalCost": "0.099560",
+      "costPerTask": "0.005531",
+      "p50LatencyMs": 1600,
+      "p95LatencyMs": 2600
+    },
+    "screenshotList": "m6/evidence/week2/frontend-evaluation-list-login.png",
+    "screenshotReport": "m6/evidence/week2/frontend-evaluation-report-login.png",
+    "terminalCancelDisabled": true
+  },
+  "refresh": {
+    "route": "/evaluation",
+    "stayedLoggedIn": true,
+    "projectIdPreserved": "a8f87c5b-6cf4-4d74-b6af-088726e15c36",
+    "runPreserved": "run_a2b55a2e5587471fb3db6c5979764c15"
+  },
+  "result": "pass"
+}

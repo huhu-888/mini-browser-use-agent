@@ -120,7 +120,9 @@ public class ProfileStorageService {
 
     /**
      * POST /profiles/load。只对 VALID（run）/ UNVERIFIED（verify）等允许态签发
-     * 短期 storageRef；同一 (sessionId, profileRef, purpose) 复用仍然 active 的 ref。
+     * 短期 storageRef；签发前必须确认当前版本的密文对象存在，避免把没有登录态的
+     * Profile 签发给 worker 后到兑换阶段才失败。同一
+     * (sessionId, profileRef, purpose) 复用仍然 active 的 ref。
      */
     @Transactional
     public ProfileDtos.StorageRefResponse load(String projectId, JsonNode body) {
@@ -145,6 +147,11 @@ public class ProfileStorageService {
         if ("run".equals(req.purpose()) && p.getStatus() != ProfileStatus.VALID) {
             throw conflict("profile-not-verified",
                     "Profile 尚未通过登录态校验，不能用于 run", p, null);
+        }
+        // 密文存在性校验：没有对象不能签发 ref（否则 worker 兑换时才 503，失败点跑到别人模块）。
+        if (objectStore.read(objectKey(p.getId(), p.getCurrentVersion())) == null) {
+            throw conflict("profile-login-required",
+                    "Profile 当前版本尚未上传登录态密文，需要先更新登录态", p, null);
         }
 
         Instant now = Instant.now();
@@ -223,7 +230,6 @@ public class ProfileStorageService {
         if (!"UNKNOWN".equals(result)) {
             p.setStatus(newStatus);
             p.setLastVerifiedAt(now);
-            p.setLastUsedAt(now);
             p.setUpdatedAt(now);
             repo.save(p);
         }

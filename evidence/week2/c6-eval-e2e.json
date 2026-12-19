@@ -1,0 +1,94 @@
+﻿{
+    "projectId":  "452ad2ef-60f4-4477-a664-ffee25a7a8cd",
+    "runId":  "run_c647ffe5e9254d51aa9f5b4539e000a7",
+    "createStatus":  201,
+    "pollCount":  1,
+    "run":  {
+                "runId":  "run_c647ffe5e9254d51aa9f5b4539e000a7",
+                "tasksetVersion":  "v1",
+                "subsetId":  "miniwob-core",
+                "modelVersion":  "mock-1",
+                "promptVersion":  "p1",
+                "source":  "EVAL",
+                "mode":  "dev",
+                "status":  "SUCCEEDED",
+                "maxSteps":  20,
+                "maxBudget":  5.0,
+                "totalTasks":  20,
+                "finishedTasks":  20,
+                "createdAt":  1797426458948,
+                "startedAt":  1797426458968,
+                "finishedAt":  1797426459090
+            },
+    "tasksStatus":  200,
+    "taskCount":  20,
+    "reportStatus":  200,
+    "report":  {
+                   "runId":  "run_c647ffe5e9254d51aa9f5b4539e000a7",
+                   "status":  "SUCCEEDED",
+                   "totalTasks":  20,
+                   "finishedTasks":  20,
+                   "invalidTasks":  2,
+                   "invalidTaskRule":  "failureCategory=LOGIN_REQUIRED",
+                   "effectiveTasks":  18,
+                   "successRate":  0.7777777777777778,
+                   "totalCost":  0.09956,
+                   "costPerTask":  0.005531,
+                   "failureDistribution":  [
+                                               {
+                                                   "failureCategory":  "NONE",
+                                                   "count":  14
+                                               },
+                                               {
+                                                   "failureCategory":  "MODEL_ACTION_ERROR",
+                                                   "count":  2
+                                               },
+                                               {
+                                                   "failureCategory":  "TIMEOUT",
+                                                   "count":  2
+                                               },
+                                               {
+                                                   "failureCategory":  "LOGIN_REQUIRED",
+                                                   "count":  2
+                                               }
+                                           ],
+                   "p50LatencyMs":  1600,
+                   "p95LatencyMs":  2600,
+                   "generatedAt":  1797426459566
+               },
+    "cancelStatus":  409,
+    "cancelBody":  "{\"type\":\"urn:minibrowser:error:eval-run-state-conflict\",\"title\":\"评测批次状态不允许此操作\",\"status\":409,\"detail\":\"评测批次已结束，不能取消\",\"code\":\"eval-run-state-conflict\"}",
+    "checks":  {
+                   "taskCount":  20,
+                   "totalTasks":  20,
+                   "finishedTasks":  20,
+                   "judgedByOutcome":  20,
+                   "invalidTasksInReport":  2,
+                   "invalidComputed":  2,
+                   "effectiveTasks":  18,
+                   "successRateInReport":  0.7777777777777778,
+                   "successRateComputed":  0.77777777777777779,
+                   "totalCostInReport":  0.09956,
+                   "totalCostComputed":  0.099560000000000037,
+                   "costPerTaskInReport":  0.005531,
+                   "costPerTaskComputed":  0.0055311111111111134,
+                   "failureDistribution":  [
+                                               {
+                                                   "failureCategory":  "NONE",
+                                                   "count":  14
+                                               },
+                                               {
+                                                   "failureCategory":  "MODEL_ACTION_ERROR",
+                                                   "count":  2
+                                               },
+                                               {
+                                                   "failureCategory":  "TIMEOUT",
+                                                   "count":  2
+                                               },
+                                               {
+                                                   "failureCategory":  "LOGIN_REQUIRED",
+                                                   "count":  2
+                                               }
+                                           ]
+               }
+}

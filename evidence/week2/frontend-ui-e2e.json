@@ -1,0 +1,48 @@
+{
+  "date": "2026-12-16",
+  "webUrl": "http://localhost:5173",
+  "apiUrl": "http://localhost:8080/api",
+  "projectId": "e13ce654-a178-46ed-b81b-8bf269d46be4",
+  "profiles": {
+    "route": "/profiles?projectId=e13ce654-a178-46ed-b81b-8bf269d46be4",
+    "created": {
+      "name": "UI验收-Profile",
+      "site": "example.com",
+      "displayedStatus": "未验证",
+      "displayedVersion": "v1",
+      "displayedProfileRef": "prf_prof_a36e5120f18440b8ac8ad3ff71a90587@v1"
+    },
+    "screenshotCreated": "m6/evidence/week2/frontend-profiles-created.png",
+    "deleted": true,
+    "deletedEmptyText": "暂无 Profile",
+    "screenshotDeleted": "m6/evidence/week2/frontend-profiles-deleted.png"
+  },
+  "evaluation": {
+    "route": "/evaluation?projectId=e13ce654-a178-46ed-b81b-8bf269d46be4",
+    "createdViaUiDefaults": {
+      "tasksetVersion": "miniwob_v1",
+      "subsetId": "subset_miniwob_20",
+      "modelVersion": "mock-v1",
+      "promptVersion": "prompt-v1",
+      "mode": "dev",
+      "maxSteps": 20
+    },
+    "runId": "run_c73040dbc62b493ab959744d2cefcc3c",
+    "displayedStatus": "已成功",
+    "displayedProgress": "20 / 20",
+    "displayedReport": {
+      "successCount": 14,
+      "effectiveTasks": 18,
+      "successRate": "77.78%",
+      "invalidTasks": 2,
+      "totalCost": "0.099560",
+      "costPerTask": "0.005531",
+      "p50LatencyMs": 1600,
+      "p95LatencyMs": 2600
+    },
+    "screenshotList": "m6/evidence/week2/frontend-evaluation-list.png",
+    "screenshotReport": "m6/evidence/week2/frontend-evaluation-report.png",
+    "terminalCancelDisabled": true
+  },
+  "result": "pass"
+}

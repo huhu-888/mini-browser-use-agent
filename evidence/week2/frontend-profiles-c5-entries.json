@@ -1,0 +1,85 @@
+{
+  "date": "2026-12-19",
+  "webUrl": "http://127.0.0.1:5173",
+  "apiUrl": "http://127.0.0.1:8080/api",
+  "baselineCommit": "c86c969",
+  "branch": "feature/v0.1/huxuanqi",
+  "pr": "https://github.com/huhu-888/mini-browser-use-agent/pull/51",
+  "environment": "H2 in-memory DB + local server with --app.profile.ref-store=memory + Vite dev server; real browser UI",
+  "auth": {
+    "email": "m6c5ui_20261219_1508@example.com",
+    "projectName": "M6 C5入口验收项目",
+    "projectId": "458d7869-a91f-41a4-baea-49497155e0c3"
+  },
+  "profile": {
+    "profileId": "prof_e15a8f5c49a14a4195fa6a716bb8c6f7",
+    "name": "C5入口验收-Profile",
+    "site": "example.com",
+    "initial": {
+      "status": "UNVERIFIED",
+      "currentVersion": 1,
+      "keyVersion": 1,
+      "profileRef": "prf_prof_e15a8f5c49a14a4195fa6a716bb8c6f7@v1"
+    }
+  },
+  "entries": {
+    "getProfile": {
+      "uiPath": "ProfilesPage -> 详情弹窗",
+      "verified": true,
+      "fieldsChecked": [
+        "name",
+        "status",
+        "site",
+        "currentVersion/keyVersion",
+        "profileId",
+        "profileRef",
+        "lastVerifiedAt",
+        "lastUsedAt",
+        "createdAt",
+        "updatedAt",
+        "retentionUntil"
+      ],
+      "screenshot": "m6/evidence/week2/frontend-profiles-c5-detail.png"
+    },
+    "updateStorageRef": {
+      "uiPath": "ProfilesPage -> 更新登录态弹窗",
+      "storageStateCipher": "eyJjb29raWVzIjpbXX0=",
+      "computedSha256": "0f490e818e16b4db4e58034daa7e9d60b69cbfbb7cc0ff100511f81f56c8ce47",
+      "expectedVersion": 1,
+      "keyVersion": 1,
+      "resultStatus": "UNVERIFIED",
+      "resultVersion": 2,
+      "resultProfileRef": "prf_prof_e15a8f5c49a14a4195fa6a716bb8c6f7@v2",
+      "verified": true,
+      "screenshot": "m6/evidence/week2/frontend-profiles-c5-storage.png"
+    },
+    "verifyProfile": {
+      "uiPath": "ProfilesPage -> 验证 / 重新验证按钮",
+      "result": "LOGGED_IN",
+      "profileStatus": "VALID",
+      "verified": true,
+      "note": "一期确定性判定（当前版本密文可读）；真实登录态探测 TODO 仍保留",
+      "screenshot": "m6/evidence/week2/frontend-profiles-c5-entries.png"
+    },
+    "loadProfile": {
+      "uiPath": "ProfilesPage -> 加载弹窗",
+      "purpose": "run",
+      "sessionIdExample": "sess_ui_1797664248849_f2rlzp",
+      "response": {
+        "profileId": "prof_e15a8f5c49a14a4195fa6a716bb8c6f7",
+        "profileVersion": 2,
+        "status": "VALID",
+        "expiresAtLocal": "2026/12/19 15:19:23"
+      },
+      "storageRefHandling": "UI 按 C5 契约 §5.2/R3 不回显、不入 URL/日志/前端存储；只展示 profileId/profileVersion/status/expiresAt",
+      "verified": true,
+      "screenshot": "m6/evidence/week2/frontend-profiles-c5-load.png"
+    }
+  },
+  "notes": [
+    "前端 4 个入口全部在 /profiles 页面内提供：详情（getProfile）、更新登录态（PUT storage-ref）、验证（verify）、加载（POST /profiles/load）。",
+    "load 弹窗不在页面上显示或存储 storageRef；契约中该字段供 M2/worker 建会话与兑换使用。",
+    "本次运行使用 H2 内存库与 memory ref-store，重启后数据清空；真实 Redis load→redeem 证据见 load-redeem-redis-e2e.json。"
+  ],
+  "result": "pass"
+}

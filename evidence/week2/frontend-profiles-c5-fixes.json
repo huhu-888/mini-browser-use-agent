@@ -1,0 +1,61 @@
+{
+  "date": "2026-12-19",
+  "webUrl": "http://127.0.0.1:5173",
+  "apiUrl": "http://127.0.0.1:8080/api",
+  "baselineCommit": "b6bd611",
+  "branch": "feature/v0.1/huxuanqi",
+  "pr": "https://github.com/huhu-888/mini-browser-use-agent/pull/51",
+  "environment": "H2 in-memory DB + local server (--app.profile.ref-store=memory, --app.security.service-token=..., --app.security.service-token-project-id=458d7869-a91f-41a4-baea-49497155e0c3) + Vite dev server; real browser UI",
+  "projectId": "458d7869-a91f-41a4-baea-49497155e0c3",
+  "fixes": {
+    "loadWithoutCipher": {
+      "profileId": "prof_9d88e508f79c402b9bc9553aa92a91f5",
+      "profileRef": "prf_prof_9d88e508f79c402b9bc9553aa92a91f5@v1",
+      "profileStatus": "UNVERIFIED",
+      "request": {
+        "purpose": "verify",
+        "sessionId": "sess_ui_1797667766676_fm82z9"
+      },
+      "httpStatus": 409,
+      "code": "profile-login-required",
+      "message": "Profile 当前版本尚未上传登录态密文，需要先更新登录态",
+      "uiObserved": true,
+      "screenshot": "m6/evidence/week2/frontend-profiles-c5-load-nocipher-error.png",
+      "screenshotNote": "截图记录加载弹窗；错误 toast 文案由页面快照与后端测试共同确认（toast 显示时间较短）。"
+    },
+    "verifyPlaceholderLabel": {
+      "profileId": "prof_fb1ee204990946298049de2f90b41146",
+      "name": "C5占位验收-Profile",
+      "status": "VALID",
+      "currentVersion": 3,
+      "buttonLabel": "重新验证（占位）",
+      "tooltip": "占位实现：当前仅检查密文是否存在，不代表真实登录态探测",
+      "screenshot": "m6/evidence/week2/frontend-profiles-c5-verify-placeholder.png"
+    },
+    "expiredLoadDisabled": {
+      "profileId": "prof_fb1ee204990946298049de2f90b41146",
+      "status": "EXPIRED",
+      "currentVersion": 2,
+      "trigger": "POST /api/profiles/{profileId}/observations with profileVersion=2, result=LOGIN_REQUIRED, runId=run_ui_expired_test, stepIndex=0 -> 200 stored=true profileStatus=EXPIRED",
+      "loadButtonDisabled": true,
+      "tooltip": "登录态已失效，请先点击「更新登录态」",
+      "screenshot": "m6/evidence/week2/frontend-profiles-c5-expired-load-disabled.png"
+    }
+  },
+  "automatedChecks": {
+    "backendTargeted": "ProfileC5ControllerTest 12/12",
+    "backendFull": "25 suites / 147 tests, 0 failures, 0 errors, 0 skipped",
+    "frontend": "npm run check passed (6 contracts / 53 operations / 94 schemas / 34 error codes; vue-tsc + vite build)",
+    "assertions": [
+      "无密文 Profile 的 load(purpose=verify) 返回 409 profile-login-required",
+      "verify 后 lastUsedAt 保持 null，lastVerifiedAt 非空",
+      "VALID load 响应带 Cache-Control: no-store",
+      "verify session 未消费前幂等复用；消费后再次 load 返回 409"
+    ]
+  },
+  "notes": [
+    "测试使用 H2 内存库与 memory ref-store，重启后数据清空。",
+    "verify 仍是一期密文存在性判定，真实登录态探测 TODO 保留，待 M2/M3 验证会话落地。"
+  ],
+  "result": "pass"
+}
