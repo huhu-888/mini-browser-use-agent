@@ -3,13 +3,12 @@ import type {
   ReplaySummary,
   RunArtifact,
   RunArtifactPage,
-  RecordingFrame,
   RecordingFramesPage,
   TaskDetail,
   TaskEvent,
   TaskEventPage,
 } from '@contracts/types'
-import { request } from '@/api/client'
+import { API_BASE, ApiError, request, requestBlob } from '@/api/client'
 
 const PAGE_SIZE = 200
 const MAX_PAGES = 100
@@ -22,14 +21,22 @@ export function getReplaySummary(runId: string): Promise<ReplaySummary> {
   return request<ReplaySummary>(`/runs/${encodeURIComponent(runId)}/replay`)
 }
 
+export function getEventsPage(
+  runId: string,
+  afterSeq: number,
+  limit = PAGE_SIZE,
+): Promise<TaskEventPage> {
+  return request<TaskEventPage>(
+    `/runs/${encodeURIComponent(runId)}/events?afterSeq=${afterSeq}&limit=${limit}`,
+  )
+}
+
 export async function getAllEvents(runId: string): Promise<TaskEvent[]> {
   const items: TaskEvent[] = []
   let afterSeq = 0
 
   for (let pageNo = 0; pageNo < MAX_PAGES; pageNo++) {
-    const page = await request<TaskEventPage>(
-      `/runs/${encodeURIComponent(runId)}/events?afterSeq=${afterSeq}&limit=${PAGE_SIZE}`,
-    )
+    const page = await getEventsPage(runId, afterSeq)
     items.push(...page.items)
     if (!page.hasMore) {
       return items
@@ -42,14 +49,22 @@ export async function getAllEvents(runId: string): Promise<TaskEvent[]> {
   throw new Error(`事件超过 ${MAX_PAGES} 页，疑似分页异常`)
 }
 
+export function getArtifactsPage(
+  runId: string,
+  afterSeq: number,
+  limit = PAGE_SIZE,
+): Promise<RunArtifactPage> {
+  return request<RunArtifactPage>(
+    `/runs/${encodeURIComponent(runId)}/artifacts?afterSeq=${afterSeq}&limit=${limit}`,
+  )
+}
+
 export async function getAllArtifacts(runId: string): Promise<RunArtifact[]> {
   const items: RunArtifact[] = []
   let afterSeq = 0
 
   for (let pageNo = 0; pageNo < MAX_PAGES; pageNo++) {
-    const page = await request<RunArtifactPage>(
-      `/runs/${encodeURIComponent(runId)}/artifacts?afterSeq=${afterSeq}&limit=${PAGE_SIZE}`,
-    )
+    const page = await getArtifactsPage(runId, afterSeq)
     items.push(...page.items)
     if (!page.hasMore) {
       return items
@@ -62,26 +77,22 @@ export async function getAllArtifacts(runId: string): Promise<RunArtifact[]> {
   throw new Error(`Artifact 超过 ${MAX_PAGES} 页，疑似分页异常`)
 }
 
-export async function getAllRecordingFrames(sessionId: string): Promise<RecordingFrame[]> {
-  const items: RecordingFrame[] = []
-  let afterOffsetMs = -1
+export function getRecordingFramesPage(
+  sessionId: string,
+  afterOffsetMs: number,
+  limit: number,
+): Promise<RecordingFramesPage> {
+  return request<RecordingFramesPage>(
+    `/sessions/${encodeURIComponent(sessionId)}/recording/frames`
+      + `?afterOffsetMs=${afterOffsetMs}&limit=${limit}`,
+  )
+}
 
-  for (let pageNo = 0; pageNo < MAX_PAGES; pageNo++) {
-    const page = await request<RecordingFramesPage>(
-      `/sessions/${encodeURIComponent(sessionId)}/recording/frames`
-        + `?afterOffsetMs=${afterOffsetMs}&limit=${PAGE_SIZE}`,
-    )
-    items.push(...page.items)
-    if (!page.hasMore) {
-      return items.sort((left, right) => left.offsetMs - right.offsetMs)
-    }
-    const next = page.nextAfterOffsetMs
-    if (next == null || next <= afterOffsetMs) {
-      throw new Error(`关键帧分页游标没有前进：${String(next)}`)
-    }
-    afterOffsetMs = next
-  }
-  throw new Error(`关键帧超过 ${MAX_PAGES} 页，疑似分页异常`)
+export function getArtifactBlob(artifact: RunArtifact): Promise<Blob> {
+  const contentPath = artifact.contentPath.startsWith(`${API_BASE}/`)
+    ? artifact.contentPath.slice(API_BASE.length)
+    : artifact.contentPath
+  return requestBlob(contentPath)
 }
 
 export interface ReplayStatusMeta {
@@ -107,34 +118,6 @@ export function replayStatusMeta(status: ReplayStatus): ReplayStatusMeta {
   }
 }
 
-/**
- * 事件定位到录制时间轴。agent.action.ts 是契约指定的动作定位时刻；
- * 其他事件仍展示在时间轴上，但选择时同样按其服务器时间寻找前置帧。
- */
-export function toRecordingOffset(event: TaskEvent, startedAt?: number): number | null {
-  if (startedAt == null || !Number.isFinite(event.ts)) {
-    return null
-  }
-  return Math.max(0, event.ts - startedAt)
-}
-
-/** 返回 offsetMs 不大于目标偏移的最后一帧；没有前置帧时返回 -1。 */
-export function nearestPrecedingFrame(frames: RecordingFrame[], offsetMs: number): number {
-  let low = 0
-  let high = frames.length - 1
-  let found = -1
-  while (low <= high) {
-    const mid = Math.floor((low + high) / 2)
-    if (frames[mid].offsetMs <= offsetMs) {
-      found = mid
-      low = mid + 1
-    } else {
-      high = mid - 1
-    }
-  }
-  return found
-}
-
 export function formatOffset(offsetMs: number): string {
   const totalSeconds = Math.max(0, offsetMs) / 1000
   const minutes = Math.floor(totalSeconds / 60)
@@ -144,18 +127,26 @@ export function formatOffset(offsetMs: number): string {
 }
 
 export function readableError(error: unknown): string {
+  // client.ts 抛的是 ApiError(status, code, detail)，message 只是 detail 原文，
+  // 不含 JSON body，所以先读 code；正则分支留给仍抛 `HTTP <status>: <body>` 的调用方。
+  if (error instanceof ApiError) {
+    return CODE_TEXT[error.code] ?? (error.message || '回放请求失败')
+  }
   const message = error instanceof Error ? error.message : String(error)
   const code = message.match(/"code"\s*:\s*"([^"]+)"/)?.[1]
-  switch (code) {
-    case 'run-not-found':
-      return '该 Run 不存在，或已经超过保留期。'
-    case 'project-mismatch':
-      return '该 Run 不属于当前项目，或缺少 X-Project-Id。'
-    case 'unauthenticated':
-      return '登录状态无效，请重新登录后再试。'
-    case 'internal':
-      return '回放服务内部错误，请记录 Run ID 后反馈。'
-    default:
-      return message
+  if (code && CODE_TEXT[code]) {
+    return CODE_TEXT[code]
   }
+  return message
+}
+
+const CODE_TEXT: Record<string, string> = {
+  'run-not-found': '该 Run 不存在，或已经超过保留期。',
+  'project-mismatch': '该 Run 不属于当前项目，或缺少 X-Project-Id。',
+  unauthenticated: '登录状态无效，请重新登录后再试。',
+  internal: '回放服务内部错误，请记录 Run ID 后反馈。',
+  'artifact-not-found': '该事件没有可用的证据截图。',
+  'recording-not-found': '该录像不存在，或已超过 30 天保留期。',
+  'task-not-found': '该任务不存在，或不属于当前项目。',
+  'invalid-argument': '请求参数不符合契约要求。',
 }
