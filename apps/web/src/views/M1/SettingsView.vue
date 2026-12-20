@@ -79,7 +79,7 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { request } from '@/api/client'
+import { ApiError, request } from '@/api/client'
 import { getProjectId, getToken, setProjectId, setToken } from '@/api/session'
 import { problemText } from './problem'
 
@@ -110,6 +110,11 @@ const newName = ref('')
 const errorText = ref('')
 
 function isUnauthorized(err: unknown): boolean {
+  // client.ts 现在抛 ApiError(status, code, detail)，message 里不再有 "HTTP 401" 前缀，
+  // 只比对 message 会永远不成立，token 过期后就不会清会话跳登录页。
+  if (err instanceof ApiError) {
+    return err.status === 401
+  }
   return err instanceof Error && err.message.startsWith('HTTP 401')
 }
 

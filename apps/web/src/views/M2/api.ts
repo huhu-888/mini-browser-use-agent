@@ -5,7 +5,7 @@
  * 同一份错误码如果散在列表页和画面页里各写一遍，改文案就得改两处，
  * 而这类文案恰恰是验收时最常被挑的（"报错看不懂"）。
  */
-import { request } from '@/api/client'
+import { ApiError, request } from '@/api/client'
 import type {
   ControlRequest,
   ControlState,
@@ -109,6 +109,12 @@ export function readableError(error: unknown): string {
 
 /** HTTP 401 单独判一次：路由守卫只能看"有没有 token"，过期只能靠接口兜底。 */
 export function isUnauthenticated(error: unknown): boolean {
+  // 先看 ApiError.status：client.ts 抛的 ApiError 已不带 "HTTP <code>" 前缀，
+  // 只比对 message 会永远不成立，登录过期后就不跳登录页了。
+  if (error instanceof ApiError) {
+    return error.status === 401
+  }
+  // 兜底：M3 的 api/m3/http.ts 自己抛的 Error 仍是 `HTTP <status>: <body>` 格式。
   const message = error instanceof Error ? error.message : String(error)
   return message.startsWith('HTTP 401')
 }

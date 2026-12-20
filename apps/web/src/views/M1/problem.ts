@@ -1,9 +1,15 @@
 /**
- * 把 client.ts 抛出的 Error 转成可读文案。
+ * 把 client.ts 抛出的错误转成可读文案。
  *
- * client.ts 的异常格式固定为 `HTTP <status>: <body>`，body 是契约的 problem+json。
- * 这里负责按 code 映射中文，映射不到时退回服务端的 detail。
+ * 优先走 `ApiError.code`：client.ts 现在抛的是 ApiError(status, code, detail)，
+ * message 只是服务端 detail 原文，不再带 `HTTP <status>: <body>` 前缀。
+ * 按 code 映射中文，映射不到时退回 detail。
+ *
+ * 下面的字符串解析分支保留给仍抛 `HTTP <status>: <body>` 的调用方
+ * （M3 的 api/m3/http.ts 有自己的 Error 类型），不依赖 client.ts 的内部格式。
  */
+import { ApiError } from '@/api/client'
+
 const CODE_TEXT: Record<string, string> = {
   'auth-invalid-credentials': '邮箱或密码不正确',
   'auth-email-taken': '该邮箱已注册，请直接登录',
@@ -15,6 +21,12 @@ const CODE_TEXT: Record<string, string> = {
 }
 
 export function problemText(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.code && CODE_TEXT[err.code]) {
+      return CODE_TEXT[err.code]
+    }
+    return err.message || '服务异常，请稍后重试'
+  }
   const raw = err instanceof Error ? err.message : String(err)
   const idx = raw.indexOf('{')
   if (idx >= 0) {
