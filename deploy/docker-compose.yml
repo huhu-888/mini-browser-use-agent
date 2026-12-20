@@ -78,6 +78,11 @@ services:
       # 容器内必须显式指到 worker 服务名。application.yml 的默认值是 localhost:8081，
       # 在容器里那个 localhost 是 server 自己，会话会一路报 worker-unavailable（2026-12-09 实测）。
       WORKER_BASE_URL: http://browser-worker:8081
+      # 同时活跃的浏览器上限（SessionService.checkCapacity）。
+      # 代码默认 4 是给开发机留的余量；验收要求「同时活跃云浏览器 10」，压测时用
+      # M2_MAX_SESSIONS=10 起，别改代码——这是容量参数，不是业务规则。
+      # 注意 worker 那边也要能开出这么多 Chromium，10 台大约要 4~5GB 内存。
+      M2_MAX_SESSIONS: ${M2_MAX_SESSIONS:-4}
       # 下面四个只有切到 MinIO 实现时才读，一期用本地文件 ObjectStore 时是死配置，
       # 留着是为了 `--profile minio` 一开就能用，不必再回来改这个文件。
       MINIO_ENDPOINT: http://minio:9000
