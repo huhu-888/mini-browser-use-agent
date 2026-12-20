@@ -361,6 +361,14 @@ CREATE INDEX IF NOT EXISTS idx_ar_project_status  ON agent_run (project_id, stat
 -- 也是 M2 空闲回收后 run 的兜底感知路径之一（另一条是下一步 act 拿 404/409 映射 SESSION_EXPIRED）
 CREATE INDEX IF NOT EXISTS idx_ar_status_deadline ON agent_run (status, deadline_at);
 
+-- 已有库补列类型：reject_count 原为 SMALLINT，实体改 Integer 后必须同步，
+-- 否则 ddl-auto=validate 启动即报 found [int2], expecting [integer]。
+-- 为什么不能靠建表语句兜：CREATE TABLE IF NOT EXISTS 见到表在就整条跳过，永不改已存在的列。
+-- 为什么这条不用 IF NOT EXISTS 也安全：SET DATA TYPE 是幂等的——列已是 INT 时等价空转，
+-- 重复执行无副作用；值域只放大不缩小（smallint -32768~32767 < int），不会丢数据。
+-- 写法必须用 SET DATA TYPE：H2 2.x 只认这个形式，单写 TYPE 是 PostgreSQL 方言，H2 会语法错。
+ALTER TABLE agent_run ALTER COLUMN reject_count SET DATA TYPE INT;
+
 
 -- 事件表：run 的完整轨迹。M4 回放、失败定位、WS 补发都读它
 CREATE TABLE IF NOT EXISTS agent_run_event (
