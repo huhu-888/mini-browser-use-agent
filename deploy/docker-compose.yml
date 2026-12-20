@@ -103,6 +103,21 @@ services:
       SERVICE_TOKEN: ${SERVICE_TOKEN:?SERVICE_TOKEN is required}
       # 服务令牌绑定的项目 ID：M2 的 POST /storage-refs/redeem 用它做 403 判定。
       SERVICE_TOKEN_PROJECT_ID: ${SERVICE_TOKEN_PROJECT_ID:?SERVICE_TOKEN_PROJECT_ID is required}
+      # ---- 模型（M3）----
+      # 这三个必须在这里显式注入。application.yml:149-164 的 app.m3.model 读的就是这三个
+      # 环境变量，但本文件此前一个都没传——Key 写进 .env 也不会进容器，表现为
+      # 「M3 接口 401 之后一路 500 model-call-failed」，2026-12-20 实机确认。
+      #
+      # base-url 必须显式指向百炼（dashscope）的 OpenAI 兼容端点。application.yml 里
+      # 的默认值 https://api.deepseek.com 是错的：本项目 Key 由各人在阿里云百炼申请
+      # （Key 格式 sk-... ，团队并不统一发放），拿百炼的 Key 打 DeepSeek 官方域名
+      # 只会得到 401。这里给默认值是让「不写 .env 也能起」，不覆盖默认就必然错。
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      # Key 留空也能起（应用层会报 model-call-failed，而不是启动失败）——
+      # 这是刻意的：M2 的会话功能不依赖模型，模型没配不该把整个 server 拖死。
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-v4.1-flash}
+      DEEPSEEK_MAX_RETRIES: ${DEEPSEEK_MAX_RETRIES:-3}
     volumes:
       # 截图存这里。不挂卷的话容器一重建，24h 生命周期内的图就全没了，
       # 而 M3 的事件轨迹里还留着 key——查历史时点开就是 404。
