@@ -102,14 +102,22 @@ public class ActionExecutor {
             }
             case "navigate": {
                 Object u = args.get("url");
-                return new ActCommand("navigate", null, null, null, null, null, null, null, null, null,
+                // observationId 必须带：M2 的 validateAct 对**所有** action 都要求它非空
+                // （SessionService:861），navigate/wait 这两个「不作用于元素」的动作也不例外。
+                // 早先这里传 null，M2 直接 400 invalid-argument，而 M3 的 HTTP 层把这个 400
+                // 包成了 "I/O error ... 网络异常"，事件里记成 network-error，于是 Agent 以为
+                // 是断网、换着 URL 重试 5 次后收工，最后一条端到端 Demo 停在 about:blank。
+                // 2026-12-20 实机定位。navigate 时 obs 一定已经取到（RunExecutor 每步先 observe），
+                // 所以这里不会退化成 null。
+                return new ActCommand("navigate", observationId, null, null, null, null, null, null, null, null,
                         u == null ? null : String.valueOf(u), controlVersion);
             }
             case "wait": {
                 Integer ms = ActionParser.asInt(args.get("ms"));
                 if (ms == null) ms = 1000;
                 ms = Math.max(0, Math.min(MAX_WAIT_MS, ms));
-                return new ActCommand("wait", null, null, null, null, null, null, null, null, ms, null, controlVersion);
+                // 同 navigate：observationId 不能为 null。
+                return new ActCommand("wait", observationId, null, null, null, null, null, null, null, ms, null, controlVersion);
             }
             default:
                 throw new IllegalArgumentException("unsupported actuating action: " + name);
