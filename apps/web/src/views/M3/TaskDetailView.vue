@@ -2,7 +2,18 @@
   <div class="m3-page task-detail-page">
     <div class="top-nav">
       <router-link :to="{ name: 'tasks' }" class="back-link">← 返回任务列表</router-link>
-      <el-button size="small" :loading="refreshing" :disabled="loading" @click="manualRefresh">刷新</el-button>
+      <div class="top-actions">
+        <el-button
+          v-if="runId"
+          size="small"
+          type="primary"
+          plain
+          @click="goReplay"
+        >
+          查看回放
+        </el-button>
+        <el-button size="small" :loading="refreshing" :disabled="loading" @click="manualRefresh">刷新</el-button>
+      </div>
     </div>
 
     <!-- 首次加载 -->
@@ -272,6 +283,16 @@ const profileSnapshotText = computed<string>(() => {
   }
   return '未使用 Profile（匿名运行）'
 })
+
+function goReplay(): void {
+  const rid = runId.value
+  if (!taskId.value || !rid) return
+  void router.push({
+    name: 'replay',
+    params: { id: taskId.value },
+    query: { runId: rid },
+  })
+}
 
 function clearTaskTimer(): void {
   if (taskTimer !== null) {
