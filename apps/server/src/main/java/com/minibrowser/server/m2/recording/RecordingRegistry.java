@@ -42,19 +42,35 @@ public class RecordingRegistry {
     }
 
     /**
-     * 开始录（或重启后接着录）。
+     * 开始录（或重启后接着录）。默认先列一遍目录接上已有帧。
      *
-     * <p>不管是不是重启都先列一遍目录：会话是新建的时候前缀下本来就没东西，这次列目录
-     * 是空的、成本可忽略；而重启的场景下它正好把计数和最后一帧的偏移接上。
-     * 两条路径走同一段代码，就不存在"恢复逻辑只有重启才会跑到、于是没人测过"的问题。
+     * <p><b>新建会话不要走这个重载</b>：会话是新的时候前缀下必然没有帧，这次列目录
+     * 一次也扫不出东西，但它是一次全目录 {@code readdir}（root 是平铺目录，条目数随
+     * 录像天天涨），而 {@code POST /sessions} 会在请求线程上同步等它。用
+     * {@link #begin(String, String, Instant, int, boolean)} 传 {@code false} 跳过。
      */
     public RecordingRecorder begin(String projectId, String sessionId, Instant startedAt, int fps) {
+        return begin(projectId, sessionId, startedAt, fps, true);
+    }
+
+    /**
+     * @param resumeFromStore 是否去对象存储里找"这个会话已经存在的帧"。
+     *                         只有重启恢复（{@code RecordingService.recover()}）才需要 {@code true}；
+     *                         新建会话传 {@code false}。
+     *                         <p>2026-12-22：这个参数是为 {@code POST /sessions} 加的。此前新建会话
+     *                         也照列一遍目录，看起来"成本可忽略"，实际在 7.4 万条目的平铺目录上
+     *                         是秒级开销，叠上当时 {@code list()} 的逐项 stat 直接变成 52 秒。
+     */
+    public RecordingRecorder begin(String projectId, String sessionId, Instant startedAt, int fps,
+                                   boolean resumeFromStore) {
         RecordingRecorder recorder = new RecordingRecorder(sessionId, projectId, startedAt, fps);
-        List<RecordingManifest.Frame> existing = frames(sessionId);
-        if (!existing.isEmpty()) {
-            long maxOffset = existing.get(existing.size() - 1).offsetMs();
-            recorder.restore(existing.size(), maxOffset);
-            log.info("M2 会话 {} 续录：已有 {} 帧，最后一帧 offsetMs={}", sessionId, existing.size(), maxOffset);
+        if (resumeFromStore) {
+            List<RecordingManifest.Frame> existing = frames(sessionId);
+            if (!existing.isEmpty()) {
+                long maxOffset = existing.get(existing.size() - 1).offsetMs();
+                recorder.restore(existing.size(), maxOffset);
+                log.info("M2 会话 {} 续录：已有 {} 帧，最后一帧 offsetMs={}", sessionId, existing.size(), maxOffset);
+            }
         }
         active.put(sessionId, recorder);
         return recorder;

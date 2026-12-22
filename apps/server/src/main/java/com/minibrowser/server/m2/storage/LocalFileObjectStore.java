@@ -240,14 +240,31 @@ public class LocalFileObjectStore implements ObjectStore {
      *
      * <p>{@code Files.list} 必须 try-with-resources：它返回的流持有一个目录句柄，
      * 不关的话在 Windows 上会把这个目录锁住，后面的 rename/delete 会莫名其妙失败。
+     *
+     * <p><b>过滤顺序不能反</b>：必须先按名字筛、再判 {@code isRegularFile}。
+     * {@code getFileName()} 取的是目录项里现成的名字，不落盘；而
+     * {@code isRegularFile} 是一次 {@code stat}。root 是**一个平铺目录**，条目数随录像
+     * 天增长（2026-12-22 已 7.4 万个），对每一项都 stat 等于扫盘：
+     * <pre>
+     *   同一目录，容器内实测
+     *   ls（只读目录项）        539 ms
+     *   ls -l（逐项 stat）  170,524 ms
+     * </pre>
+     * 这个差 300 倍的顺序错误曾让 {@code POST /sessions} 从 7 秒涨到 52 秒
+     * （创建路径会经 {@code RecordingRegistry.begin} 调到这里），并且随文件数
+     * 天天恶化——12-19 是 7.2s、12-20 是 23s、12-22 是 52s，代码一行没改。
      */
     @Override
     public List<String> list(String prefix) {
         String p = prefix == null ? "" : prefix;
         try (Stream<Path> files = Files.list(root)) {
-            return files.filter(Files::isRegularFile)
+            return files
+                    // 先按名字筛：只碰目录项里的字符串，不 stat
+                    .filter(f -> f.getFileName().toString().startsWith(p))
+                    // 再确认是普通文件：命中后通常只剩 0~2 个，stat 成本可忽略。
+                    // 这一步不能省——root 下将来若真出现同名子目录，它会被当成 key。
+                    .filter(Files::isRegularFile)
                     .map(f -> f.getFileName().toString())
-                    .filter(name -> name.startsWith(p))
                     .sorted()
                     .toList();
         } catch (IOException e) {

@@ -81,6 +81,11 @@ public class RecordingService {
     /**
      * 会话进入 READY 之后开始录。失败**不阻断建会话**：建不出来是能力缺失，
      * 录不了只是少了回放，而后者不该让一次评测跑不起来。
+     *
+     * <p>**这是新建会话的路径，所以传 {@code resumeFromStore=false}**：本会话刚建好，
+     * 前缀下不可能已有帧；去列一遍目录只是把一次全目录扫描压到 {@code POST /sessions}
+     * 的请求线程上（见 {@code LocalFileObjectStore.list} 关于 7.4 万条目、170 秒的注释）。
+     * 真正需要"接着上次录"的只有 {@link #recover()}。
      */
     public void begin(BrowserSessionEntity e, Integer requestedFps) {
         if (!e.isRecordingEnabled() || e.getReadyAt() == null) {
@@ -88,7 +93,7 @@ public class RecordingService {
         }
         int fps = requestedFps == null ? defaultFps : requestedFps;
         try {
-            registry.begin(e.getProjectId(), e.getId(), e.getReadyAt(), fps);
+            registry.begin(e.getProjectId(), e.getId(), e.getReadyAt(), fps, false);
             log.info("M2 会话 {} 开始录像，fps={}，时间轴零点 {}", e.getId(), fps, e.getReadyAt());
         } catch (RuntimeException ex) {
             log.warn("M2 会话 {} 开始录像失败，本次会话将没有回放: {}", e.getId(), ex.toString());
@@ -192,7 +197,8 @@ public class RecordingService {
         for (BrowserSessionEntity e : pending) {
             try {
                 if ("READY".equals(e.getStatus())) {
-                    registry.begin(e.getProjectId(), e.getId(), e.getReadyAt(), defaultFps);
+                    // true：这是唯一需要"接着上次录"的路径，必须去对象存储把已有帧数接上
+                    registry.begin(e.getProjectId(), e.getId(), e.getReadyAt(), defaultFps, true);
                     log.info("M2 会话 {} 重启后接着录像（fps 回到默认 {}）", e.getId(), defaultFps);
                 } else {
                     finish(e, e.getStoppedAt() == null ? Instant.now() : e.getStoppedAt())
