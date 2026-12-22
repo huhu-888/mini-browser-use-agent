@@ -1,0 +1,89 @@
+{
+  "标签": "a1-fixed",
+  "台数": 10,
+  "录像": "开",
+  "建法": "顺序建满并持有",
+  "墙钟ms": 4140.1,
+  "成功": "10/10",
+  "全部样本ms": [
+    384.7,
+    358.9,
+    393.2,
+    430.4,
+    408.8,
+    388.4,
+    451.0,
+    454.3,
+    436.2,
+    433.7
+  ],
+  "全部_P50": 419.6,
+  "全部_P95": 452.8,
+  "全部_最小": 358.9,
+  "全部_最大": 454.3,
+  "首台ms": 384.7,
+  "第2台起_P50": 430.4,
+  "第2台起_P95": 453.0,
+  "明细": [
+    {
+      "i": 1,
+      "sessionId": "c1f3d9b3-7a8f-4185-bab5-1195f6aaa5d0",
+      "ms": 384.7,
+      "status": "READY"
+    },
+    {
+      "i": 2,
+      "sessionId": "617170a8-0be0-4a2e-9f08-fa865d1dfaf6",
+      "ms": 358.9,
+      "status": "READY"
+    },
+    {
+      "i": 3,
+      "sessionId": "4a6b2b44-36b2-494b-8898-b8a3eceb0a28",
+      "ms": 393.2,
+      "status": "READY"
+    },
+    {
+      "i": 4,
+      "sessionId": "bd3f9eb4-fdaa-4f7a-b499-9c7cf33c058e",
+      "ms": 430.4,
+      "status": "READY"
+    },
+    {
+      "i": 5,
+      "sessionId": "3fb662c1-5545-4759-b47e-61d95d49c532",
+      "ms": 408.8,
+      "status": "READY"
+    },
+    {
+      "i": 6,
+      "sessionId": "26e68d03-8f67-4b6f-9cf7-3a86e90a9be1",
+      "ms": 388.4,
+      "status": "READY"
+    },
+    {
+      "i": 7,
+      "sessionId": "655d6f0d-153e-4324-9248-fd5310ed43cf",
+      "ms": 451.0,
+      "status": "READY"
+    },
+    {
+      "i": 8,
+      "sessionId": "cdb50d0e-7727-4147-afc8-5b227be0359e",
+      "ms": 454.3,
+      "status": "READY"
+    },
+    {
+      "i": 9,
+      "sessionId": "74f414c0-aef4-42ed-aa43-dfe444331266",
+      "ms": 436.2,
+      "status": "READY"
+    },
+    {
+      "i": 10,
+      "sessionId": "4eccbdd0-5c0e-42e3-a30c-e9d2bc196b03",
+      "ms": 433.7,
+      "status": "READY"
+    }
+  ]
+}
