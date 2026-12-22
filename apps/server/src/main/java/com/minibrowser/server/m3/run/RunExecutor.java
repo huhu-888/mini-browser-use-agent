@@ -468,8 +468,10 @@ public class RunExecutor {
                 } else {
                     stepCode = StepErrorCode.ACTION_FAILED;
                 }
+                String message = httpStatus == 400
+                        ? "HTTP 400 " + code + "：" + callError.detail() : callError.detail();
                 writer.append(runId, RunEventType.AGENT_OBSERVE, Actor.AGENT, stepNo, name, RunStatus.RUNNING,
-                        stepCode.name(), truncateMsg(callError.detail()), null,
+                        stepCode.name(), truncateMsg(message), null,
                         EventPayloads.agentObserve(false, tempKey, null));
                 if (!conflict) screenshots.capture(stepNo);
                 history.add("Step " + stepNo + ": " + describe(action) + " -> 失败(" + stepCode.name() + ": "
@@ -482,6 +484,8 @@ public class RunExecutor {
                         finisher.finishFailed(runId, RunFailReason.SESSION_LOST, "会话控制权持续冲突");
                         return;
                     }
+                } else if (httpStatus == 400) {
+                    correctionNote = "上一步动作参数被拒绝（HTTP 400），请检查动作字段和参数，不要因此更换网址或按断网重试。";
                 } else {
                     correctionNote = "上一步动作调用失败（" + stepCode.name() + "：" + code + "），请重新观察页面后再决策。";
                 }

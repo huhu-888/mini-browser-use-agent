@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
@@ -45,6 +46,7 @@ class M3RunEvidenceTest {
     @Autowired RunRegistry registry;
     @Autowired ControlService control;
     @Autowired CaseSeeder seeder;
+    @Autowired JdbcTemplate jdbc;
     @Autowired AgentCaseRepository caseRepository;
     @Autowired CaseService cases;
     @Autowired QueryService queries;
@@ -74,6 +76,24 @@ class M3RunEvidenceTest {
         assertThat(caseRepository.count()).isEqualTo(5);
         assertThat(cases.listCases().items()).hasSize(4);
         assertThat(caseRepository.findById(id).orElseThrow().getTitle()).isEqualTo("自定义标题");
+    }
+
+    @Test
+    @Transactional
+    void startupLeavesAnExternallySeededCatalogAlone() throws Exception {
+        // 模拟由外部 SQL 初始化的五条记录，ID 与 code 都不同，含停用配置。
+        jdbc.update("UPDATE agent_case SET id = RANDOM_UUID(), code = CONCAT('team-', code), enabled = FALSE");
+        seeder.run(null);
+        assertThat(caseRepository.count()).isEqualTo(5);
+        assertThat(cases.listCases().items()).isEmpty();
+    }
+
+    @Test
+    void emptyCatalogHasOneCasePerTeamDemoSite() {
+        assertThat(cases.listCases().items())
+                .extracting(item -> java.net.URI.create(item.startUrl()).getHost().replaceFirst("^www\\.", ""))
+                .containsExactlyInAnyOrder("example.com", "books.toscrape.com", "quotes.toscrape.com",
+                        "saucedemo.com", "httpbin.org");
     }
 
     @Test
@@ -126,6 +146,22 @@ class M3RunEvidenceTest {
         assertThat(frame.contentPath()).isEqualTo("/api/runs/" + id + "/artifacts/content?seq=" + event.seq());
         when(media.reSign(PROJECT, TOKEN, "snap-step.jpg")).thenReturn("/fresh");
         assertThat(queries.resolveArtifactLocation(PROJECT, TOKEN, id, event.seq())).isEqualTo("/fresh");
+    }
+
+    @Test
+    void invalidActionIsReportedAsBadInputAndTheModelGetsACorrection() {
+        when(model.chat(anyList())).thenReturn(
+                decision("{\"action\":\"navigate\",\"args\":{\"url\":\"https://example.com/\"}}"), FINISH);
+        when(sessions.act(eq(SESSION), eq(PROJECT), eq(TOKEN), any())).thenThrow(
+                new M3ClientException(400, "invalid-argument", "observationId 必填"));
+        String id = submitManual();
+        var rejected = events(id).stream().filter(e -> e.type() == RunEventType.AGENT_OBSERVE)
+                .findFirst().orElseThrow();
+        assertThat(rejected.errorCode()).isEqualTo("ACTION_FAILED");
+        assertThat(rejected.errorMessage()).contains("HTTP 400", "invalid-argument", "observationId");
+        verify(model).chat(argThat(messages -> messages.stream().anyMatch(message ->
+                message.content().contains("HTTP 400") && message.content().contains("参数"))));
+        verify(sessions, times(1)).act(eq(SESSION), eq(PROJECT), eq(TOKEN), any());
     }
 
     @Test

@@ -10,6 +10,7 @@ import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.function.Supplier;
@@ -67,9 +68,17 @@ final class ClientHttpSupport {
      */
     static RawResponse exchange(RestClient.RequestHeadersSpec<?> spec) {
         return spec.exchange((request, response) -> {
-            InputStream in = response.getBody();
-            String body = in == null ? "" : new String(in.readAllBytes(), StandardCharsets.UTF_8);
-            return new RawResponse(response.getStatusCode().value(), body);
+            // HttpURLConnection 先读取状态码才会准备好错误流，直接读正文会把 4xx 误报为 I/O 异常。
+            int status = response.getStatusCode().value();
+            try {
+                InputStream in = response.getBody();
+                String body = in == null ? "" : new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                return new RawResponse(status, body);
+            } catch (IOException ex) {
+                if (status < 400) throw ex;
+                // 无正文的错误响应可能没有错误流，仍按已收到的状态码处理。
+                return new RawResponse(status, "");
+            }
         });
     }
 
