@@ -200,6 +200,7 @@ public class RunExecutor {
         }
 
         int controlVersion = session.controlVersion();
+        StepScreenshots screenshots = new StepScreenshots(handle, sessionId, projectId, token);
         String lastUrl = task.getStartUrl();
         UsageAccumulator usage = new UsageAccumulator();
         List<String> history = new ArrayList<>();
@@ -301,13 +302,16 @@ public class RunExecutor {
                 List<com.minibrowser.server.m3.agent.ChatMessage> messages = promptBuilder.build(input);
                 response = modelClient.chat(messages);
             } catch (ModelThrottledException ex) {
+                screenshots.capture(steps);
                 finisher.finishFailed(runId, RunFailReason.MODEL_THROTTLED, safeMessage("模型限流重试耗尽: " + ex.getMessage()));
                 return;
             } catch (ModelCallException ex) {
+                screenshots.capture(steps);
                 finisher.finishFailed(runId, RunFailReason.MODEL_ERROR, safeMessage("模型调用失败: " + ex.getMessage()));
                 return;
             } catch (RuntimeException ex) {
                 log.error("m3 model call crashed runId={}: {}", runId, ex.toString());
+                screenshots.capture(steps);
                 finisher.finishFailed(runId, RunFailReason.MODEL_ERROR, safeMessage("模型调用异常: " + ex.getClass().getSimpleName()));
                 return;
             }
@@ -326,6 +330,7 @@ public class RunExecutor {
             // 预算在模型调用后立即复核（超预算的决策不再执行）
             if (budget != null && usage.tokensUsed() >= budget) {
                 persistProgress(runId, steps, usage, startedAt);
+                screenshots.capture(steps);
                 finisher.finishFailed(runId, RunFailReason.LIMIT_BUDGET, "达到 token 预算 " + budget);
                 return;
             }
@@ -339,6 +344,7 @@ public class RunExecutor {
                 invalidOutputs++;
                 persistProgress(runId, steps, usage, startedAt);
                 if (invalidOutputs >= MAX_INVALID_OUTPUT_ATTEMPTS) {
+                    screenshots.capture(steps);
                     finisher.finishFailed(runId, RunFailReason.MODEL_OUTPUT_INVALID,
                             safeMessage("模型输出连续不合法: " + ex.getMessage()));
                     return;
@@ -359,13 +365,14 @@ public class RunExecutor {
                 Map<String, Object> result = action.result() != null ? action.result() : action.args();
                 String summary = action.rationale() != null && !action.rationale().isBlank()
                         ? action.rationale() : "任务完成";
+                screenshots.capture(steps);
                 finisher.finishSucceeded(runId, result == null ? new LinkedHashMap<>() : result, summary);
                 return;
             }
 
             if ("ask_human".equals(name)) {
-                handleAskHuman(runId, sessionId, projectId, token, task, stepNo, action, obs, tempKey, controlVersion,
-                        usage, startedAt, history, handle);
+                handleAskHuman(runId, sessionId, projectId, token, stepNo, action, tempKey, controlVersion,
+                        usage, startedAt, screenshots);
                 controlVersion = Math.max(controlVersion, currentMirror(runId, controlVersion));
                 history.add("Step " + stepNo + ": ask_human question=" + TextUtils.truncate(String.valueOf(action.question()), 200));
                 trimHistory(history);
@@ -379,10 +386,11 @@ public class RunExecutor {
                 Map<String, Object> args = new LinkedHashMap<>(action.args());
                 int newSteps = steps + 1;
                 writer.append(runId, RunEventType.AGENT_ACTION, Actor.AGENT, stepNo, "extract", RunStatus.RUNNING,
-                        null, null, tempKey, EventPayloads.agentAction(args, modelLatencyMs, in, cached, out));
+                        null, null, null, EventPayloads.agentAction(args, modelLatencyMs, in, cached, out));
                 persistProgress(runId, newSteps, usage, startedAt);
                 writer.append(runId, RunEventType.AGENT_OBSERVE, Actor.AGENT, stepNo, "extract", RunStatus.RUNNING,
-                        null, null, tempKey, EventPayloads.agentObserve(true, tempKey, null));
+                        null, null, null, EventPayloads.agentObserve(true, tempKey, null));
+                screenshots.capture(stepNo);
                 history.add("Step " + stepNo + ": extract(" + TextUtils.truncate(String.valueOf(args), 160) + ") -> "
                         + TextUtils.truncate(extracted.replace('\n', ' '), 400));
                 trimHistory(history);
@@ -414,7 +422,7 @@ public class RunExecutor {
             }
             Map<String, Object> args = action.args();
             writer.append(runId, RunEventType.AGENT_ACTION, Actor.AGENT, stepNo, name, RunStatus.RUNNING,
-                    null, null, tempKey, EventPayloads.agentAction(args, modelLatencyMs, in, cached, out));
+                    null, null, null, EventPayloads.agentAction(args, modelLatencyMs, in, cached, out));
             persistProgress(runId, newSteps, usage, startedAt);
 
             ActionOutcome outcome = null;
@@ -433,20 +441,20 @@ public class RunExecutor {
                 String code = callError.code() == null ? "" : callError.code();
                 if (httpStatus == 404) {
                     writer.append(runId, RunEventType.AGENT_OBSERVE, Actor.AGENT, stepNo, name, RunStatus.RUNNING,
-                            null, null, tempKey, EventPayloads.agentObserve(false, tempKey, null));
+                            null, null, null, EventPayloads.agentObserve(false, tempKey, null));
                     finisher.finishFailed(runId, RunFailReason.SESSION_EXPIRED, "浏览器会话已回收: " + code);
                     return;
                 }
                 if (httpStatus == 403) {
                     writer.append(runId, RunEventType.AGENT_OBSERVE, Actor.AGENT, stepNo, name, RunStatus.RUNNING,
-                            null, null, tempKey, EventPayloads.agentObserve(false, tempKey, null));
+                            null, null, null, EventPayloads.agentObserve(false, tempKey, null));
                     finisher.finishFailed(runId, RunFailReason.INTERNAL, "act 被拒绝: " + code);
                     return;
                 }
                 if (httpStatus == 503 || code.contains("worker-unavailable") || code.contains("session-lost")) {
                     writer.append(runId, RunEventType.AGENT_OBSERVE, Actor.AGENT, stepNo, name, RunStatus.RUNNING,
                             StepErrorCode.OBSERVE_FAILED.name(), truncateMsg(callError.detail()),
-                            tempKey, EventPayloads.agentObserve(false, tempKey, null));
+                            null, EventPayloads.agentObserve(false, tempKey, null));
                     finisher.finishFailed(runId, RunFailReason.SESSION_LOST, "浏览器会话丢失: " + code);
                     return;
                 }
@@ -461,8 +469,9 @@ public class RunExecutor {
                     stepCode = StepErrorCode.ACTION_FAILED;
                 }
                 writer.append(runId, RunEventType.AGENT_OBSERVE, Actor.AGENT, stepNo, name, RunStatus.RUNNING,
-                        stepCode.name(), truncateMsg(callError.detail()), tempKey,
+                        stepCode.name(), truncateMsg(callError.detail()), null,
                         EventPayloads.agentObserve(false, tempKey, null));
+                if (!conflict) screenshots.capture(stepNo);
                 history.add("Step " + stepNo + ": " + describe(action) + " -> 失败(" + stepCode.name() + ": "
                         + TextUtils.truncate(code, 80) + ")");
                 trimHistory(history);
@@ -507,8 +516,9 @@ public class RunExecutor {
             }
             Boolean pageChanged = outcome == null ? null : outcome.pageChanged();
             writer.append(runId, RunEventType.AGENT_OBSERVE, Actor.AGENT, stepNo, name, RunStatus.RUNNING,
-                    stepError == null ? null : stepError.name(), truncateMsg(errMessage), tempKey,
+                    stepError == null ? null : stepError.name(), truncateMsg(errMessage), null,
                     EventPayloads.agentObserve(ok, tempKey, pageChanged));
+            if (stepError != StepErrorCode.SESSION_STATE_CONFLICT) screenshots.capture(stepNo);
             history.add("Step " + stepNo + ": " + describe(action) + " -> "
                     + (ok ? "ok" + (Boolean.TRUE.equals(pageChanged) ? "（页面已变化）" : "") : "失败(" + errorCodeText + ")"));
             trimHistory(history);
@@ -649,10 +659,10 @@ public class RunExecutor {
 
     // ------------------------------------------------------------------ ask_human
 
-    private void handleAskHuman(String runId, String sessionId, String projectId, String token, AgentTaskEntity task,
-                                int stepNo, AgentAction action, ObservationInfo obs, String tempKey,
+    private void handleAskHuman(String runId, String sessionId, String projectId, String token,
+                                int stepNo, AgentAction action, String tempKey,
                                 int controlVersionBeforeTransfer, UsageAccumulator usage, Instant startedAt,
-                                List<String> history, RunRegistry.RunHandle handle) {
+                                StepScreenshots screenshots) {
         Map<String, Object> args = new LinkedHashMap<>(action.args());
         String question = action.question() != null ? action.question()
                 : (args.get("question") == null ? "需要你的确认" : String.valueOf(args.get("question")));
@@ -662,11 +672,10 @@ public class RunExecutor {
 
         // 1) agent.action 先写
         writer.append(runId, RunEventType.AGENT_ACTION, Actor.AGENT, stepNo, "ask_human", RunStatus.RUNNING,
-                null, null, tempKey, EventPayloads.agentAction(args, null, 0, 0, 0));
-        int newSteps = (obs == null ? 0 : 0);
-        AgentRunEntity cur = runRepo.findById(runId).orElse(null);
-        newSteps = (cur == null || cur.getStepsUsed() == null ? 0 : cur.getStepsUsed()) + 1;
-        persistProgress(runId, newSteps, usage, startedAt);
+                null, null, null, EventPayloads.agentAction(args, null, 0, 0, 0));
+        persistProgress(runId, stepNo, usage, startedAt);
+        String evidenceKey = screenshots.capture(stepNo);
+        if (registry.isCancelled(runId)) return;
 
         // 2) M2 控制权转给 HUMAN（agent_handover）
         ControlInfo info;
@@ -678,18 +687,18 @@ public class RunExecutor {
             String code = ex.code() == null ? "" : ex.code();
             if (status == 404) {
                 writer.append(runId, RunEventType.AGENT_OBSERVE, Actor.AGENT, stepNo, "ask_human", RunStatus.RUNNING,
-                        StepErrorCode.OBSERVE_FAILED.name(), "transferControl 404 " + code, tempKey,
+                        StepErrorCode.OBSERVE_FAILED.name(), "transferControl 404 " + code, null,
                         EventPayloads.agentObserve(false, tempKey, null));
                 finisher.finishFailed(runId, RunFailReason.SESSION_EXPIRED, "浏览器会话已回收: " + code);
                 return;
             }
             writer.append(runId, RunEventType.AGENT_OBSERVE, Actor.AGENT, stepNo, "ask_human", RunStatus.RUNNING,
                     StepErrorCode.SESSION_STATE_CONFLICT.name(), truncateMsg("transferControl 失败: " + code),
-                    tempKey, EventPayloads.agentObserve(false, tempKey, null));
+                    null, EventPayloads.agentObserve(false, tempKey, null));
             return; // 下一步重新 observe 同步控制权版本
         } catch (RuntimeException ex) {
             writer.append(runId, RunEventType.AGENT_OBSERVE, Actor.AGENT, stepNo, "ask_human", RunStatus.RUNNING,
-                    StepErrorCode.SESSION_STATE_CONFLICT.name(), "transferControl 异常", tempKey,
+                    StepErrorCode.SESSION_STATE_CONFLICT.name(), "transferControl 异常", null,
                     EventPayloads.agentObserve(false, tempKey, null));
             return;
         }
@@ -711,12 +720,51 @@ public class RunExecutor {
 
         // 4) confirm.request + agent.observe
         writer.append(runId, RunEventType.CONFIRM_REQUEST, Actor.AGENT, stepNo, "ask_human", RunStatus.WAITING_CONFIRM,
-                null, null, tempKey, EventPayloads.confirmRequest(question, options, null));
+                null, null, evidenceKey, EventPayloads.confirmRequest(question, options, null));
         writer.append(runId, RunEventType.AGENT_OBSERVE, Actor.AGENT, stepNo, "ask_human", RunStatus.RUNNING,
-                null, null, tempKey, EventPayloads.agentObserve(true, tempKey, null));
+                null, null, null, EventPayloads.agentObserve(true, tempKey, null));
     }
 
     // ------------------------------------------------------------------ helpers
+
+    /** 每个执行循环独享。动作后取证，直接结束或首次决策失败时补第 1 帧。 */
+    private final class StepScreenshots {
+        private final RunRegistry.RunHandle handle;
+        private final String sessionId;
+        private final String projectId;
+        private final String token;
+        private int lastStep;
+        private long lastAttemptNanos;
+
+        StepScreenshots(RunRegistry.RunHandle handle, String sessionId, String projectId, String token) {
+            this.handle = handle;
+            this.sessionId = sessionId;
+            this.projectId = projectId;
+            this.token = token;
+        }
+
+        String capture(int steps) {
+            int step = Math.max(1, steps);
+            if (step <= lastStep || handle.isCancelled()) return null;
+            if (lastStep > 0) {
+                long elapsedMs = (System.nanoTime() - lastAttemptNanos) / 1_000_000L;
+                if (elapsedMs < 300 && !sleepInterruptibly(handle, 300 - elapsedMs)) return null;
+            }
+            lastStep = step;
+            lastAttemptNanos = System.nanoTime();
+            try {
+                var snapshot = sessionClient.createSnapshot(sessionId, projectId, token, "step", step);
+                if (snapshot != null && !handle.isCancelled()) {
+                    return finisher.saveScreenshotIfRunning(handle.runId(), step, snapshot);
+                }
+            } catch (RuntimeException ex) {
+                // 存证失败不改变任务终态，不把签名 URL 或访问令牌写入日志。
+                log.warn("m3 screenshot skipped runId={} step={} error={}",
+                        handle.runId(), step, ex.getClass().getSimpleName());
+            }
+            return null;
+        }
+    }
 
     private void persistProgress(String runId, int steps, UsageAccumulator usage, Instant startedAt) {
         long durationMs = Math.max(0L, Duration.between(startedAt, Instant.now()).toMillis());

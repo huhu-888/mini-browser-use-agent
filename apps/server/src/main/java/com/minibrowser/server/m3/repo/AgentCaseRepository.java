@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Optional;
 
 public interface AgentCaseRepository extends JpaRepository<AgentCaseEntity, String> {
+    boolean existsByCode(String code);
+
     List<AgentCaseEntity> findByEnabledTrueOrderBySortOrderAscCodeAsc();
 
     Optional<AgentCaseEntity> findByIdAndEnabledTrue(String id);

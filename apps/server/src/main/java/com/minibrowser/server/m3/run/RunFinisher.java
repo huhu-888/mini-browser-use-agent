@@ -3,6 +3,7 @@ package com.minibrowser.server.m3.run;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.minibrowser.server.m3.client.SessionClient;
+import com.minibrowser.server.m3.client.SnapshotRefInfo;
 import com.minibrowser.server.m3.config.M3Properties;
 import com.minibrowser.server.m3.entity.AgentRunArtifactEntity;
 import com.minibrowser.server.m3.entity.AgentRunEntity;
@@ -77,6 +78,16 @@ public class RunFinisher {
         this.sessionClient = sessionClient;
         this.credentials = credentials;
         this.properties = properties;
+    }
+
+    /** 网络请求在锁外完成。若等待快照期间已经停机或转人工，丢弃迟到的帧。 */
+    String saveScreenshotIfRunning(String runId, int step, SnapshotRefInfo snapshot) {
+        synchronized (lockFor(runId)) {
+            AgentRunEntity run = runRepo.findById(runId).orElse(null);
+            if (run == null || !RunStatus.RUNNING.name().equals(run.getStatus())) return null;
+            writer.appendScreenshot(runId, step, snapshot);
+            return snapshot.key();
+        }
     }
 
     // ------------------------------------------------------------------ stop
