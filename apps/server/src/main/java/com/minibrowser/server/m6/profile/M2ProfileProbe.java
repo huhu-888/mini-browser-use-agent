@@ -29,6 +29,11 @@ import java.util.regex.Pattern;
  *
  * <p>探测失败（worker 不可用、导航被拦、页面始终空白等）返回 UNKNOWN，调用方据此
  * 不改变 Profile 状态；这样验证接口不会因为环境问题把用户的登录态误标成失效。
+ *
+ * <p>判定是启发式的，必然有误判边界：公开首页/错误页可能被当成 LOGGED_IN，所以宁可
+ * 在页面不稳定或没有把握时返回 UNKNOWN（不改状态、不写 lastVerifiedAt）。强信号
+ * （密码框、登录路径/标题）优先于“退出”文案，避免登录页上出现无关的“退出”字样时
+ * 被反判成已登录。
  */
 @Component
 public class M2ProfileProbe implements ProfileProbe {
@@ -37,7 +42,7 @@ public class M2ProfileProbe implements ProfileProbe {
 
     private static final Pattern LOGIN_PATH = Pattern.compile(
             "/(login|log-in|signin|sign-in|sign_in|auth|sso|passport|account/login|accounts/login|user/login)"
-                    + "(/|$)");
+                    + "(/|$|\\.)");
 
     private static final List<String> LOGIN_TITLE_WORDS = List.of(
             "登录", "登入", "login", "sign in", "log in", "ログイン", "로그인");
@@ -100,9 +105,13 @@ public class M2ProfileProbe implements ProfileProbe {
             ObservationDtos.Observation last = null;
             String prevSig = null;
             int stable = 0;
+            boolean settled = false;
             long deadline = System.nanoTime() + maxWaitMs * 1_000_000L;
             while (System.nanoTime() < deadline) {
                 sleep(pollIntervalMs);
+                if (Thread.currentThread().isInterrupted()) {
+                    return Outcome.UNKNOWN;
+                }
                 ObservationDtos.Observation cur = sessions.observe(projectId, sessionId);
                 last = cur;
                 if (!isLoadablePage(cur)) {
@@ -114,12 +123,18 @@ public class M2ProfileProbe implements ProfileProbe {
                 if (sig.equals(prevSig)) {
                     stable++;
                     if (stable >= 2) {
+                        settled = true;
                         break;
                     }
                 } else {
                     prevSig = sig;
                     stable = 1;
                 }
+            }
+            if (!settled) {
+                log.info("M6 Profile {} v{} 探测页面在 {}ms 内未稳定，返回 UNKNOWN",
+                        profileId, version, maxWaitMs);
+                return Outcome.UNKNOWN;
             }
             return judge(last);
         } catch (ApiException e) {
@@ -161,13 +176,7 @@ public class M2ProfileProbe implements ProfileProbe {
 
     private static String signature(ObservationDtos.Observation obs) {
         int nodes = obs.nodes() == null ? 0 : obs.nodes().size();
-        String first = "";
-        if (obs.nodes() != null && !obs.nodes().isEmpty()) {
-            ObservationDtos.Node n = obs.nodes().get(0);
-            first = String.valueOf(n.name());
-        }
-        return String.valueOf(obs.url()) + "|" + String.valueOf(obs.title())
-                + "|" + nodes + "|" + first;
+        return String.valueOf(obs.url()) + "|" + String.valueOf(obs.title()) + "|" + nodes;
     }
 
     private static Outcome judge(ObservationDtos.Observation obs) {
@@ -193,13 +202,13 @@ public class M2ProfileProbe implements ProfileProbe {
         }
         String text = names.toString();
 
-        if (containsAny(text, LOGOUT_WORDS)) {
-            return Outcome.LOGGED_IN;
-        }
         boolean loginUrl = isLoginPath(obs.url());
         boolean loginTitle = containsAny(title, LOGIN_TITLE_WORDS);
         if (loginUrl || loginTitle || passwordField) {
             return Outcome.LOGIN_REQUIRED;
+        }
+        if (containsAny(text, LOGOUT_WORDS)) {
+            return Outcome.LOGGED_IN;
         }
         if (containsAny(text, LOGIN_TEXT_WORDS)) {
             return Outcome.LOGIN_REQUIRED;
@@ -210,15 +219,25 @@ public class M2ProfileProbe implements ProfileProbe {
 
     private static boolean isLoginPath(String url) {
         String path;
+        String fragment = null;
         try {
-            path = URI.create(url).getPath();
+            URI uri = URI.create(url);
+            path = uri.getPath();
+            fragment = uri.getFragment();
         } catch (IllegalArgumentException e) {
             path = url;
         }
-        if (path == null || path.isBlank()) {
+        if (matchesLoginPath(path)) {
+            return true;
+        }
+        return fragment != null && matchesLoginPath(fragment.startsWith("/") ? fragment : "/" + fragment);
+    }
+
+    private static boolean matchesLoginPath(String raw) {
+        if (raw == null || raw.isBlank()) {
             return false;
         }
-        String lower = path.toLowerCase(Locale.ROOT);
+        String lower = raw.toLowerCase(Locale.ROOT);
         if (lower.contains("callback") || lower.contains("oauth")) {
             return false;
         }

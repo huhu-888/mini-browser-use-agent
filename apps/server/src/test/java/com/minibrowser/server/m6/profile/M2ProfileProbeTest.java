@@ -7,12 +7,14 @@ import com.minibrowser.server.m2.api.SessionDtos;
 import com.minibrowser.server.m2.service.SessionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -113,6 +115,84 @@ class M2ProfileProbeTest {
         assertThat(M2ProfileProbe.normalizeSite("ftp://example.com")).isNull();
         assertThat(M2ProfileProbe.normalizeSite(" ")).isNull();
         assertThat(M2ProfileProbe.hostOf("https://Example.com/a")).isEqualTo("example.com");
+    }
+
+    @Test
+    void commonLoginPathsWithExtensionOrHashReturnLoginRequired() {
+        for (String url : List.of(
+                "https://example.com/login.html",
+                "https://example.com/user/login.aspx",
+                "https://example.com/#/login")) {
+            SessionService s = mock(SessionService.class);
+            M2ProfileProbe p = new M2ProfileProbe(s, 100, 150);
+            when(s.create(anyString(), any())).thenReturn(session());
+            when(s.observe(PROJECT, "s1")).thenReturn(observation(url, "Example",
+                    List.of(node("link", "Home", "", "a"))));
+            when(s.act(anyString(), anyString(), any())).thenReturn(navOk());
+
+            assertThat(p.probe(PROJECT, PROFILE, REF, 2, SITE, "verify"))
+                    .as("login path %s", url)
+                    .isEqualTo(ProfileProbe.Outcome.LOGIN_REQUIRED);
+            verify(s).stop(PROJECT, "s1");
+        }
+    }
+
+    @Test
+    void strongLoginSignalWinsOverLogoutText() {
+        ObservationDtos.Observation obs = observation("https://example.com/home", "Home",
+                List.of(node("textbox", "Password", "", "input"),
+                        node("button", "退出登录", "", "button")));
+        when(sessions.observe(PROJECT, "s1")).thenReturn(obs);
+        when(sessions.act(anyString(), anyString(), any())).thenReturn(navOk());
+
+        assertThat(probe.probe(PROJECT, PROFILE, REF, 2, SITE, "verify"))
+                .isEqualTo(ProfileProbe.Outcome.LOGIN_REQUIRED);
+    }
+
+    @Test
+    void unstablePageTimesOutAndReturnsUnknown() {
+        M2ProfileProbe quick = new M2ProfileProbe(sessions, 100, 350);
+        ObservationDtos.Observation a = observation("https://example.com/home", "Home",
+                List.of(node("heading", "A", "", "div")));
+        ObservationDtos.Observation b = observation("https://example.com/home", "Home",
+                List.of(node("heading", "B", "", "div"), node("link", "More", "", "a")));
+        int[] calls = {0};
+        when(sessions.observe(PROJECT, "s1")).thenAnswer(inv -> (calls[0]++ % 2 == 0) ? a : b);
+        when(sessions.act(anyString(), anyString(), any())).thenReturn(navOk());
+
+        assertThat(quick.probe(PROJECT, PROFILE, REF, 2, SITE, "verify"))
+                .isEqualTo(ProfileProbe.Outcome.UNKNOWN);
+        verify(sessions).stop(PROJECT, "s1");
+    }
+
+    @Test
+    void observeFailureDuringPollingReturnsUnknownAndStopsSession() {
+        ObservationDtos.Observation before = observation("about:blank", "", List.of());
+        when(sessions.observe(PROJECT, "s1"))
+                .thenReturn(before)
+                .thenThrow(new RuntimeException("observe failed"));
+        when(sessions.act(anyString(), anyString(), any())).thenReturn(navOk());
+
+        assertThat(probe.probe(PROJECT, PROFILE, REF, 2, SITE, "verify"))
+                .isEqualTo(ProfileProbe.Outcome.UNKNOWN);
+        verify(sessions).stop(PROJECT, "s1");
+    }
+
+    @Test
+    void createRequestCarriesProfilePurposeAndAllowedDomain() {
+        when(sessions.observe(PROJECT, "s1")).thenReturn(
+                observation("https://example.com/home", "Example", List.of(node("heading", "Welcome", "", "div"))));
+        when(sessions.act(anyString(), anyString(), any())).thenReturn(navOk());
+
+        probe.probe(PROJECT, PROFILE, REF, 2, SITE, "verify");
+
+        ArgumentCaptor<SessionDtos.CreateRequest> captor = ArgumentCaptor.forClass(SessionDtos.CreateRequest.class);
+        verify(sessions).create(eq(PROJECT), captor.capture());
+        SessionDtos.CreateRequest req = captor.getValue();
+        assertThat(req.profileRef()).isEqualTo(REF);
+        assertThat(req.purpose()).isEqualTo("verify");
+        assertThat(req.allowedDomains()).containsExactly("example.com");
+        assertThat(req.recording().enabled()).isFalse();
     }
 
     private static SessionDtos.SessionResponse session() {

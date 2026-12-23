@@ -246,6 +246,8 @@ curl -s -X POST "$BASE/profiles/$PROFILE_ID/verify" \
 
 > **已知缺口（周报必须注明）**：当前 verify 是“检查当前版本密文是否存在”的确定性实现，不代表浏览器真实登录态已被验证；上传密文即可进入 VALID/run。代码中已留 `TODO(M6-C5)`，待 M2/M3 验证会话落地后接入真实探测结果。
 
+> **Week3 更新（2026-12-23）**：verify 已接入真实探测——`ProfileVerifier` 读快照后由 `M2ProfileProbe` 创建一次性 M2 会话（UNVERIFIED 用 `purpose=verify`，VALID 重新验证用 `purpose=run`），导航站点并轮询 observe，按密码框/登录路径/退出文案等信号判定 `LOGGED_IN`/`LOGIN_REQUIRED`/`UNKNOWN`，最后带版本校验写回（旧的探测结果不覆盖新版本，UNKNOWN 不改状态、不刷新 `lastVerifiedAt`）。探测页面在 12 秒内未稳定一律返回 UNKNOWN；仍是启发式，公开首页/错误页可能误判为已登录，真实 worker 浏览器 E2E 尚未在现场跑过。
+
 ### 3.6 POST /profiles/load（run 用 ref，验证完成后）
 
 ```bash
@@ -366,12 +368,12 @@ curl -i -X POST "$BASE/eval/runs/$RUN_ID/cancel" -H "X-Project-Id: $P"
 ## 6. 待办 / 风险
 
 1. **M2 ref 收口（待办，胡梅下次动 M2 时处理）**：`load` 目前仍用 M6 自己的 `issueRef`/`objectKey`，未调用 `StorageRefService.issue()`/`ProfileCipherStore`；两边 ref key、JSON 字段与 TTL 一致，密文 key 同构（见 §3.8）。现阶段按 `putRef` 使用，不需等；真实 Redis 6380 联调已于 2026-12-16 完成并通过（§2.3），后续由胡梅在 M2 收口 load 到 `StorageRefService.issue()`。
-2. **verify 真实探测**：目前是密文存在性判定，需等 M2/M3 验证会话回调；周报注明，不把一期实现当成完整验证。
+2. **verify 真实探测（2026-12-23 已接入）**：改为临时 M2 会话真实导航站点探测登录态，见 §3.5 的 Week3 更新；剩真实 worker 浏览器 E2E 与误判边界验收。
 3. **observations 项目作用域**：当前通过配置 `SERVICE_TOKEN_PROJECT_ID` 单项目绑定实现；M1 的 project scope claim 落地后由 M1 统一解析，再把 403 判断移到 M1 或使用 claim 属性。
 4. **前端**：`/profiles` 已具备列表/新建/删除 + 详情/更新登录态/验证/加载 4 个 C5 入口（2026-12-19 验收，§2.6）；独立的 `/profiles/:profileId/login` 验收入口页面尚未实现，等 M2 login-load 联调后再补。
 5. **唯一冲突并发**：修复已覆盖同一进程内并发；若未来 M3 多实例并发写同一 key，仍依赖数据库唯一约束 + 重放逻辑，行为一致。
 6. observations 并发幂等修复已提交 `c624a86` 并推送到 `feature/v0.1/huxuanqi`；全量测试已重跑通过。后续如再改代码，按仓库门禁重新跑全量测试和 `npm run check`。
-7. **M3 现状（2026-12-20 复核）**：main `f27274c` 上 M3 代码已落地，包含 `HttpObservationReporter`（调 `/profiles/{profileId}/observations`）、`HttpProfileClient`（查 Profile）和 M3 前端页面；但 M6 尚未实际跑通真实 M3 端到端链路，Week3 需要和 M3 确认联调环境（`SERVICE_TOKEN`、`SERVICE_TOKEN_PROJECT_ID`、Redis 6380）后补 observations 真实上报联调。C6 评测不接主链，已验证的是 mock runner；verify 真实登录态探测仍待 M2/M3 验证会话接口。
+7. **M3 现状（2026-12-20 复核）**：main `f27274c` 上 M3 代码已落地，包含 `HttpObservationReporter`（调 `/profiles/{profileId}/observations`）、`HttpProfileClient`（查 Profile）和 M3 前端页面；但 M6 尚未实际跑通真实 M3 端到端链路，Week3 需要和 M3 确认联调环境（`SERVICE_TOKEN`、`SERVICE_TOKEN_PROJECT_ID`、Redis 6380）后补 observations 真实上报联调。C6 评测不接主链，已验证的是 mock runner；verify 真实登录态探测已于 2026-12-23 接入临时 M2 会话（§3.5）。
 8. **PR #48**：已合入 main `ba35a3b`（修复 PR #47 漏生成的前端 `types.ts`，并整理两份 `.env.example` 的 `SERVICE_TOKEN_PROJECT_ID` 说明）；胡梅已确认 #45 正文中文正常、#48 由她合并。
 9. **C6 真实端到端**：2026-12-16 以 `mock` runner 跑通创建→终态→任务→报告→取消 409；报告口径与任务结果逐项复算一致；原始响应见 `m6/repo/evidence/week2/c6-eval-e2e.json`，结论已写入 §2.3。
 10. **统一会话 UI 改造（2026-12-19）**：`/profiles`、`/evaluation` 已改为读取 M1 统一会话，旧项目 ID 输入与旧本地键已移除；验收见 §2.5 与 `m6/repo/evidence/week2/frontend-ui-e2e-login.json`。
