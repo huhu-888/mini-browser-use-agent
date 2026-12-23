@@ -42,7 +42,7 @@ public class M2ProfileProbe implements ProfileProbe {
 
     private static final Pattern LOGIN_PATH = Pattern.compile(
             "/(login|log-in|signin|sign-in|sign_in|auth|sso|passport|account/login|accounts/login|user/login)"
-                    + "(/|$|\\.)");
+                    + "(/|$|\\.|\\?|#)");
 
     private static final List<String> LOGIN_TITLE_WORDS = List.of(
             "登录", "登入", "login", "sign in", "log in", "ログイン", "로그인");
@@ -84,7 +84,7 @@ public class M2ProfileProbe implements ProfileProbe {
                     "m6-verify-" + profileId + "-v" + version,
                     purpose,
                     new SessionDtos.CreateRequest.Viewport(1280, 720),
-                    List.of(host),
+                    allowedDomains(host),
                     new SessionDtos.CreateRequest.RecordingOptions(false, null, null),
                     900);
             SessionDtos.SessionResponse created = sessions.create(projectId, req);
@@ -285,5 +285,16 @@ public class M2ProfileProbe implements ProfileProbe {
         } catch (IllegalArgumentException e) {
             return null;
         }
+    }
+
+    /**
+     * 站点本身配了 www 前缀时，登录页/站点常见地会跳到裸域（或反过来），
+     * 把裸域一并放进白名单，避免同一站点内部跳转被 allowedDomains 误拦。
+     */
+    private static List<String> allowedDomains(String host) {
+        if (host.startsWith("www.") && host.length() > 4) {
+            return List.of(host, host.substring(4));
+        }
+        return List.of(host);
     }
 }

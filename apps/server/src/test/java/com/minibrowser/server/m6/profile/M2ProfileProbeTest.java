@@ -122,7 +122,8 @@ class M2ProfileProbeTest {
         for (String url : List.of(
                 "https://example.com/login.html",
                 "https://example.com/user/login.aspx",
-                "https://example.com/#/login")) {
+                "https://example.com/#/login",
+                "https://example.com/#/login?next=/home")) {
             SessionService s = mock(SessionService.class);
             M2ProfileProbe p = new M2ProfileProbe(s, 100, 150);
             when(s.create(anyString(), any())).thenReturn(session());
@@ -193,6 +194,24 @@ class M2ProfileProbeTest {
         assertThat(req.purpose()).isEqualTo("verify");
         assertThat(req.allowedDomains()).containsExactly("example.com");
         assertThat(req.recording().enabled()).isFalse();
+    }
+
+    @Test
+    void wwwSiteAlsoAllowsApexDomain() {
+        SessionService s = mock(SessionService.class);
+        M2ProfileProbe p = new M2ProfileProbe(s, 100, 150);
+        when(s.create(anyString(), any())).thenReturn(session());
+        when(s.observe(PROJECT, "s1")).thenReturn(
+                observation("https://www.example.com/home", "Example",
+                        List.of(node("heading", "Welcome", "", "div"))));
+        when(s.act(anyString(), anyString(), any())).thenReturn(navOk());
+
+        p.probe(PROJECT, PROFILE, REF, 2, "https://www.example.com", "verify");
+
+        ArgumentCaptor<SessionDtos.CreateRequest> captor = ArgumentCaptor.forClass(SessionDtos.CreateRequest.class);
+        verify(s).create(eq(PROJECT), captor.capture());
+        assertThat(captor.getValue().allowedDomains())
+                .containsExactly("www.example.com", "example.com");
     }
 
     private static SessionDtos.SessionResponse session() {
