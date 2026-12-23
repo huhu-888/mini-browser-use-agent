@@ -33,7 +33,7 @@ public interface AgentRunRepository extends JpaRepository<AgentRunEntity, String
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Transactional
     @Query("""
-            update AgentRunEntity r set r.status = :toStatus
+            update AgentRunEntity r set r.status = :toStatus, r.version = r.version + 1
             where r.id = :id and r.status in :fromStatuses
             """)
     int casStatus(@Param("id") String id,
@@ -107,13 +107,13 @@ public interface AgentRunRepository extends JpaRepository<AgentRunEntity, String
 
     /**
      * 运行循环把 M2 返回的 controlVersion 镜像到 run（只负责镜像，不做状态转移）。
-     * 仅非终态生效；终态后镜像不再变化。
+     * 仅在 RUNNING 期间接受更高版本，迟到的观测不得覆盖人工交权结果。
      */
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Transactional
     @Query("""
-            update AgentRunEntity r set r.controlVersion = :newVersion
-            where r.id = :id and r.status not in ('SUCCEEDED', 'FAILED', 'STOPPED')
+            update AgentRunEntity r set r.controlVersion = :newVersion, r.version = r.version + 1
+            where r.id = :id and r.status = 'RUNNING' and r.controlVersion < :newVersion
             """)
     int updateControlVersion(@Param("id") String id, @Param("newVersion") int newVersion);
 

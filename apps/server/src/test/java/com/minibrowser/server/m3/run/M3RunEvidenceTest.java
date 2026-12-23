@@ -7,6 +7,7 @@ import com.minibrowser.server.m3.model.RunEventType;
 import com.minibrowser.server.m3.model.RunStatus;
 import com.minibrowser.server.m3.model.TaskSource;
 import com.minibrowser.server.m3.repo.AgentCaseRepository;
+import com.minibrowser.server.m3.repo.AgentRunRepository;
 import com.minibrowser.server.m3.service.CaseSeeder;
 import com.minibrowser.server.m3.service.CaseService;
 import com.minibrowser.server.m3.service.ControlService;
@@ -44,6 +45,7 @@ class M3RunEvidenceTest {
 
     @Autowired TaskService tasks;
     @Autowired RunRegistry registry;
+    @Autowired AgentRunRepository runs;
     @Autowired ControlService control;
     @Autowired CaseSeeder seeder;
     @Autowired JdbcTemplate jdbc;
@@ -211,6 +213,104 @@ class M3RunEvidenceTest {
         } finally {
             control.stop(PROJECT, id, new StopRunRequest("user"));
         }
+    }
+
+    @Test
+    void takeoverDuringSlowDecisionDiscardsTheOldResponseEvenAfterReturn() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(model.chat(anyList())).thenAnswer(call -> {
+            entered.countDown();
+            release.await(8, TimeUnit.SECONDS);
+            return decision("{\"action\":\"wait\",\"args\":{\"ms\":500}}");
+        }).thenReturn(FINISH);
+        mockHandoff();
+        String id = tasks.create(PROJECT, TOKEN, "user", manualRequest()).runId();
+        try {
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(control.takeover(PROJECT, TOKEN, id).controlVersion()).isEqualTo(2);
+            assertThat(runs.updateControlVersion(id, 9)).isZero();
+            assertThat(control.returnControl(PROJECT, TOKEN, id).controlVersion()).isEqualTo(3);
+            assertThat(runs.updateControlVersion(id, 1)).isZero();
+        } finally {
+            release.countDown();
+        }
+        await().atMost(Duration.ofSeconds(5)).until(() -> registry.isIdle(id));
+        verify(sessions, never()).act(any(), any(), any(), any());
+        verify(model, times(2)).chat(anyList());
+        var run = queries.getRun(PROJECT, TOKEN, id);
+        assertThat(run.status()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(run.controlVersion()).isEqualTo(3);
+        assertThat(run.tokensUsed()).isEqualTo(26);
+    }
+
+    @Test
+    void takeoverWaitsForActAndItsFrameBeforeHandingOver() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        mockHandoff();
+        mockBlockedAction(entered, release);
+        when(sessions.createSnapshot(eq(SESSION), eq(PROJECT), eq(TOKEN), any(), eq(1)))
+                .thenReturn(new SnapshotRefInfo("snap-act.jpg", "/temp", System.currentTimeMillis()));
+        String id = tasks.create(PROJECT, TOKEN, "user", manualRequest()).runId();
+        assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+        var handoff = java.util.concurrent.CompletableFuture.supplyAsync(() -> control.takeover(PROJECT, TOKEN, id));
+        try {
+            await().atMost(Duration.ofSeconds(2)).until(() -> registry.isTakeoverPending(id));
+            assertThat(queries.getRun(PROJECT, TOKEN, id).status()).isEqualTo(RunStatus.RUNNING);
+            verify(sessions, never()).transferControl(any(), any(), any(), any(), any(), anyInt());
+        } finally {
+            release.countDown();
+        }
+        try {
+            assertThat(handoff.get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.WAITING_HUMAN);
+            assertThat(frames(id)).extracting(RunArtifact::artifactKey).containsExactly("snap-act.jpg");
+            var prefix = events(id);
+            assertThat(prefix).extracting(TaskEvent::type).containsSubsequence(RunEventType.AGENT_OBSERVE,
+                    RunEventType.ARTIFACT_SCREENSHOT, RunEventType.HUMAN_TAKEOVER);
+            control.returnControl(PROJECT, TOKEN, id);
+            await().atMost(Duration.ofSeconds(5)).until(() -> registry.isIdle(id));
+            assertThat(events(id)).startsWith(prefix.toArray(TaskEvent[]::new));
+            assertThat(events(id)).last().extracting(TaskEvent::type).isEqualTo(RunEventType.RUN_FINISHED);
+        } finally {
+            if (registry.isActive(id)) control.stop(PROJECT, id, new StopRunRequest("user"));
+        }
+    }
+
+    @Test
+    void stopDuringActKeepsRunFinishedLast() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        mockBlockedAction(entered, release);
+        String id = tasks.create(PROJECT, TOKEN, "user", manualRequest()).runId();
+        try {
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            control.stop(PROJECT, id, new StopRunRequest("user"));
+        } finally {
+            release.countDown();
+        }
+        await().atMost(Duration.ofSeconds(5)).until(() -> registry.isIdle(id));
+        assertThat(events(id)).last().extracting(TaskEvent::type).isEqualTo(RunEventType.RUN_FINISHED);
+        assertThat(frames(id)).isEmpty();
+    }
+
+    private void mockBlockedAction(CountDownLatch entered, CountDownLatch release) {
+        when(model.chat(anyList())).thenReturn(decision("{\"action\":\"wait\",\"args\":{\"ms\":500}}"), FINISH);
+        when(sessions.act(eq(SESSION), eq(PROJECT), eq(TOKEN), any())).thenAnswer(call -> {
+            entered.countDown();
+            release.await(8, TimeUnit.SECONDS);
+            return new ActionOutcome(true, "wait", 500, false, false, URL, 1, "AGENT", null, null);
+        });
+    }
+
+    private void mockHandoff() {
+        when(sessions.observe(SESSION, PROJECT, TOKEN)).thenReturn(
+                new ObservationInfo("obs-1", "AGENT", 1, URL, "Example", null, null, List.of(), 0, false, null, 1L),
+                new ObservationInfo("obs-3", "AGENT", 3, URL, "Example", null, null, List.of(), 0, false, null, 2L));
+        when(sessions.transferControl(SESSION, PROJECT, TOKEN, "HUMAN", "user_takeover", 1))
+                .thenReturn(new ControlInfo("HUMAN", 2, null));
+        when(sessions.transferControl(SESSION, PROJECT, TOKEN, "AGENT", "user_release", 2))
+                .thenReturn(new ControlInfo("AGENT", 3, null));
     }
 
     @Test

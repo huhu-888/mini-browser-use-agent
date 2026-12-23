@@ -52,6 +52,7 @@ class ControlServiceTest {
         runRepo = mock(AgentRunRepository.class);
         finisher = mock(RunFinisher.class);
         registry = mock(RunRegistry.class);
+        when(registry.stateLock("r1")).thenReturn(new Object());
         sessionClient = mock(SessionClient.class);
         credentials = mock(RunCredentials.class);
         writer = mock(RunEventWriter.class);
@@ -132,20 +133,34 @@ class ControlServiceTest {
     void takeoverRunningTransfersControlToHuman() {
         givenRun(run("RUNNING", "s1", 3, 0));
         when(runRepo.casControl("r1", "RUNNING", "WAITING_HUMAN", 3, 3)).thenReturn(1);
-        when(registry.awaitParked("r1", 3000L)).thenReturn(true);
+        when(registry.reserveTakeover("r1", 3000L)).thenReturn(true);
         when(credentials.get("r1")).thenReturn("tok");
         when(sessionClient.transferControl("s1", "p1", "tok", "HUMAN", "user_takeover", 3))
                 .thenReturn(new ControlInfo("HUMAN", 4, 1L));
 
+        when(runRepo.casControl("r1", "WAITING_HUMAN", "WAITING_HUMAN", 3, 4)).thenReturn(1);
         TakeoverResponse resp = service.takeover("p1", "bearer", "r1");
 
         assertEquals(RunStatus.WAITING_HUMAN, resp.status());
         assertEquals(4, resp.controlVersion());
         assertEquals("s1", resp.sessionId());
         assertEquals("/ws/sessions/s1/frames", resp.frameWsUrl());
-        verify(runRepo).updateControlVersion("r1", 4);
+        verify(registry).releaseTakeover("r1");
         verify(writer).append(eq("r1"), eq(com.minibrowser.server.m3.model.RunEventType.HUMAN_TAKEOVER),
                 eq(Actor.HUMAN), eq(null), eq(null), eq(RunStatus.WAITING_HUMAN), eq(null), eq(null), eq(null), any());
+    }
+
+    @Test
+    void stopWinsWhileM2IsReturningTheNewVersion() {
+        givenRun(run("RUNNING", "s1", 3, 0));
+        when(registry.reserveTakeover("r1", 3000L)).thenReturn(true);
+        when(runRepo.casControl("r1", "RUNNING", "WAITING_HUMAN", 3, 3)).thenReturn(1);
+        when(sessionClient.transferControl("s1", "p1", "bearer", "HUMAN", "user_takeover", 3))
+                .thenReturn(new ControlInfo("HUMAN", 4, 1L));
+        when(runRepo.casControl("r1", "WAITING_HUMAN", "WAITING_HUMAN", 3, 4)).thenReturn(0);
+        status409("session-state-conflict", () -> service.takeover("p1", "bearer", "r1"));
+        verify(registry).releaseTakeover("r1");
+        org.mockito.Mockito.verifyNoInteractions(writer);
     }
 
     @Test
@@ -162,16 +177,13 @@ class ControlServiceTest {
     }
 
     @Test
-    void takeoverRollsBackWhenLoopStillExecutingStep() {
+    void takeoverDoesNotChangeStateBeforeASafePoint() {
         AgentRunEntity run = run("RUNNING", "s1", 3, 0);
         givenRun(run);
-        when(runRepo.casControl("r1", "RUNNING", "WAITING_HUMAN", 3, 3)).thenReturn(1);
-        when(registry.awaitParked("r1", 3000L)).thenReturn(false);
-        when(registry.isActive("r1")).thenReturn(true);
-        when(runRepo.casControl("r1", "WAITING_HUMAN", "RUNNING", 3, 3)).thenReturn(1);
+        when(registry.reserveTakeover("r1", 3000L)).thenReturn(false);
 
         status409("session-state-conflict", () -> service.takeover("p1", "bearer", "r1"));
-        verify(runRepo).casControl("r1", "WAITING_HUMAN", "RUNNING", 3, 3);
+        verify(runRepo, never()).casControl(anyString(), anyString(), anyString(), anyInt(), anyInt());
         verify(sessionClient, never()).transferControl(anyString(), anyString(), anyString(), anyString(), anyString(), anyInt());
     }
 
@@ -179,7 +191,7 @@ class ControlServiceTest {
     void takeoverMapsM2VersionConflictToSessionVersionConflict() {
         givenRun(run("RUNNING", "s1", 3, 0));
         when(runRepo.casControl("r1", "RUNNING", "WAITING_HUMAN", 3, 3)).thenReturn(1);
-        when(registry.awaitParked("r1", 3000L)).thenReturn(true);
+        when(registry.reserveTakeover("r1", 3000L)).thenReturn(true);
         when(credentials.get("r1")).thenReturn("tok");
         when(sessionClient.transferControl("s1", "p1", "tok", "HUMAN", "user_takeover", 3))
                 .thenThrow(new M3ClientException(409, "session-version-conflict", "stale"));

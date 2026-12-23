@@ -50,9 +50,8 @@ import java.util.Map;
 /**
  * M3 运行执行器：调度线程真正执行的 Agent 循环（详细设计 05 §2/§3）。
  *
- * <p>线程模型：一个 run 一个调度线程；循环只在每个 step 的检查点（循环顶部）响应 stop / takeover /
- * confirm。等待只发生在 {@link RunRegistry.RunHandle#park(long)} 上：被 ControlService 的 wake 或
- * RunFinisher 的 cancel 唤醒，随后重读 DB 状态。
+ * <p>每个 run 一个调度线程。模型推理时可以交权并作废本轮决策。已发出的浏览器动作
+ * 必须等结果和截图处理完再暂停，交还后重新观察页面。
  */
 @Component
 public class RunExecutor {
@@ -230,7 +229,8 @@ public class RunExecutor {
             }
 
             // ---- checkpoint b: 等待人工控制 / 确认
-            if (RunStatus.WAITING_HUMAN.name().equals(status) || RunStatus.WAITING_CONFIRM.name().equals(status)) {
+            if (registry.isTakeoverPending(runId) || RunStatus.WAITING_HUMAN.name().equals(status)
+                    || RunStatus.WAITING_CONFIRM.name().equals(status)) {
                 long waitMs = 1000L;
                 if (deadlineAt != null) {
                     waitMs = Math.max(1L, Math.min(1000L, Duration.between(Instant.now(), deadlineAt).toMillis()));
@@ -294,38 +294,46 @@ public class RunExecutor {
 
             // ---- f: 构建 prompt + 调模型
             long modelStartNanos = System.nanoTime();
-            ModelResponse response;
+            if (!handle.beginDecision()) continue;
+            ModelResponse response = null;
+            RuntimeException failure = null;
+            boolean validDecision;
             try {
                 PromptBuilder.PromptInput input = new PromptBuilder.PromptInput(
                         task.getGoal(), task.getStartUrl(), maxSteps, budget, stepNo, obs,
                         new ArrayList<>(history), lastRejectNote, correctionNote);
                 List<com.minibrowser.server.m3.agent.ChatMessage> messages = promptBuilder.build(input);
                 response = modelClient.chat(messages);
-            } catch (ModelThrottledException ex) {
-                screenshots.capture(steps);
-                finisher.finishFailed(runId, RunFailReason.MODEL_THROTTLED, safeMessage("模型限流重试耗尽: " + ex.getMessage()));
-                return;
-            } catch (ModelCallException ex) {
-                screenshots.capture(steps);
-                finisher.finishFailed(runId, RunFailReason.MODEL_ERROR, safeMessage("模型调用失败: " + ex.getMessage()));
-                return;
             } catch (RuntimeException ex) {
-                log.error("m3 model call crashed runId={}: {}", runId, ex.toString());
-                screenshots.capture(steps);
-                finisher.finishFailed(runId, RunFailReason.MODEL_ERROR, safeMessage("模型调用异常: " + ex.getClass().getSimpleName()));
-                return;
+                failure = ex;
+            } finally {
+                validDecision = handle.endDecision();
             }
             modelLatencyMs = Math.max(0L, (System.nanoTime() - modelStartNanos) / 1_000_000L);
             if (response != null) {
                 usage.add(response.promptTokens(), response.completionTokens(), response.cachedTokens());
             }
+            if (handle.isCancelled()) return;
+            if (!validDecision) {
+                // 模型费用已产生，但人工接管前的结果（含 finish 和异常）不得再影响页面或终态。
+                persistProgress(runId, steps, usage, startedAt);
+                continue;
+            }
+            if (failure != null) {
+                screenshots.capture(steps);
+                if (failure instanceof ModelThrottledException) {
+                    finisher.finishFailed(runId, RunFailReason.MODEL_THROTTLED, safeMessage("模型限流重试耗尽: " + failure.getMessage()));
+                } else if (failure instanceof ModelCallException) {
+                    finisher.finishFailed(runId, RunFailReason.MODEL_ERROR, safeMessage("模型调用失败: " + failure.getMessage()));
+                } else {
+                    log.error("m3 model call crashed runId={}: {}", runId, failure.toString());
+                    finisher.finishFailed(runId, RunFailReason.MODEL_ERROR, "模型调用异常: " + failure.getClass().getSimpleName());
+                }
+                return;
+            }
             long in = response == null ? 0 : response.promptTokens();
             long cached = response == null ? 0 : response.cachedTokens();
             long out = response == null ? 0 : response.completionTokens();
-
-            if (handle.isCancelled()) {
-                return;
-            }
 
             // 预算在模型调用后立即复核（超预算的决策不再执行）
             if (budget != null && usage.tokensUsed() >= budget) {
@@ -412,7 +420,7 @@ public class RunExecutor {
             if (fresh == null || terminal(fresh.getStatus()) || handle.isCancelled()) {
                 return;
             }
-            if (!RunStatus.RUNNING.name().equals(fresh.getStatus())) {
+            if (registry.isTakeoverPending(runId) || !RunStatus.RUNNING.name().equals(fresh.getStatus())) {
                 continue;
             }
             int newSteps = steps + 1;
@@ -436,6 +444,8 @@ public class RunExecutor {
                 callError = new M3ClientException(0, "act-error", ex.getClass().getSimpleName());
             }
 
+            // stop 和超时可在远程 act 期间完成，丢弃迟到的结果。
+            if (handle.isCancelled()) return;
             if (callError != null) {
                 int httpStatus = callError.status();
                 String code = callError.code() == null ? "" : callError.code();
@@ -709,24 +719,24 @@ public class RunExecutor {
         Integer newVersion = info == null ? null : info.version();
         int effectiveVersion = newVersion == null ? controlVersionBeforeTransfer : newVersion;
 
-        // 3) run: RUNNING -> WAITING_CONFIRM（controlVersion 只能取 M2 返回的值）
-        int moved = runRepo.casControl(runId, RunStatus.RUNNING.name(), RunStatus.WAITING_CONFIRM.name(),
-                controlVersionBeforeTransfer, effectiveVersion);
-        if (moved == 0) {
-            // run 已被 stop / takeover / confirm 等改走：尽力把控制权还给 AGENT，交由下一轮 checkpoint 收口
-            try {
-                sessionClient.transferControl(sessionId, projectId, token, "AGENT", "user_release", effectiveVersion);
-            } catch (RuntimeException ex) {
-                log.debug("m3 ask_human revert transferControl failed runId={}: {}", runId, ex.toString());
+        // 3) 本地状态与确认事件同序提交，stop 不得插入两者之间。
+        synchronized (registry.stateLock(runId)) {
+            int moved = runRepo.casControl(runId, RunStatus.RUNNING.name(), RunStatus.WAITING_CONFIRM.name(),
+                    controlVersionBeforeTransfer, effectiveVersion);
+            if (moved == 1) {
+                writer.append(runId, RunEventType.CONFIRM_REQUEST, Actor.AGENT, stepNo, "ask_human", RunStatus.WAITING_CONFIRM,
+                        null, null, evidenceKey, EventPayloads.confirmRequest(question, options, null));
+                writer.append(runId, RunEventType.AGENT_OBSERVE, Actor.AGENT, stepNo, "ask_human", RunStatus.RUNNING,
+                        null, null, null, EventPayloads.agentObserve(true, tempKey, null));
+                return;
             }
-            return;
         }
-
-        // 4) confirm.request + agent.observe
-        writer.append(runId, RunEventType.CONFIRM_REQUEST, Actor.AGENT, stepNo, "ask_human", RunStatus.WAITING_CONFIRM,
-                null, null, evidenceKey, EventPayloads.confirmRequest(question, options, null));
-        writer.append(runId, RunEventType.AGENT_OBSERVE, Actor.AGENT, stepNo, "ask_human", RunStatus.RUNNING,
-                null, null, null, EventPayloads.agentObserve(true, tempKey, null));
+        // 状态已变化，锁外尽力归还控制权。
+        try {
+            sessionClient.transferControl(sessionId, projectId, token, "AGENT", "user_release", effectiveVersion);
+        } catch (RuntimeException ex) {
+            log.debug("m3 ask_human revert transferControl failed runId={}: {}", runId, ex.toString());
+        }
     }
 
     // ------------------------------------------------------------------ helpers

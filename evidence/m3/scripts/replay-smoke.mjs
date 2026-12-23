@@ -19,8 +19,10 @@ const key = randomBytes(32)
 let base, page, actions, sawTitle, expectedTitle, firstDecision, pause
 
 // 只有真实浏览器读到本次生成的标题后，模型替身才会返回 finish。
+let navigationGate
 const fixture = createServer(async (req, res) => {
   if (req.url === '/sample') {
+    if (navigationGate) await navigationGate()
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
     return res.end('<title>' + title + '</title><h1>' + title + '</h1><p>Replay check</p>' +
       '<script>const c=localStorage.getItem("theme"); if(c) document.title+=" "+c</script>')
@@ -83,7 +85,7 @@ async function request(path, body, expected = 200, method = body === undefined ?
   return reply
 }
 
-async function verifyRun(runId, source) {
+async function verifyRun(runId, source, steps = 2) {
   const path = '/runs/' + runId
   let run
   for (let i = 0; i < 200; i++) {
@@ -102,7 +104,12 @@ async function verifyRun(runId, source) {
       .map(e => e.type), ['human.takeover', 'human.return', 'agent.action', 'agent.action'])
   }
   assert.ok(events.every((e, i) => e.seq === i + 1 && !e.screenshotKey?.startsWith('obs-')))
-  assert.equal(artifacts.length, 2)
+  assert.equal(artifacts.length, steps)
+  assert.equal(run.stepsUsed, steps)
+  assert.ok(events.every(e => Number.isSafeInteger(e.ts) && e.ts >= Date.parse(results.startedAt) && e.ts <= Date.now()))
+  assert.equal(events.filter(e => e.type === 'run.finished').length, 1)
+  assert.equal(events.filter(e => e.type === 'agent.observe' && e.payload.ok).length, steps)
+  assert.equal(events.filter(e => e.type === 'artifact.screenshot').length, steps)
   assert.deepEqual(run.evidenceScreenshots.map(s => s.objectKey), artifacts.map(a => a.artifactKey))
   const images = []
   for (const a of artifacts) {
@@ -120,7 +127,8 @@ async function verifyRun(runId, source) {
     assert.equal(response.status, 200)
     const bytes = Buffer.from(await response.arrayBuffer())
     assert.equal(bytes.readUInt16BE(0), 0xffd8)
-    images.push({ step: a.step, seq: a.seq, bytes: bytes.length })
+    assert.ok(Number.isSafeInteger(a.ts) && a.ts >= Date.parse(results.startedAt) && a.ts <= Date.now())
+    images.push({ step: a.step, seq: a.seq, bytes: bytes.length, capturedAt: a.ts, eventTs: event.ts })
   }
   let replay
   for (let i = 0; i < 30; i++) {
@@ -137,10 +145,11 @@ async function verifyRun(runId, source) {
     assert.ok(previous, 'missing recording frame before action')
     return offset - previous.offsetMs
   })
-  assert.equal(lag.length, 2)
+  assert.equal(lag.length, steps)
   assert.ok(lag.every(ms => ms <= 1000), 'recording alignment ' + lag)
   results.runs.push({ source, runId, status: run.status, steps: run.stepsUsed, events: events.length,
-    replay: replay.replayStatus, frames: frames.length, actionLagMs: lag, images })
+    replay: replay.replayStatus, frames: frames.length, actionLagMs: lag, images,
+    usage: events.at(-1).payload.tokensUsed, durationMs: run.durationMs })
 }
 
 function plan(withProfile) {
@@ -211,6 +220,102 @@ async function startRedis() {
   throw new Error('Local Redis did not start')
 }
 
+// 用本机第二个测试身份验证 M1 对 M3 的保护，只记录状态和业务码。
+async function checkIsolation(runId) {
+  const account = { email: 'outsider@test.local', password: secret() }
+  const auth = async (path, expected) => {
+    const res = await fetch(base + '/api/auth/' + path, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(account) })
+    assert.equal(res.status, expected)
+    return res.json()
+  }
+  await auth('register', 201)
+  const outsider = 'Bearer ' + (await auth('login', 200)).token
+  const path = '/runs/' + runId
+  async function rejected(suffix, authHeaders, expected, method = 'GET') {
+    const res = await fetch(base + '/api' + path + suffix, { headers: authHeaders, method })
+    assert.equal(res.status, expected, suffix)
+    const problem = await res.json()
+    const code = problem.code || problem.title
+    if (expected === 403) assert.equal(code, 'project-mismatch')
+    return { status: res.status, code }
+  }
+  const other = { ...headers, Authorization: outsider }
+  results.isolation = {
+    anonymous: await rejected('', {}, 401),
+    noProject: await rejected('/events', { Authorization: headers.Authorization }, 403),
+    foreignRead: await rejected('/artifacts', other, 403),
+    foreignWrite: await rejected('/takeover', other, 403, 'POST')
+  }
+}
+
+// 由浏览器请求抵达测试页触发接管，确保导航未结束。两次接管必须一胜一拒。
+async function checkDuringNavigation(task) {
+  plan(false)
+  pause = false
+  actions.splice(1, 0, { action: 'wait', args: { ms: 500 } })
+  let arrived, release
+  const started = new Promise(resolve => { arrived = resolve })
+  const pending = new Promise(resolve => { release = resolve })
+  navigationGate = async () => { arrived(); await pending }
+  try {
+    const run = await request('/runs', { goal: task.goal, startUrl: page }, 202)
+    const runId = run.runId
+    const path = '/runs/' + runId
+    let timer
+    try {
+      await Promise.race([started, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('navigation did not start')), 65000)
+      })])
+    } finally {
+      clearTimeout(timer)
+    }
+    const prefix = (await request(path + '/events')).items
+    assert.equal(prefix.at(-1).type, 'agent.action')
+    assert.equal(prefix.at(-1).action, 'navigate')
+    const start = Date.now()
+    const transfers = Promise.all([1, 2].map(async () => {
+      const res = await fetch(base + '/api' + path + '/takeover', { method: 'POST', headers,
+        body: '{}', signal: AbortSignal.timeout(10000) })
+      return { status: res.status, elapsedMs: Date.now() - start, body: await res.json() }
+    }))
+    await delay(180)
+    const beforeRelease = await request(path)
+    const heldMs = Date.now() - start
+    release()
+    const replies = await transfers
+    assert.equal(beforeRelease.status, 'RUNNING')
+    assert.deepEqual(replies.map(r => r.status).sort(), [202, 409])
+    const winner = replies.find(r => r.status === 202)
+    const loser = replies.find(r => r.status === 409)
+    assert.equal(loser.body.code || loser.body.title, 'session-state-conflict')
+    assert.equal(winner.body.status, 'WAITING_HUMAN')
+    assert.ok(winner.elapsedMs >= heldMs)
+    const during = (await request(path + '/events')).items
+    assert.deepEqual(during.slice(0, prefix.length), prefix)
+    assert.deepEqual(during.slice(prefix.length).map(e => e.type),
+      ['agent.observe', 'artifact.screenshot', 'human.takeover'])
+    const returnedAt = Date.now()
+    const back = await request(path + '/return', {}, 202)
+    const returnMs = Date.now() - returnedAt
+    assert.equal(back.status, 'RUNNING')
+    assert.equal(back.controlVersion, winner.body.controlVersion + 1)
+    results.inFlight = { runId, heldMs, takeoverMs: winner.elapsedMs, returnMs,
+      responses: replies.map(r => r.status), rejectedCode: loser.body.code || loser.body.title,
+      versions: [beforeRelease.controlVersion, winner.body.controlVersion, back.controlVersion] }
+    assert.ok(winner.elapsedMs <= 2000 && returnMs <= 2000, JSON.stringify(results.inFlight))
+    await verifyRun(runId, 'manual', 3)
+    const { items } = await request(path + '/events')
+    assert.deepEqual(items.slice(0, during.length), during)
+    assert.deepEqual(items.filter(e => e.type === 'agent.action').map(e => e.action), ['navigate', 'wait', 'extract'])
+    assert.deepEqual(items.filter(e => e.type.startsWith('human.')).map(e => e.type), ['human.takeover', 'human.return'])
+    results.inFlight.unchangedPrefix = during.length
+  } finally {
+    navigationGate = undefined
+    release()
+  }
+}
+
 async function testApi(task) {
   const profile = await request('/profiles', { name: 'Empty profile', site: page }, 201)
   const verification = await request('/profiles/' + profile.profileId + '/verify', {})
@@ -221,6 +326,10 @@ async function testApi(task) {
   const first = await request('/runs', task, 202)
   await checkControl(first.runId)
   await verifyRun(first.runId, 'case')
+  if (process.argv.includes('--week3')) {
+    await checkIsolation(first.runId)
+    await checkDuringNavigation(task)
+  }
   const binding = await checkProfile(profile)
   plan(true)
   const workflow = await request('/workflows', { name: 'M3 browser check', goalTemplate: task.goal,
