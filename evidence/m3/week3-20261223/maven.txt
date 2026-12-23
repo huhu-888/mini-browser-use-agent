@@ -1,0 +1,13 @@
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.797 s -- in com.minibrowser.server.m3.client.ActionHttpRegressionTest
+[INFO] Tests run: 11, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.148 s -- in com.minibrowser.server.m3.client.HttpMediaClientTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.094 s -- in com.minibrowser.server.m3.client.HttpObservationReporterTest
+[INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.086 s -- in com.minibrowser.server.m3.client.HttpProfileClientTest
+[INFO] Tests run: 24, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.237 s -- in com.minibrowser.server.m3.client.HttpSessionClientTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 6.057 s -- in com.minibrowser.server.m3.run.DeadlineScannerTest
+[INFO] Tests run: 14, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 31.61 s -- in com.minibrowser.server.m3.run.M3RunEvidenceTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.264 s -- in com.minibrowser.server.m3.run.RejectCountMigrationTest
+[INFO] Tests run: 19, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.778 s -- in com.minibrowser.server.m3.service.ControlServiceTest
+[INFO] Tests run: 253, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Tests run: 26, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+[INFO] Finished at: 2026-12-23T23:09:14+08:00

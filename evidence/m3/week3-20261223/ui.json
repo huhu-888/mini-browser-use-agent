@@ -1,0 +1,69 @@
+{
+  "startedAt": "2026-12-23T15:19:25.253Z",
+  "model": "local scripted decisions",
+  "cases": 5,
+  "ui": {
+    "taskId": "ab67f4d6-ae64-43f5-9259-57312b612dd5",
+    "runId": "34c0f6d7-974d-4e23-8b28-444765a497de",
+    "cases": 5,
+    "liveImage": true,
+    "status": "SUCCEEDED",
+    "screenshots": 3,
+    "replay": "READY",
+    "frames": 11,
+    "observations": [
+      {
+        "action": "navigate",
+        "ok": true,
+        "errorCode": null
+      },
+      {
+        "action": "wait",
+        "ok": true,
+        "errorCode": null
+      },
+      {
+        "action": "extract",
+        "ok": true,
+        "errorCode": null
+      }
+    ],
+    "jumps": [
+      {
+        "seq": 3,
+        "action": "navigate",
+        "displayedFrame": 2,
+        "gapMs": 426
+      },
+      {
+        "seq": 7,
+        "action": "wait",
+        "displayedFrame": 5,
+        "gapMs": 195
+      },
+      {
+        "seq": 11,
+        "action": "extract",
+        "displayedFrame": 9,
+        "gapMs": 35
+      }
+    ],
+    "pendingReplayChecks": 3,
+    "freeGoalCaseRequests": 0,
+    "replayScreenshotSeq": [
+      5,
+      9,
+      13
+    ],
+    "manual": {
+      "taskId": "0eaed7ab-e663-4fcd-9b81-c93bd94097f8",
+      "runId": "0a328344-2070-4859-8c8a-6794a4081277",
+      "status": "SUCCEEDED",
+      "pending": "WAITING_CONFIRM",
+      "confirmationSeq": 9,
+      "approvalScreenshotSeq": 8,
+      "screenshots": 3
+    }
+  },
+  "finishedAt": "2026-12-23T15:20:34.076Z"
+}
