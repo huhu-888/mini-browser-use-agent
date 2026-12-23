@@ -192,51 +192,66 @@ public class ProfileStorageService {
     }
 
     /**
-     * POST /profiles/{profileId}/verify（契约无请求体）。
+     * 验证前读一份 Profile 快照（不做长事务，探测本身会起 M2 会话、耗时较长）。
+     * 返回当前版本、站点、状态与密文对象是否存在，供 {@code ProfileVerifier} 决策。
+     */
+    @Transactional(readOnly = true)
+    public VerifySnapshot snapshotForVerify(String projectId, String profileId) {
+        ProfileEntity p = repo.findById(profileId)
+                .orElseThrow(() -> new ApiException(404, "profile-not-found", "Profile 不存在"));
+        if (!projectId.equals(p.getProjectId())) {
+            throw new ApiException(403, "project-mismatch", "Profile 不属于当前项目");
+        }
+        if (p.isDeleted()) {
+            throw new ApiException(410, "profile-deleted", "Profile 已删除");
+        }
+        byte[] cipher = objectStore.read(objectKey(p.getId(), p.getCurrentVersion()));
+        return new VerifySnapshot(
+                p.getId(), p.getCurrentVersion(), p.getProfileRef(),
+                p.getSite(), p.getStatus(), cipher != null);
+    }
+
+    /**
+     * 把探测结果写回 Profile（契约 POST /profiles/{profileId}/verify）。
      *
-     * <p>当前进程没有 M2 浏览器探测回调，所以用“当前版本密文对象是否可读”作确定性
-     * 探测证据：有密文视为 LOGGED_IN；无密文且仍为 UNVERIFIED 视为 UNKNOWN；其余视为
-     * LOGIN_REQUIRED。真实登录态探测由 M2/M3 的验证会话说到底仍要落到这份密文上。
-     *
-     * <p>TODO(M6-C5): 一期口径只检查密文存在，不等于验证了真实登录态；这会导致
-     * “上传密文即可进入 VALID / run”。待 M2/M3 验证会话落地后接入真实探测结果，
-     * 周报中必须注明该已知缺口，不能当作 C5 验证能力已完整交付。
+     * <p>只在该 Profile 版本仍等于探测时的版本时才写回：探测耗时期间如果用户上传了
+     * 新版本密文，旧探测结果不能代表新版本。UNKNOWN 不改变状态、不刷新
+     * lastVerifiedAt；LOGGED_IN → VALID，LOGIN_REQUIRED → EXPIRED。
      */
     @Transactional
-    public ProfileDtos.VerifyProfileResult verify(String projectId, String profileId) {
-        long started = System.nanoTime();
+    public ProfileDtos.VerifyProfileResult applyVerifyResult(
+            String projectId, String profileId, int probedVersion, String result, long latencyMs) {
         ProfileEntity p = requireOwnedLocked(projectId, profileId);
-        byte[] cipher = objectStore.read(objectKey(p.getId(), p.getCurrentVersion()));
-
-        String result;
-        ProfileStatus newStatus = p.getStatus();
-        if (cipher != null) {
-            if (p.getStatus() == ProfileStatus.EXPIRED || p.getStatus() == ProfileStatus.LOGGED_OUT) {
-                result = "LOGIN_REQUIRED";
-                newStatus = ProfileStatus.EXPIRED;
-            } else {
-                result = "LOGGED_IN";
-                newStatus = ProfileStatus.VALID;
-            }
-        } else if (p.getStatus() == ProfileStatus.UNVERIFIED) {
-            result = "UNKNOWN";
-            newStatus = ProfileStatus.UNVERIFIED;
-        } else {
-            result = "LOGIN_REQUIRED";
-            newStatus = ProfileStatus.EXPIRED;
-        }
-
         Instant now = Instant.now();
-        if (!"UNKNOWN".equals(result)) {
+        String effective = result;
+        ProfileStatus newStatus = p.getStatus();
+        if (p.getCurrentVersion() != probedVersion) {
+            effective = "UNKNOWN";
+        } else if ("LOGGED_IN".equals(result)) {
+            newStatus = ProfileStatus.VALID;
+        } else if ("LOGIN_REQUIRED".equals(result)) {
+            newStatus = ProfileStatus.EXPIRED;
+        } else {
+            effective = "UNKNOWN";
+        }
+        if (!"UNKNOWN".equals(effective)) {
             p.setStatus(newStatus);
             p.setLastVerifiedAt(now);
             p.setUpdatedAt(now);
             repo.save(p);
         }
-        long latencyMs = Math.max(0L, (System.nanoTime() - started) / 1_000_000L);
         return new ProfileDtos.VerifyProfileResult(
-                p.getId(), p.getCurrentVersion(), result, newStatus.name(),
+                p.getId(), p.getCurrentVersion(), effective, p.getStatus().name(),
                 now.toEpochMilli(), latencyMs);
+    }
+
+    public record VerifySnapshot(
+            String profileId,
+            int version,
+            String profileRef,
+            String site,
+            ProfileStatus status,
+            boolean cipherPresent) {
     }
 
     private Issued issueRef(ProfileEntity p, Instant now) {

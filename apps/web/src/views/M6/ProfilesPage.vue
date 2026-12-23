@@ -69,7 +69,7 @@
             <div class="row-actions">
               <el-button link type="primary" @click="openDetail(row)">详情</el-button>
               <el-tooltip
-                content="占位实现：当前仅检查密文是否存在，不代表真实登录态探测"
+                content="创建临时 M2 会话并真实访问站点探测登录态，约 5-15 秒"
                 placement="top"
               >
                 <el-button
@@ -78,7 +78,7 @@
                   :loading="verifyingId === row.profileId"
                   @click="verifyRow(row)"
                 >
-                  {{ row.status === 'VALID' ? '重新验证（占位）' : '验证（占位）' }}
+                  {{ row.status === 'VALID' ? '重新验证' : '验证' }}
                 </el-button>
               </el-tooltip>
               <el-tooltip
@@ -325,7 +325,7 @@ import {
 
 /**
  * Profile 管理页：覆盖 C5 的 list / create / get / delete / storage-ref / load / verify。
- * 其中 verify 当前是占位实现（只检查密文存在），按钮与提示明确标注“占位”。
+ * verify 通过临时 M2 会话真实访问站点探测登录态（同步请求，最长约 12 秒）。
  * redeem 由 M2 worker 直连，observations 由 M3 上报，不在本页提供入口。
  * 当前项目取自 M1 统一会话，请求头由 @/api/client 自动注入。
  */
@@ -498,11 +498,11 @@ async function verifyRow(row: ProfileMeta) {
   if (row.status === 'VALID') {
     try {
       await ElMessageBox.confirm(
-        `Profile「${row.name}」当前为有效状态，确定重新验证（占位）吗？当前仅检查密文是否存在，不代表真实登录态探测。`,
-        '重新验证（占位）',
+        `Profile「${row.name}」当前为有效状态，确定重新验证吗？会创建临时浏览器会话真实访问站点，约 5-15 秒。`,
+        '重新验证',
         {
           type: 'warning',
-          confirmButtonText: '重新验证（占位）',
+          confirmButtonText: '重新验证',
           cancelButtonText: '取消',
         },
       )
@@ -514,7 +514,7 @@ async function verifyRow(row: ProfileMeta) {
   verifyingId.value = row.profileId
   try {
     const result = await verifyProfile(row.profileId)
-    const message = `验证（占位）完成：${VERIFY_RESULT_LABEL[result.result] ?? result.result}，Profile 状态：${statusInfo(result.profileStatus).label}。当前仅检查密文是否存在，不代表真实登录态探测。`
+    const message = `验证完成：${VERIFY_RESULT_LABEL[result.result] ?? result.result}，Profile 状态：${statusInfo(result.profileStatus).label}。`
     ElMessage({
       type: result.result === 'LOGGED_IN' ? 'success' : 'warning',
       message,
