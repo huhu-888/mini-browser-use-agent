@@ -179,7 +179,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { CaseItem, ProfileMeta, RunTaskRequest } from '@contracts/types'
 import { asApiError, isAbortError } from '@/api/m3/http'
@@ -590,17 +590,21 @@ watch(
   () => route.fullPath,
   () => {
     if (submitting.value) return
-    if (casesLoaded.value) {
+    // 自由创建无需请求案例。切换路由时取消在途请求，避免迟到的模板覆盖输入。
+    if (!queryString(route.query.caseId).trim()) {
+      casesSeq += 1
+      casesController?.abort()
+      casesLoading.value = false
+      casesError.value = ''
+      applyQueryToForm()
+    } else if (casesLoaded.value && !casesError.value) {
       applyQueryToForm()
     } else {
       void loadCases(true)
     }
   },
+  { immediate: true },
 )
-
-onMounted(() => {
-  void loadCases(true)
-})
 
 onBeforeUnmount(() => {
   casesSeq += 1

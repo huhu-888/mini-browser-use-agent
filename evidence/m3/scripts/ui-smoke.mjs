@@ -88,10 +88,27 @@ export async function testUi({ base, webPort, account, sample, expectedTitle, go
     assert.equal(run.status, 'SUCCEEDED')
     const replay = await request(path + '/replay')
     assert.equal(replay.replayStatus, 'READY')
-    const { items: frames } = await request('/sessions/' + run.sessionId + '/recording/frames')
     await ui.setViewportSize({ width: 1980, height: 1110 })
+    // 首次查询模拟任务已结束、录像仍在收尾。后续查询必须使用本轮真实清单。
+    let replayChecks = 0
+    const replayPath = '/api' + path + '/replay'
+    if (process.argv.includes('--pending-replay')) {
+      await ui.route('**' + replayPath, async route => {
+        replayChecks++
+        if (replayChecks === 1) {
+          await route.fulfill({ json: { ...replay,
+            recording: { ...replay.recording, status: 'RECORDING', manifestUrl: null } } })
+        } else {
+          await route.continue()
+        }
+      })
+    }
     await ui.getByRole('button', { name: '查看回放' }).click()
     await ui.locator('.event-row').first().waitFor()
+    if (process.argv.includes('--pending-replay')) {
+      assert.ok(replayChecks >= 3, 'M3 应在清单就绪后再进入 M4')
+    }
+    const { items: frames } = await request('/sessions/' + run.sessionId + '/recording/frames')
     const jumps = []
     for (const action of actions) {
       const offset = action.ts - replay.recording.startedAt
@@ -123,8 +140,13 @@ export async function testUi({ base, webPort, account, sample, expectedTitle, go
     await ui.goto('http://127.0.0.1:' + webPort + '/')
     const freeGoal = '打开测试页，确认后提取标题'
     await ui.locator('.hero-panel textarea').fill(freeGoal)
+    let caseRequests = 0
+    const countCases = r => { if (new URL(r.url()).pathname === '/api/cases') caseRequests++ }
+    ui.on('request', countCases)
     await ui.getByRole('button', { name: '用这个目标创建任务' }).click()
     assert.equal(await ui.locator('#m3-create-goal textarea').inputValue(), freeGoal)
+    ui.off('request', countCases)
+    assert.equal(caseRequests, 0)
     await url.fill(sample)
     const manual = ui.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/api/runs'))
     await ui.getByRole('button', { name: '提交任务' }).click()
@@ -159,6 +181,7 @@ export async function testUi({ base, webPort, account, sample, expectedTitle, go
     assert.deepEqual(failedRequests, [])
     return { taskId, runId, cases: 5, liveImage: true, status: run.status, screenshots: 3,
       replay: replay.replayStatus, frames: frames.length, observations, jumps,
+      pendingReplayChecks: replayChecks || undefined, freeGoalCaseRequests: caseRequests,
       replayScreenshotSeq: replayShots.map(shot => shot.seq),
       manual: { taskId: second.taskId, runId: second.runId, status: approved.status,
         pending: pending.status, confirmationSeq: confirm.seq, approvalScreenshotSeq: shot.seq,

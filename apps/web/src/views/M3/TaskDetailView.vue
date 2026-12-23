@@ -8,9 +8,10 @@
           size="small"
           type="primary"
           plain
+          :loading="checkingReplay"
           @click="goReplay"
         >
-          查看回放
+          {{ checkingReplay ? '正在准备回放' : '查看回放' }}
         </el-button>
         <el-button size="small" :loading="refreshing" :disabled="loading" @click="manualRefresh">刷新</el-button>
       </div>
@@ -232,6 +233,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import type { RunArtifact, RunDetail, RunStatus, TaskDetail, TaskEvent } from '@contracts/types'
 import { asApiError, isAbortError } from '@/api/m3/http'
 import { getTask } from '@/api/m3/tasks'
+import { getReplaySummary } from '@/api/m3/runs'
 import { listRunArtifacts } from '@/api/m3/artifacts'
 import { useRunEvents } from '@/composables/m3/useRunEvents'
 import { useFrameStream } from '@/composables/m3/useFrameStream'
@@ -284,14 +286,41 @@ const profileSnapshotText = computed<string>(() => {
   return '未使用 Profile（匿名运行）'
 })
 
-function goReplay(): void {
+const checkingReplay = ref(false)
+let replayController: AbortController | null = null
+
+watch([taskId, runId], () => replayController?.abort())
+
+async function goReplay(): Promise<void> {
+  const tid = taskId.value
   const rid = runId.value
-  if (!taskId.value || !rid) return
-  void router.push({
-    name: 'replay',
-    params: { id: taskId.value },
-    query: { runId: rid },
-  })
+  if (!tid || !rid || checkingReplay.value) return
+  const abort = new AbortController()
+  replayController = abort
+  checkingReplay.value = true
+  try {
+    // run 进入终态后 M2 仍可能在写录像清单。仅等待这一短暂窗口，其余状态由 M4 展示。
+    if (isTerminalStatus(runStatus.value)) {
+      for (let attempt = 0; attempt < 9; attempt++) {
+        const { replayStatus, recording } = await getReplaySummary(rid, abort.signal)
+        if (replayStatus !== 'READY' || recording?.manifestUrl?.trim()) break
+        if (attempt === 8) {
+          ElMessage.info('录像清单尚未就绪，请稍后再试。任务截图可在本页查看。')
+          return
+        }
+        await new Promise(resolve => window.setTimeout(resolve, 500))
+        if (abort.signal.aborted) return
+      }
+    }
+    if (!abort.signal.aborted && tid === taskId.value && rid === runId.value) {
+      await router.push({ name: 'replay', params: { id: tid }, query: { runId: rid } })
+    }
+  } catch (err) {
+    if (!abort.signal.aborted) ElMessage.warning(apiErrorMessage(err, '读取回放状态失败，请稍后重试'))
+  } finally {
+    checkingReplay.value = false
+    replayController = null
+  }
 }
 
 function clearTaskTimer(): void {
@@ -764,6 +793,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   unloading = true
+  replayController?.abort()
   clearTaskTimer()
   clearArtifactsTimer()
   taskSeq += 1
