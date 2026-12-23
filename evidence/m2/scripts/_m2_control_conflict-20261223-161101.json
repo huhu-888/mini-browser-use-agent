@@ -1,0 +1,99 @@
+{
+ "generatedAt": "2026-12-23T16:11:01+0800",
+ "base": "http://localhost:8080/api",
+ "sessionId": "e37fce35-519a-40fb-ba0b-43761b79893c",
+ "concurrency": 4,
+ "rounds": 3,
+ "summary": {
+  "totalRequests": 12,
+  "statusCounts": {
+   "409": 9,
+   "200": 3
+  },
+  "conflictRounds": 0,
+  "noWinnerRounds": 0,
+  "versionDeltaAbnormalRounds": 0,
+  "latencyP50Ms": 28.7,
+  "latencyP95Ms": 68.0,
+  "latencyMaxMs": 68.1
+ },
+ "idempotentCheck": {
+  "holder": "HUMAN",
+  "versionBefore": 3,
+  "status": 200,
+  "versionAfter": 3,
+  "noOpOk": true
+ },
+ "verdict": "PASS",
+ "detail": [
+  {
+   "round": 1,
+   "holderBefore": "AGENT",
+   "versionBefore": 0,
+   "versionAfter": 1,
+   "targetHolder": "HUMAN",
+   "statusCounts": {
+    "409": 3,
+    "200": 1
+   },
+   "winnerVersions": [
+    1
+   ],
+   "latencyMs": [
+    68.1,
+    28.6,
+    68.0,
+    67.8
+   ],
+   "conflict": false,
+   "noWinner": false,
+   "versionDeltaAbnormal": false
+  },
+  {
+   "round": 2,
+   "holderBefore": "HUMAN",
+   "versionBefore": 1,
+   "versionAfter": 2,
+   "targetHolder": "AGENT",
+   "statusCounts": {
+    "200": 1,
+    "409": 3
+   },
+   "winnerVersions": [
+    2
+   ],
+   "latencyMs": [
+    9.4,
+    11.4,
+    10.5,
+    12.7
+   ],
+   "conflict": false,
+   "noWinner": false,
+   "versionDeltaAbnormal": false
+  },
+  {
+   "round": 3,
+   "holderBefore": "AGENT",
+   "versionBefore": 2,
+   "versionAfter": 3,
+   "targetHolder": "HUMAN",
+   "statusCounts": {
+    "409": 3,
+    "200": 1
+   },
+   "winnerVersions": [
+    3
+   ],
+   "latencyMs": [
+    28.8,
+    30.8,
+    26.6,
+    29.7
+   ],
+   "conflict": false,
+   "noWinner": false,
+   "versionDeltaAbnormal": false
+  }
+ ]
+}
