@@ -36,7 +36,7 @@
 | L2 | 回放白板：产物清单为空 | 出门条件第 5 条无法判定 | ① `agent_run_artifact` **0 行**——产物没登记；② 按仓库现有代码，该表**只有读者没有写者**：`QueryService`、`RunFinisher` 只调 `find`，全仓无 `INSERT INTO agent_run_artifact`。注意 `agent_run_event` 已有 600 行，**事件一直在写**，缺口在产物清单 | 由 M3 补产物登记的写入路径，M4 才能对齐时间轴 | M3 | Week 4 前 |
 | L3 | `act` 带版本被 control 打断时是否 409 | C2「冲突直接拒」的两个入口现在都验过了 | ~~未测~~ → **12-24 实测 5/5 通过**，三道路闸均在 `worker.act` 之前拦住，被拒时页面与 `control.version` 都没变 | 无（脚本 `scripts/_m2_act_version_conflict.py` 可复跑） | M2 | **已完成** |
 | L4 | 多副本部署下 CAS 未测 | 当前只有单实例 `docker compose` | CAS 靠数据库行锁（`control_version = control_version + 1`），多副本理论成立但未实测 | 起两副本复跑一次冲突脚本 | M2 | Week 4 |
-| L5 | `browser_session_event` 表 0 行，全仓无写入方、无读取方 | 无功能影响 | M2 早期设计残留，回放与审计已统一走 M3 的 `agent_run_event` | **已做**：`schema.sql` 表头加废弃声明与索引旁注，写明「不要复用这张表、要记事件先看 `agent_run_event`」。未删 DDL（幂等脚本，删了反而不一致），未改任何 Java | M2 | **已完成** |
+| L5 | `browser_session_event` 表 0 行，全仓无写入方、无读取方 | 无功能影响 | M2 早期设计残留，回放与审计已统一走 M3 的 `agent_run_event` | **已做**：`schema.sql` 表头加废弃声明与索引旁注，写明「不要复用这张表、要记事件先看 `agent_run_event`」。用的是 `--` 注释（**不是数据库级 `COMMENT`**，`\d+` 看不到，要看请读 `schema.sql`）。未删 DDL（幂等脚本，删了反而不一致），未改任何 Java。注：`schema.sql` 在**每次启动时都会被执行**（`spring.sql.init.schema-locations`），所以改动已在一个全新库上实跑验证：18 张表 / 58 个索引正常建出 | M2 | **已完成** |
 | L6 | 镜像未打 commit label | 验收证据无法从镜像反查提交，只能靠文件级 git log 推断 | Dockerfile 未写 `org.opencontainers.image.revision` | 构建时注入 commit 号 | M2 | Week 4 |
 | L7 | 延迟数据全部来自本机回环 | P50 12ms 是零网络延迟下的数，不能代表跨机 | 测试脚本与 server 同机 | 跨机复测一次，单列一份数据 | M2 | Week 4 |
 | L8 | 稳定性测试（10 浏览器 × 2 小时）未做 | 出门条件不含，但属 Week 4 演示的前置 | 排期让位给联调 | 独占机器跑一次 | M2 | Week 4 |
