@@ -25,7 +25,7 @@
 | C2 控制权冲突并发实测 | `evidence/m2/control-conflict-20261223.md` + `_m2_control_conflict-20261223-161152.json`（正式数据）+ 脚本 `_m2_control_conflict.py` |
 | P95 测量脚本与对照 | `evidence/m2/scripts/` 下对应脚本与 4 份对照结果 |
 | L3 三道路闸实测 | `evidence/m2/scripts/_m2_act_version_conflict.py` + `_m2_act_version_conflict-20261224-111920.json`（5/5 通过，会话 `05ff2e7c`） |
-| L5 死表标注 | `apps/server/src/main/resources/db/schema.sql` 中 `browser_session_event` 表头加废弃声明，未改任何 Java、未动 DDL 结构 |
+| L5 死表结论 | 全仓 grep 确认 `browser_session_event` 只有 DDL、0 条 Java 引用，判定为死表；**本周不动 `schema.sql`**（曾加注释后又撤回，见 L5 行）。撤回后该文件与 `origin/main` 逐字节一致 |
 | 联调分工表 | 已写入飞书文档，含总表 + 按人速查 |
 
 ## 三、遗留问题清单
@@ -36,7 +36,7 @@
 | L2 | 回放白板：产物清单为空 | 出门条件第 5 条无法判定 | ① `agent_run_artifact` **0 行**——产物没登记；② 按仓库现有代码，该表**只有读者没有写者**：`QueryService`、`RunFinisher` 只调 `find`，全仓无 `INSERT INTO agent_run_artifact`。注意 `agent_run_event` 已有 600 行，**事件一直在写**，缺口在产物清单 | 由 M3 补产物登记的写入路径，M4 才能对齐时间轴 | M3 | Week 4 前 |
 | L3 | `act` 带版本被 control 打断时是否 409 | C2「冲突直接拒」的两个入口现在都验过了 | ~~未测~~ → **12-24 实测 5/5 通过**，三道路闸均在 `worker.act` 之前拦住，被拒时页面与 `control.version` 都没变 | 无（脚本 `scripts/_m2_act_version_conflict.py` 可复跑） | M2 | **已完成** |
 | L4 | 多副本部署下 CAS 未测 | 当前只有单实例 `docker compose` | CAS 靠数据库行锁（`control_version = control_version + 1`），多副本理论成立但未实测 | 起两副本复跑一次冲突脚本 | M2 | Week 4 |
-| L5 | `browser_session_event` 表 0 行，全仓无写入方、无读取方 | 无功能影响 | M2 早期设计残留，回放与审计已统一走 M3 的 `agent_run_event` | **已做**：`schema.sql` 表头加废弃声明与索引旁注，写明「不要复用这张表、要记事件先看 `agent_run_event`」。用的是 `--` 注释（**不是数据库级 `COMMENT`**，`\d+` 看不到，要看请读 `schema.sql`）。未删 DDL（幂等脚本，删了反而不一致），未改任何 Java。注：`schema.sql` 在**每次启动时都会被执行**（`spring.sql.init.schema-locations`），所以改动已在一个全新库上实跑验证：18 张表 / 58 个索引正常建出 | M2 | **已完成** |
+| L5 | `browser_session_event` 表 0 行，全仓无写入方、无读取方 | 无功能影响 | M2 早期设计残留，回放与审计已统一走 M3 的 `agent_run_event` | **决定：不补数据，也不此时改注释**。原本在 `schema.sql` 表头加过废弃声明（已实测 18 表 58 索引可正常建出），**已于 12-24 撤回**，理由：`schema.sql` 是六人共写且每次启动都执行的文件，本周剩余三天收益（防人误用一张空表）小于风险；Week 4 还要为 M3 补产物登记表、M6 可能加字段，那时一并改，冲突成本最低。撤回后该文件与 `origin/main` 逐字节一致 | M2 | **撤回，改到 Week 4** |
 | L6 | 镜像未打 commit label | 验收证据无法从镜像反查提交，只能靠文件级 git log 推断 | Dockerfile 未写 `org.opencontainers.image.revision` | 构建时注入 commit 号 | M2 | Week 4 |
 | L7 | 延迟数据全部来自本机回环 | P50 12ms 是零网络延迟下的数，不能代表跨机 | 测试脚本与 server 同机 | 跨机复测一次，单列一份数据 | M2 | Week 4 |
 | L8 | 稳定性测试（10 浏览器 × 2 小时）未做 | 出门条件不含，但属 Week 4 演示的前置 | 排期让位给联调 | 独占机器跑一次 | M2 | Week 4 |
