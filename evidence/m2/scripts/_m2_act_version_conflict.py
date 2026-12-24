@@ -11,15 +11,21 @@ M3 在途的 act 撞上「控制权被抢走」时，服务端是明确拒绝，
     508 行  observationId 不是最新 -> 409 observation-stale
     537 行  worker.act(...)        <- 到这一行才真的动页面
 
-**三道路闸全在 worker.act 之前**，所以任何 409 都必须满足两个「没动过」：
-`current_url` 没变、`control.version` 没变。这两个就是本脚本的硬断言。
+**三道路闸全在 worker.act 之前**，所以任何 409 都必须满足「页面真的没动」。
 
-为什么不用「返回码对」当唯一判据
-------------------------------
-返回码对、但动作已经发到页面上，是这类测试最典型的假阳性：日志写着 409，
-浏览器上那一下已经点下去了。act 成功时服务端会写 `current_url`
-（`repo.updateCurrentUrl`，只在执行之后），所以拿它当基线是有效的——
-不是摆设，真执行了就会变。
+判据为什么是 observation.url，不是 session.currentUrl
+----------------------------------------------------
+一开始想拿 `GET /sessions/{id}` 的 `currentUrl` 当基线，**这条路是错的**：
+契约的 `SessionResponse` 里根本没有 `currentUrl` 这个字段（它只出现在列表接口的
+`SessionListItem` 上）。所以「详情里的 currentUrl 没变」永远是 None == None，
+断言恒真、测了等于没测——2026-12-24 本机实跑时被脚本自己的前置检查拦下过一次。
+
+现在用 `GET /sessions/{id}/observation` 的 `url`：它取自 worker 抓帧时页面的真实地址
+（`PageAction.safeUrl`），导航成功就会变，能直接看出「页面动没动」。
+库里的 `current_url` 也确实是 act 之后才写的（实测：act 前查库为空、act 后变成
+https://example.com/），只是详情接口不吐它——要查它得走列表接口。
+
+另一个硬断言是 `control.version` 没变：被拒的 act 不该推进版本，推进了说明中途执行过。
 
 五个用例
 --------
@@ -31,10 +37,12 @@ C  holder=AGENT + 旧版本（往返后）     -> 409 session-version-conflict
    注意 /control 同 holder 重复请求是 no-op、不递增版本，所以「holder 还是 AGENT
    但版本是旧的」只能靠 HUMAN -> AGENT 往返造出来，这也正是真实场景：
    M3 拿了版本 v 去 act，中途用户在页面上接管又还回来，版本已经 +2 了。
-D  holder=AGENT + 当前版本 + 最新帧    -> 200 且 ok=true（对照组）
+D  holder=AGENT + 当前版本 + 最新帧    -> 200 且 ok=true，页面真跳到 example.org
    没有 D，A~C 全部 409 也可能只是「这个会话根本动不了」。
 E  holder=AGENT + 当前版本 + 用过的帧  -> 409 observation-stale
    D 成功后那一帧立即作废（契约原文），再拿同一个 id 必须被拒。
+   E 前面**故意不再 observe**：插一次观察，最近帧就换成新的，报错虽然还是
+   observation-stale，但测的就不再是「刚被 act 作废」这条路径了。
 
 跑法
 ----
@@ -42,7 +50,7 @@ E  holder=AGENT + 当前版本 + 用过的帧  -> 409 observation-stale
     export M2_EMAIL=... M2_PASSWORD=... M2_PROJECT_ID=...
     python evidence/m2/scripts/_m2_act_version_conflict.py
 
-退出码：0 全部通过 / 1 有断言失败 / 2 环境不通没跑起来（不算通过）
+退出码：0 全部通过 / 1 断言失败或测试前提被破坏 / 2 环境不通没跑起来（**不算通过**）
 """
 
 from __future__ import annotations
@@ -60,7 +68,7 @@ PID = os.environ.get("M2_PROJECT_ID", "")
 EMAIL = os.environ.get("M2_EMAIL", "")
 PASSWORD = os.environ.get("M2_PASSWORD", "")
 
-# 基线页与「想去的页」必须不同：一样的话，即使动作偷偷执行了，current_url 也不变，
+# 基线页与「想去的页」必须不同：一样的话，即使动作偷偷执行了，url 也不变，
 # 断言就永远为真——这正是要避免的那种「测了等于没测」。
 URL_BASE = "https://example.com/"
 URL_PROBE = "https://example.org/"
@@ -83,7 +91,7 @@ class Result:
         return [c for c in self.cases if not c["passed"]]
 
 
-def bail(msg: str, code: int = 2) -> "NoReturn":  # noqa: F821
+def bail(msg: str, code: int = 2):
     """退出码要能区分「没测到」和「测出来有问题」，两者都不能当通过。
 
     2 = 环境不通（缺变量、连不上、READY 超时）——**没测到不等于通过**，别让 CI 当绿的
@@ -163,21 +171,22 @@ def main() -> int:
     else:
         bail("会话 %s 在 %ds 内没到 READY（最后 status=%s），测试前提不成立"
              % (sid, READY_DEADLINE_S, session.get("status")))
-    print("READY，holder=%s version=%s"
-          % ((session.get("control") or {}).get("holder"), (session.get("control") or {}).get("version")))
+    ctl = session.get("control") or {}
+    print("READY，holder=%s version=%s" % (ctl.get("holder"), ctl.get("version")))
 
-    def observe() -> str:
+    def observe():
+        """返回 (observationId, 页面真实地址)。地址取不到就判不了「页面动没动」，直接停。"""
         st, b = call("GET", "/sessions/%s/observation" % sid, None, token)
         if st != 200 or not b.get("observationId"):
             bail("取 observation 失败：HTTP %s %s" % (st, b))
-        return b["observationId"]
+        return b["observationId"], (b.get("url") or "")
 
-    def state() -> tuple[str, str, int]:
+    def control():
         st, b = call("GET", "/sessions/" + sid, None, token)
         if st != 200:
             bail("读会话失败：HTTP %s %s" % (st, b))
         c = b.get("control") or {}
-        return b.get("currentUrl") or "", c.get("holder") or "", int(c.get("version") or 0)
+        return c.get("holder") or "", int(c.get("version") or 0)
 
     def transfer(holder: str, expected: int, reason: str) -> int:
         st, b = call("POST", "/sessions/%s/control" % sid,
@@ -186,107 +195,110 @@ def main() -> int:
             bail("转控制权到 %s(expected=%d) 失败：HTTP %s %s" % (holder, expected, st, b))
         return int((b.get("version") if isinstance(b, dict) else 0) or 0)
 
-    def act(action_payload: dict, expected_version: int, obs: str):
-        payload = {"action": "navigate", "url": URL_PROBE,
-                   "expectedVersion": expected_version, "observationId": obs}
-        payload.update(action_payload)
-        return call("POST", "/sessions/%s/act" % sid, payload, token)
+    def act(expected_version: int, obs: str, url: str = URL_PROBE):
+        return call("POST", "/sessions/%s/act" % sid,
+                    {"action": "navigate", "url": url,
+                     "expectedVersion": expected_version, "observationId": obs}, token)
 
-    # ---- 建立基线：先成功导航一次，把 current_url 钉在 URL_BASE -------------
-    obs0 = observe()
-    _url0, _holder0, v0 = state()
-    st, b = act({"url": URL_BASE}, v0, obs0)
+    # ---- 建立基线：先成功导航一次，把页面钉在 URL_BASE ----------------------
+    obs0, _u0 = observe()
+    _h, v0 = control()
+    st, b = act(v0, obs0, URL_BASE)
     if st != 200 or not b.get("ok"):
         bail("基线导航失败：HTTP %s %s（基线建不起来，后面的「没变」就没有意义）" % (st, b), code=1)
-    base_url, holder, ver = state()
-    print("基线 current_url = %s，holder=%s version=%d" % (base_url, holder, ver))
-    if "example.com" not in base_url:
-        bail("基线 current_url 里没有 example.com（实际 %r），说明 current_url 不随 act 更新，"
-             "本脚本的「没动过」断言失效，需要换判据" % base_url, code=1)
-
-    # 基线必须和探测目标不同，否则「没变」= 永远为真
-    assert URL_BASE.rstrip("/") != URL_PROBE.rstrip("/")
+    if URL_BASE.rstrip("/") not in (b.get("url") or ""):
+        bail("基线 act 返回的 url 是 %r，不是 %s——act 没真正导航，测试前提不成立"
+             % (b.get("url"), URL_BASE), code=1)
+    expect_url = URL_BASE
+    print("基线已建立：页面停在 %s" % expect_url)
 
     # ---- A: holder=HUMAN + 当前版本 + 最新帧 ------------------------------
-    _u, h, v = state()
+    _h, v = control()
     v_after_human = transfer("HUMAN", v, "user_takeover")
-    obsA = observe()
-    url_before, _, ver_before = state()
-    st, b = act({}, v_after_human, obsA)
-    url_after, _, ver_after = state()
-    out.add("A holder=HUMAN 当前版本",
-            st == 409 and err_code(b).endswith("session-state-conflict")
-            and url_after == url_before and ver_after == ver_before,
-            "HTTP %s code=%s；current_url %s；version %d->%d"
-            % (st, err_code(b), "未变" if url_after == url_before else "变了(%s)" % url_after,
+    obsA, _u = observe()
+    _h2, ver_before = control()
+    st, b = act(v_after_human, obsA)
+    _h3, ver_after = control()
+    _obs, url_after = observe()
+    out.add("A holder=HUMAN 当前版本 -> state-conflict",
+            st == 409 and err_code(b) == "session-state-conflict"
+            and url_after == expect_url and ver_after == ver_before,
+            "HTTP %s code=%s；页面 %s；version %d->%d"
+            % (st, err_code(b),
+               "没动（仍 %s）" % url_after if url_after == expect_url else "动了 -> %s" % url_after,
                ver_before, ver_after),
             http=st, code=err_code(b), detail_text=b.get("detail"))
 
     # ---- B: holder=HUMAN + 旧版本（顺序证明） -----------------------------
-    obsB = observe()
-    url_before, _, ver_before = state()
-    st, b = act({}, ver, obsB)  # ver 是 HUMAN 接管之前那个值，必然过期
-    url_after, _, ver_after = state()
+    obsB, _u = observe()
+    _h2, ver_before = control()
+    st, b = act(v, obsB)  # v 是 HUMAN 接管之前那个值，必然过期
+    _h3, ver_after = control()
+    _obs, url_after = observe()
     out.add("B holder=HUMAN 旧版本 -> 仍是 state-conflict",
-            st == 409 and err_code(b).endswith("session-state-conflict")
-            and url_after == url_before and ver_after == ver_before,
-            "HTTP %s code=%s（若为 session-version-conflict 则 holder 检查并不在版本之前）；"
-            "current_url %s；version %d->%d"
-            % (st, err_code(b), "未变" if url_after == url_before else "变了(%s)" % url_after,
+            st == 409 and err_code(b) == "session-state-conflict"
+            and url_after == expect_url and ver_after == ver_before,
+            "HTTP %s code=%s%s；页面 %s；version %d->%d"
+            % (st, err_code(b),
+               "" if err_code(b) == "session-state-conflict" else "（顺序有问题！）",
+               "没动" if url_after == expect_url else "动了 -> %s" % url_after,
                ver_before, ver_after),
             http=st, code=err_code(b), detail_text=b.get("detail"))
 
     # ---- C: holder 还给 AGENT，但 act 带着往返前的旧版本 ------------------
-    _u, _h, v_now = state()
+    _h, v_now = control()
     v_after_agent = transfer("AGENT", v_now, "agent_handover")
-    obsC = observe()
-    url_before, _, ver_before = state()
-    st, b = act({}, ver, obsC)  # 旧版本：往返前的那个
-    url_after, _, ver_after = state()
+    obsC, _u = observe()
+    _h2, ver_before = control()
+    st, b = act(v, obsC)  # 旧版本：往返前的那个
+    _h3, ver_after = control()
+    _obs, url_after = observe()
     out.add("C holder=AGENT 旧版本 -> version-conflict",
-            st == 409 and err_code(b).endswith("session-version-conflict")
-            and url_after == url_before and ver_after == ver_before,
-            "HTTP %s code=%s；current_url %s；version %d->%d（往返后应为 %d）"
-            % (st, err_code(b), "未变" if url_after == url_before else "变了(%s)" % url_after,
+            st == 409 and err_code(b) == "session-version-conflict"
+            and url_after == expect_url and ver_after == ver_before,
+            "HTTP %s code=%s；页面 %s；version %d->%d（往返后应为 %d）"
+            % (st, err_code(b),
+               "没动" if url_after == expect_url else "动了 -> %s" % url_after,
                ver_before, ver_after, v_after_agent),
             http=st, code=err_code(b), detail_text=b.get("detail"))
 
     # ---- D: 对照组，正常路径必须真的能成 ---------------------------------
-    _u, _h, v_now = state()
-    obsD = observe()
-    st, b = act({}, v_now, obsD)
-    url_after, _, ver_after = state()
-    out.add("D holder=AGENT 当前版本 -> 200 ok=true",
-            st == 200 and bool(b.get("ok")) and "example.org" in (url_after or ""),
-            "HTTP %s ok=%s；current_url 变为 %s"
-            % (st, b.get("ok"), url_after),
-            http=st, code=err_code(b),
-            act_error=(b.get("error") or {}).get("code") if isinstance(b.get("error"), dict) else None)
+    _h, v_now = control()
+    obsD, _u = observe()
+    st, b = act(v_now, obsD)
+    ok_d = (st == 200 and bool(b.get("ok")) and URL_PROBE.rstrip("/") in (b.get("url") or ""))
+    if ok_d:
+        expect_url = URL_PROBE   # 页面确实跳了，后续「没动」的基线跟着更新
+    out.add("D holder=AGENT 当前版本 -> 200 ok=true 且页面真跳",
+            ok_d, "HTTP %s ok=%s url=%s" % (st, b.get("ok"), b.get("url")),
+            http=st, act_error=(b.get("error") or {}).get("code")
+            if isinstance(b.get("error"), dict) else None)
 
-    # ---- E: 同一帧再用一次 -> observation-stale --------------------------
-    url_before, _, ver_before = state()
-    st, b = act({}, v_now, obsD)  # obsD 已被 D 作废
-    url_after, _, ver_after = state()
-    out.add("E 复用已作废的 observationId -> observation-stale",
-            st == 409 and err_code(b).endswith("observation-stale")
-            and url_after == url_before and ver_after == ver_before,
-            "HTTP %s code=%s；current_url %s；version %d->%d"
-            % (st, err_code(b), "未变" if url_after == url_before else "变了(%s)" % url_after,
+    # ---- E: 拿着 D 刚用掉的帧再来一次 -> observation-stale ----------------
+    # 刻意不在 D 和 E 之间 observe：插一次观察，最近帧就换了，测的就不是「刚被作废」这条路径。
+    _h, ver_before = control()
+    st, b = act(v_now, obsD)
+    _h2, ver_after = control()
+    _obs, url_after = observe()
+    out.add("E 复用 D 用过的帧 -> observation-stale",
+            st == 409 and err_code(b) == "observation-stale"
+            and url_after == expect_url and ver_after == ver_before,
+            "HTTP %s code=%s；页面 %s；version %d->%d"
+            % (st, err_code(b),
+               "没动" if url_after == expect_url else "动了 -> %s" % url_after,
                ver_before, ver_after),
             http=st, code=err_code(b), detail_text=b.get("detail"))
 
     # ---- 收尾：停会话，别把浏览器挂着 ------------------------------------
-    try:
-        call("POST", "/sessions/%s/stop" % sid, None, token, timeout=60)
-    except SystemExit:
-        pass
+    call("POST", "/sessions/%s/stop" % sid, None, token, timeout=60)
 
     # ---- 汇总 -------------------------------------------------------------
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     record = {
         "generatedAt": datetime.now(timezone.utc).astimezone().isoformat(),
         "base": BASE, "sessionId": sid,
-        "baselineUrl": base_url,
+        "judge": "GET /sessions/{id}/observation 的 url（页面真实地址）",
+        "baselineUrl": URL_BASE, "probeUrl": URL_PROBE,
         "cases": out.cases,
         "passed": len(out.cases) - len(out.failed),
         "total": len(out.cases),

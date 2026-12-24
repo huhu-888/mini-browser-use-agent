@@ -1,6 +1,6 @@
 # Week 3 联调结果与遗留问题清单（M2 侧）
 
-- 日期：2026-12-23 初稿；2026-12-24 补入 M3 当日汇报与采信结论，并补 L3 脚本、L5 表注释
+- 日期：2026-12-23 初稿；2026-12-24 补入 M3 当日汇报与采信结论、L5 表注释，并完成 L3 实跑（5/5 通过）
 - 口径：以飞书契约文档 rev 24 为准，Week 3 = 12.21–12.27
 - 范围：本清单只对 M2 负责的部分下结论；他人模块的结论一律写「未收到」，不代填
 
@@ -12,7 +12,7 @@
 |---|---|---|---|---|
 | 1 | 主链 3 步首次跑通 | 各模块自测报告已出，尚无一份统一的「3 步连贯跑通」结论 | **待汇总** | 需组长收各模块结论后统一判定 |
 | 2 | 接管切换 ≤2s | M3 于 12-24 报单次 448ms；此前一批 24 次实测为 18 次成功、P50 696ms / P95 1335ms / 最大 1547ms，其中 6 次等满 `PARK_TIMEOUT_MS=3000` 被杀 | **未达标（待重跑）** | 单值不能代表一批。按 ≤2s 口径，那 6 次属「没做到」不是「超时」。见 L1 |
-| 3 | 控制权冲突 0 次 | 已实测 | **PASS** | 16 并发 × 20 轮 = 320 请求，冲突轮次 0；见 `control-conflict-20261223.md` |
+| 3 | 控制权冲突 0 次 | 已实测，两个入口都覆盖 | **PASS** | ① `/control` 入口：16 并发 × 20 轮 = 320 请求，冲突轮次 0，见 `control-conflict-20261223.md`；② `/act` 入口：12-24 补测 5/5 通过，被抢控制权/旧版本/过期帧三类在途请求全部 409 且页面未被操作，见 L3 |
 | 4 | Profile 复用成功 | 未收到结论 | **待汇总** | C5（`M6 → M2/M3`，Profile 只传引用）由 M6 提供，M2 侧未收到联调结果 |
 | 5 | 回放时间轴误差 ≤1s | 未收到结论；M3 于 12-24 报「落帧及回放正常」 | **无法判定** | 受 L2 阻塞：`agent_run_artifact` 在仓库代码中无写入方（仅 `QueryService`、`RunFinisher` 读取），「落帧」所指对象待 M3 明确 |
 
@@ -24,7 +24,7 @@
 |---|---|
 | C2 控制权冲突并发实测 | `evidence/m2/control-conflict-20261223.md` + `_m2_control_conflict-20261223-161152.json`（正式数据）+ 脚本 `_m2_control_conflict.py` |
 | P95 测量脚本与对照 | `evidence/m2/scripts/` 下对应脚本与 4 份对照结果 |
-| L3 三道路闸脚本 | `evidence/m2/scripts/_m2_act_version_conflict.py`（5 个用例，覆盖 `act` 的 holder / 版本 / 帧三道闸；**已就绪未跑**，原因见下） |
+| L3 三道路闸实测 | `evidence/m2/scripts/_m2_act_version_conflict.py` + `_m2_act_version_conflict-20261224-111920.json`（5/5 通过，会话 `05ff2e7c`） |
 | L5 死表标注 | `apps/server/src/main/resources/db/schema.sql` 中 `browser_session_event` 表头加废弃声明，未改任何 Java、未动 DDL 结构 |
 | 联调分工表 | 已写入飞书文档，含总表 + 按人速查 |
 
@@ -34,7 +34,7 @@
 |---|---|---|---|---|---|---|
 | L1 | 接管切换 ≤2s 未达标 | 出门条件第 2 条无法判 PASS | ① 需人机同场：Agent 正在 act、同时人点接管，M2 侧只能造单侧请求；② M3 12-24 报的 448ms 是单值，未附全样本分布 | 约 M3 起一个可控 Run，两边掐表重跑，给出全样本 P50/P95/最大/失败数 | M2 + M3 | Week 4 |
 | L2 | 回放白板：产物清单为空 | 出门条件第 5 条无法判定 | ① `agent_run_artifact` **0 行**——产物没登记；② 按仓库现有代码，该表**只有读者没有写者**：`QueryService`、`RunFinisher` 只调 `find`，全仓无 `INSERT INTO agent_run_artifact`。注意 `agent_run_event` 已有 600 行，**事件一直在写**，缺口在产物清单 | 由 M3 补产物登记的写入路径，M4 才能对齐时间轴 | M3 | Week 4 前 |
-| L3 | `act` 带版本被 control 打断时是否 409，未测 | C2「冲突直接拒」只在 `/control` 入口验证过，另一个入口是空白 | 未测：脚本已就绪，但本机 Docker daemon 未起、Postgres/worker 不可用，**没跑起来**。读码确认三道路闸（490/498/508 行）全在 `worker.act`（537 行）之前，预期 A~E 五例均如脚本断言，但那是读码结论不是实测 | 起服务后执行 `evidence/m2/scripts/_m2_act_version_conflict.py`（详见下方 L3 说明） | M2 | **脚本已完成，待跑** |
+| L3 | `act` 带版本被 control 打断时是否 409 | C2「冲突直接拒」的两个入口现在都验过了 | ~~未测~~ → **12-24 实测 5/5 通过**，三道路闸均在 `worker.act` 之前拦住，被拒时页面与 `control.version` 都没变 | 无（脚本 `scripts/_m2_act_version_conflict.py` 可复跑） | M2 | **已完成** |
 | L4 | 多副本部署下 CAS 未测 | 当前只有单实例 `docker compose` | CAS 靠数据库行锁（`control_version = control_version + 1`），多副本理论成立但未实测 | 起两副本复跑一次冲突脚本 | M2 | Week 4 |
 | L5 | `browser_session_event` 表 0 行，全仓无写入方、无读取方 | 无功能影响 | M2 早期设计残留，回放与审计已统一走 M3 的 `agent_run_event` | **已做**：`schema.sql` 表头加废弃声明与索引旁注，写明「不要复用这张表、要记事件先看 `agent_run_event`」。未删 DDL（幂等脚本，删了反而不一致），未改任何 Java | M2 | **已完成** |
 | L6 | 镜像未打 commit label | 验收证据无法从镜像反查提交，只能靠文件级 git log 推断 | Dockerfile 未写 `org.opencontainers.image.revision` | 构建时注入 commit 号 | M2 | Week 4 |
@@ -44,30 +44,33 @@
 | L10 | `code/evidence/m3/m3-e2e-rerun-main-20261220.md` **第 50 行**含**明文密码**（`password` 字段为真实口令，非占位符） | 凭据泄露；仓库是 Public | 报告直接粘贴了连接串 | 改为读环境变量，历史提交如需处理另行评估 | M3 报告作者 | 本周 |
 | L11 | M4 回放、M6 Profile 的联调结论尚未汇总归档 | 组长要交的「独立模块自测结论」缺两块 | 各模块自测完未交结论 | 各模块交一份结论，组长汇总 | 各模块负责人 | 本周内 |
 
-### L3 脚本覆盖什么（`scripts/_m2_act_version_conflict.py`，已就绪待跑）
+### L3 实测结果（`scripts/_m2_act_version_conflict.py`，2026-12-24 已跑）
 
 要回答的是：**M3 在途的 act 撞上控制权被抢走时，是明确拒绝，还是"点了一半再报错"。**
 
-读 `SessionService.act` 得到的顺序是 490 行查 holder → 498 行查 `expectedVersion` → 508 行查 `observationId` → **537 行才调 `worker.act`**。三道路闸全在动页面之前，所以脚本的硬断言不是"返回 409"，而是**每次 409 时 `current_url` 和 `control.version` 都没有变**——返回码对、页面已经动过，是这类测试最典型的假阳性。
+读 `SessionService.act` 得到的顺序是 490 行查 holder → 498 行查 `expectedVersion` → 508 行查 `observationId` → **537 行才调 `worker.act`**。三道路闸全在动页面之前，所以脚本的硬断言不是"返回 409"，而是**每次 409 时页面地址和 `control.version` 都没有变**——返回码对、页面已经动过，是这类测试最典型的假阳性。
 
-| 用例 | 构造 | 期望 | 它证明什么 |
+**实测结论：5/5 通过，三条闸都在碰页面之前拦住了。** 会话 `05ff2e7c-bd60-4240-b081-1fa30c8e08ce`，结果文件 `scripts/_m2_act_version_conflict-20261224-111920.json`。
+
+| 用例 | 构造 | 实测 | 它证明什么 |
 |---|---|---|---|
-| A | holder=HUMAN + 当前版本 + 最新帧 | 409 `session-state-conflict` | 人接管后，agent 的动作被拒 |
-| B | holder=HUMAN + **旧**版本 | 仍是 409 `session-state-conflict` | **顺序证明**：若先比版本，这里会返 `session-version-conflict` |
-| C | 往返回 AGENT + **旧**版本 | 409 `session-version-conflict` | 版本过期的在途请求被拒，即使 holder 已经还给它 |
-| D | AGENT + 当前版本 + 最新帧 | 200 且 `ok=true`，`current_url` 变成目标页 | 对照组：没有 D，A~C 全 409 也可能只是"这会话根本动不了" |
-| E | 同上但复用 D 用过的帧 | 409 `observation-stale` | 契约"act 后该 ID 即失效"确实生效 |
+| A | holder=HUMAN + 当前版本 | 409 `session-state-conflict`，页面仍 `example.com`，version 1→1 | 人接管后，agent 的动作被拒 |
+| B | holder=HUMAN + **旧**版本 | 仍是 409 `session-state-conflict`，页面没动，version 1→1 | **顺序证明**：若先比版本，这里会返 `session-version-conflict`。实测返的是 state-conflict，说明 holder 检查确实在前 |
+| C | 往返回 AGENT + **旧**版本 | 409 `session-version-conflict`，页面没动，version 2→2 | 版本过期的在途请求被拒，即使 holder 已经还给它 |
+| D | AGENT + 当前版本 + 最新帧 | 200 `ok=true`，`url=https://example.org/` | 对照组：没有 D，A~C 全 409 也可能只是"这会话根本动不了" |
+| E | 复用 D 用过的帧 | 409 `observation-stale`，页面没动，version 2→2 | 契约"act 后该 ID 即失效"确实生效 |
 
-两个实现上的坑，写进脚本注释了，避免以后有人照着错误的方式改：
+交叉核对：跑完后查库，该会话最终 `current_url=https://example.org/`、`control_version=2`、`holder=AGENT`，与"基线→A拒→B拒→C往返到 2→D跳转→E拒"这条线完全一致。
 
-1. **C 用例不能靠重复 `/control` 造。** 同 holder 的重复请求是 no-op、不递增版本，所以"holder 还是 AGENT 但版本是旧的"只能用 HUMAN → AGENT 往返造出来。这恰好也是真实场景：M3 拿着版本 v 去 act，中途用户接管又还回来，版本已经 +2。
-2. **基线页与探测页必须是不同 URL**（`example.com` → `example.org`）。一样的话，即使动作偷偷执行了 `current_url` 也不变，断言永远为真，等于没测。脚本启动时会检查基线里确实有 `example.com`，否则直接退出而不是给一个通过。
+三个实现上的坑，写进脚本注释了，避免以后有人照着错误的方式改：
 
-**没跑的原因**：本机 Docker daemon 未启动（`npipe:////./pipe/dockerDesktopLinuxEngine` 连不上），8080 探活返回 `000`，Postgres 与 browser-worker 都不可用。脚本已过语法检查，服务起来后直接可执行，不需要任何人配合。
+1. **判据不能用 `GET /sessions/{id}` 的 `currentUrl`。** 契约的 `SessionResponse` 里根本没有这个字段（它只在列表接口的 `SessionListItem` 上）。第一次实跑就撞了：act 明明成功、库里 `current_url` 也确实写成了 `https://example.com/`，但详情接口返回 `None`，于是"没变"变成 `None == None`，断言恒真。**这是脚本自己的前置检查拦下来的**，不是服务的问题。现在判据改成 `GET /sessions/{id}/observation` 的 `url`——取自 worker 抓帧时页面的真实地址（`PageAction.safeUrl`），导航成功就会变。
+2. **C 用例不能靠重复 `/control` 造。** 同 holder 的重复请求是 no-op、不递增版本，所以"holder 还是 AGENT 但版本是旧的"只能用 HUMAN → AGENT 往返造出来。这恰好也是真实场景：M3 拿着版本 v 去 act，中途用户接管又还回来，版本已经 +2。
+3. **基线页与探测页必须是不同 URL**（`example.com` → `example.org`）。一样的话，即使动作偷偷执行了地址也不变，断言永远为真。
 
-**已做过的自测（只验脚本接线，不是 M2 的证据）**：对着一个按同一道闸顺序写的假服务跑，5/5 通过；再把假服务的闸顺序故意改错（版本检查提到 holder 之前），B 用例立刻 FAIL、退出码 1。这一步只说明「断言写得有牙齿、路径与字段接对了」，**不构成对 M2 实现的任何结论**——假服务产出的结果文件已删除，避免日后被误读成实测数据。
+退出码约定：`2` = 环境不通没测到（缺变量、连不上、READY 超时），`1` = 前提被破坏或断言失败。**「没测到」不产出通过**，这条写死在脚本里，避免 CI 把没跑起来当绿。
 
-两个退出码的约定：`2` = 环境不通没测到（缺变量、连不上、READY 超时），`1` = 前提被破坏或断言失败。**「没测到」不产出通过**，这条写死在脚本里，避免 CI 把没跑起来当绿。
+复跑方法：先起 `docker compose up -d`，注册一个测试账号并建项目（`POST /auth/register` → `POST /auth/login` → `POST /projects` 拿 `id`），然后按脚本头部的三行环境变量跑。脚本会自己建会话、跑完停掉。
 
 ## 四、M3 于 12-24 的汇报及采信情况
 
