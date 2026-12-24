@@ -22,6 +22,9 @@ public record WorkerObservation(String url,
                                 int nodeTotal,
                                 boolean truncated,
                                 List<Node> nodes,
+                                String visibleText,
+                                boolean textTruncated,
+                                int textLength,
                                 Shot screenshot) {
 
     public record Viewport(int width, int height) {
@@ -51,6 +54,7 @@ public record WorkerObservation(String url,
                            Base64.getEncoder().encodeToString(snap.jpeg()));
         return new WorkerObservation(p.url(), p.title(),
                 new Viewport(p.viewportWidth(), p.viewportHeight()),
-                p.nodeTotal(), p.truncated(), nodes, shot);
+                p.nodeTotal(), p.truncated(), nodes,
+                p.visibleText(), p.textTruncated(), p.textLength(), shot);
     }
 }

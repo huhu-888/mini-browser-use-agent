@@ -37,15 +37,43 @@ public final class PageProbe {
      */
     public static final int MAX_NODES = 300;
 
+    /**
+     * 一次观察最多交回多少字符的页面可见文本。
+     *
+     * <p>**为什么要这个字段**：节点表只描述"能点什么"，不描述"页面上写着什么"。
+     * 2026-12-24 实测：让 agent 抄一句 example.com 的正文，它八步里拿到的 prompt 稳定在
+     * 700~930 token、一步没长，最后 LIMIT_STEPS——因为答案根本不在任何节点上。
+     * 没有这段文本，一切"读取/抽取/汇总"类任务都不可能完成，与站点无关。
+     *
+     * <p>**为什么是 10000**：M3 侧 {@code ObservationFormatter.MAX_CHARS} 是 12000，
+     * 整条 user 消息上限 24000。给 10000 是为了让"文本 + 节点表"能同时进一条 prompt
+     * 而不挤掉节点——节点决定"怎么动"，文本决定"读到了什么"，两边都不能饿死。
+     *
+     * <p>**为什么必须截断**：{@code innerText} 在长列表页可以到几百 KB（一页 200 条商品评论），
+     * 原样塞进 JSON 会把 observation 响应撑到几 MB，先拖慢 worker→server 的 HTTP，
+     * 再由 M3 在序列化时爆内存。截断按字符数硬切，不做"取前 N 个段落"这类聪明事——
+     * 一旦开始挑内容，就成了在替模型判断"哪段重要"。
+     */
+    public static final int MAX_TEXT_CHARS = 10000;
+
     /** 一个节点。ref 就是它在本次观察数组里的下标，跨观察即失效。 */
     public record Node(int ref, String role, String name, String value, String htmlTag,
                        int x, int y, int w, int h,
                        boolean enabled, boolean focused, boolean inViewport) {
     }
 
-    /** 一次探测的结果，不含截图字节（截图由调用方在同一线程上另拍）。 */
+    /**
+     * 一次探测的结果，不含截图字节（截图由调用方在同一线程上另拍）。
+     *
+     * @param nodes         可交互节点表
+     * @param visibleText   页面**渲染出来的可见文本**（{@code innerText}），已按行压缩空行；
+     *                      取不到时为 null，不是空串——"这页没字"和"这一刻读不到"要能区分
+     * @param textTruncated true 表示超过 {@link #MAX_TEXT_CHARS} 被硬截断
+     * @param textLength    截断**前**的完整长度，用于判断"还差多少字没给我"
+     */
     public record Probe(String url, String title, int viewportWidth, int viewportHeight,
-                        List<Node> nodes, int nodeTotal, boolean truncated) {
+                        List<Node> nodes, int nodeTotal, boolean truncated,
+                        String visibleText, boolean textTruncated, int textLength) {
     }
 
     /**
@@ -65,23 +93,39 @@ public final class PageProbe {
         int vw = vp == null ? 0 : vp.width;
         int vh = vp == null ? 0 : vp.height;
 
-        List<?> raw;
+        List<?> rawNodes;
+        String visibleText = null;
+        boolean textTruncated = false;
+        int textLength = 0;
         try {
             // 把 obsId 传进 JS：元素表必须和"交付给调用方的那一份"是同一次遍历的产物，
             // 否则拿 ref 反查出来的可能是另一个元素——比取不到更危险。
-            raw = (List<?>) page.evaluate(JS, Map.of(
+            //
+            // 2026-12-24：返回值从"一个数组"改成"一个对象 {nodes, visibleText, ...}"。
+            // 节点和正文必须是**同一次遍历**的结果，分两次 evaluate 会出现在两次调用之间
+            // 页面已重排、文本与坐标对不上的情况；那正是最难查的一类错。
+            Object raw = page.evaluate(JS, Map.of(
                     "obsId", observationId == null ? "" : observationId,
-                    "maxNodes", maxNodes));
+                    "maxNodes", maxNodes,
+                    "maxTextChars", MAX_TEXT_CHARS));
+            if (raw instanceof Map<?, ?> m) {
+                rawNodes = m.get("nodes") instanceof List<?> l ? l : List.of();
+                visibleText = m.get("visibleText") == null ? null : m.get("visibleText").toString();
+                textTruncated = bool(m.get("textTruncated"));
+                textLength = num(m.get("textLength"));
+            } else {
+                rawNodes = List.of();
+            }
         } catch (RuntimeException e) {
             // 页面正在导航时 evaluate 会抛 "Execution context was destroyed"。
             // 这不是"页面坏了"，是"这一刻读不到"——交回空表比抛 500 更有用，
             // 调用方重新观察一次就好。
-            return new Probe(url, title, vw, vh, List.of(), 0, false);
+            return new Probe(url, title, vw, vh, List.of(), 0, false, null, false, 0);
         }
 
-        List<Node> all = new ArrayList<>(raw == null ? 0 : raw.size());
-        if (raw != null) {
-            for (Object o : raw) {
+        List<Node> all = new ArrayList<>(rawNodes == null ? 0 : rawNodes.size());
+        if (rawNodes != null) {
+            for (Object o : rawNodes) {
                 if (!(o instanceof Map<?, ?> m)) {
                     continue;
                 }
@@ -99,7 +143,8 @@ public final class PageProbe {
         int total = all.size();
         boolean truncated = total > maxNodes;
         List<Node> nodes = truncated ? all.subList(0, maxNodes) : all;
-        return new Probe(url, title, vw, vh, nodes, total, truncated);
+        return new Probe(url, title, vw, vh, nodes, total, truncated,
+                visibleText, textTruncated, textLength);
     }
 
     private static String safeTitle(Page page) {
@@ -126,10 +171,39 @@ public final class PageProbe {
      * 选择器覆盖的是"常见可交互元素"，不是"全部元素"。刻意不选 div/span：
      * 现代站点每个 div 都挂了 click handler，全选的话节点表会变成一堵墙，
      * 而且那些节点的 role 全是 generic、name 全是整段文本，对决策没有增量信息。
+     *
+     * <p>**div/span 里的字不是不要了**——它们由 {@code collectText()} 单独整段交回
+     * （见 {@link #MAX_TEXT_CHARS}）。两件事分开做：节点表回答"能点什么"，
+     * 正文回答"页面上写着什么"。混在一张表里，两边都会被对方挤变形。
      */
     private static final String JS = """
             (cfg) => {
               const SEL = 'a[href],button,input,select,textarea,[role],[contenteditable],[tabindex],[onclick]';
+
+              // 页面可见文本：用 innerText 而不是 textContent。
+              // textContent 会把 display:none 的隐藏文案、<script> 里的字符串字面量一起捞出来，
+              // 那些字用户在屏幕上一个都看不见；模型据此作答就是"读到了不存在的字"。
+              // innerText 走的是渲染结果，与用户所见一致——这正是一个 agent 该读的东西。
+              const collectText = () => {
+                const maxChars = (cfg && cfg.maxTextChars) > 0 ? cfg.maxTextChars : 10000;
+                if (!document.body) return { visibleText: null, textTruncated: false, textLength: 0 };
+                let raw;
+                try {
+                  raw = document.body.innerText || '';
+                } catch (e) {
+                  return { visibleText: null, textTruncated: false, textLength: 0 };
+                }
+                // 按行拆、逐行压空白、丢空行，再用单换行拼回去。
+                // 不压成一行：分段边界本身就是信息（"公司名"和"薪资"是两行，粘一起就分不开）。
+                const lines = raw.split(/\\r?\\n/)
+                  .map((s) => s.replace(/[ \\t\\u00a0]+/g, ' ').trim())
+                  .filter((s) => s.length > 0);
+                const joined = lines.join('\\n');
+                if (joined.length <= maxChars) {
+                  return { visibleText: joined, textTruncated: false, textLength: joined.length };
+                }
+                return { visibleText: joined.slice(0, maxChars), textTruncated: true, textLength: joined.length };
+              };
 
               const roleOf = (el) => {
                 const r = el.getAttribute('role');
@@ -237,7 +311,15 @@ public final class PageProbe {
                   // TARGET_NOT_FOUND —— 调用方重新观察即可，不该让观察本身失败
                 }
               }
-              return out;
+              // 文本采集放在节点遍历之后：innerText 会强制一次重排，先拿到坐标再触发重排，
+              // 顺序反了的话节点 bounds 可能落在重排前后两个不同状态上。
+              const t = collectText();
+              return {
+                nodes: out,
+                visibleText: t.visibleText,
+                textTruncated: t.textTruncated,
+                textLength: t.textLength
+              };
             }
             """;
 }

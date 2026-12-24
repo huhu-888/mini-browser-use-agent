@@ -111,9 +111,11 @@ public interface WorkerGateway {
     /**
      * @param jpeg      截图字节，null 表示这张没截到
      * @param shotWidth 截图的 CSS 像素宽，与 viewportWidth 一致（一期不做整页截图）
+     * @param visibleText 页面渲染出来的可见文本，null 表示这一刻读不到；语义见 C2 契约
      */
     record Capture(String url, String title, int viewportWidth, int viewportHeight,
                    List<Node> nodes, int nodeTotal, boolean truncated,
+                   String visibleText, boolean textTruncated, int textLength,
                    byte[] jpeg, int shotWidth, int shotHeight) {
     }
 
