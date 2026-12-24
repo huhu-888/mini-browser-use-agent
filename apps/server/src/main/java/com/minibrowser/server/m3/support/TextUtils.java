@@ -11,13 +11,34 @@ public final class TextUtils {
     private TextUtils() {
     }
 
-    /** 按字符数截断；null 原样返回。截断时追加省略号并保证总长不超过 max。 */
+    /**
+     * 按 UTF-16 字符数截断；null 原样返回。截断时追加省略号并保证总长不超过 max。
+     * 不会在代理对（如 emoji）中间切断；为避免留下孤立高代理项，结果可能比 max 少一个 char。
+     */
     public static String truncate(String value, int max) {
         if (value == null) return null;
         if (max <= 0) return "";
-        if (value.length() <= max) return value;
-        if (max <= 3) return value.substring(0, max);
-        return value.substring(0, max - 3) + "...";
+        if (value.length() <= max) return stripTrailingHighSurrogate(value);
+        if (max <= 3) return value.substring(0, safeCutIndex(value, max));
+        return value.substring(0, safeCutIndex(value, max - 3)) + "...";
+    }
+
+    /** 返回不超过 end 的 UTF-16 切分点；若切点前是孤立/未配对的高代理项则回退一位。 */
+    private static int safeCutIndex(String value, int end) {
+        int cut = Math.min(end, value.length());
+        while (cut > 0 && Character.isHighSurrogate(value.charAt(cut - 1))) {
+            cut--;
+        }
+        return cut;
+    }
+
+    /** 输入本身以孤立高代理项结尾（例如上游按 UTF-16 单元截断过）时去掉末尾的坏字符。 */
+    private static String stripTrailingHighSurrogate(String value) {
+        int end = value.length();
+        while (end > 0 && Character.isHighSurrogate(value.charAt(end - 1))) {
+            end--;
+        }
+        return end == value.length() ? value : value.substring(0, end);
     }
 
     /** 把多行文本压成一行（用于 result_summary），空白折叠。 */

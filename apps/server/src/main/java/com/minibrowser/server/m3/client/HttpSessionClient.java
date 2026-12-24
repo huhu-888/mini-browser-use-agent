@@ -120,7 +120,10 @@ public class HttpSessionClient implements SessionClient {
                 wire.nodeTotal(),
                 wire.truncated(),
                 wire.dialog(),
-                wire.capturedAt());
+                wire.capturedAt(),
+                wire.visibleText(),
+                wire.visibleTextTruncated(),
+                wire.visibleTextLength());
     }
 
     @Override
@@ -332,7 +335,10 @@ public class HttpSessionClient implements SessionClient {
             Integer nodeTotal,
             Boolean truncated,
             DialogInfo dialog,
-            Long capturedAt
+            Long capturedAt,
+            String visibleText,
+            Boolean visibleTextTruncated,
+            Integer visibleTextLength
     ) {
     }
 

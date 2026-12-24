@@ -63,7 +63,7 @@ public class RunExecutor {
     private static final int MAX_OBSERVE_ATTEMPTS = 3;
     private static final int MAX_INVALID_OUTPUT_ATTEMPTS = 2;
     private static final int MAX_CONFLICT_STREAK = 5;
-    private static final int MAX_EXTRACT_CHARS = 4000;
+    static final int MAX_EXTRACT_CHARS = 4000;
 
     private final AgentRunRepository runRepo;
     private final AgentTaskRepository taskRepo;
@@ -204,6 +204,8 @@ public class RunExecutor {
         UsageAccumulator usage = new UsageAccumulator();
         List<String> history = new ArrayList<>();
         String correctionNote = null;
+        String extractResult = null;
+        String actionFeedback = null;
         String lastRejectNote = null;
         int conflictStreak = 0;
         int invalidOutputs = 0;
@@ -225,12 +227,16 @@ public class RunExecutor {
             String confirmNote = registry.consumeConfirmNote(runId);
             if (confirmNote != null && !confirmNote.isBlank()) {
                 lastRejectNote = confirmNote;
-                correctionNote = "用户驳回并备注：" + confirmNote;
             }
 
             // ---- checkpoint b: 等待人工控制 / 确认
             if (registry.isTakeoverPending(runId) || RunStatus.WAITING_HUMAN.name().equals(status)
                     || RunStatus.WAITING_CONFIRM.name().equals(status)) {
+                if (registry.isTakeoverPending(runId) || RunStatus.WAITING_HUMAN.name().equals(status)) {
+                    // 接管期间用户可能改变页面，接管前的 extract 快照和动作反馈不再对应当前页面。
+                    extractResult = null;
+                    actionFeedback = null;
+                }
                 long waitMs = 1000L;
                 if (deadlineAt != null) {
                     waitMs = Math.max(1L, Math.min(1000L, Duration.between(Instant.now(), deadlineAt).toMillis()));
@@ -284,6 +290,8 @@ public class RunExecutor {
             String holder = obs.controlHolder();
             if (holder != null && !"AGENT".equalsIgnoreCase(holder)) {
                 // 控制权不在 Agent：等待状态恢复（若 run 已被 takeover 标成 WAITING_HUMAN，下一轮 checkpoint 会 park）
+                extractResult = null;
+                actionFeedback = null;
                 if (!sleepInterruptibly(handle, 300L)) {
                     return;
                 }
@@ -301,7 +309,7 @@ public class RunExecutor {
             try {
                 PromptBuilder.PromptInput input = new PromptBuilder.PromptInput(
                         task.getGoal(), task.getStartUrl(), maxSteps, budget, stepNo, obs,
-                        new ArrayList<>(history), lastRejectNote, correctionNote);
+                        new ArrayList<>(history), lastRejectNote, correctionNote, extractResult, actionFeedback);
                 List<com.minibrowser.server.m3.agent.ChatMessage> messages = promptBuilder.build(input);
                 response = modelClient.chat(messages);
             } catch (RuntimeException ex) {
@@ -316,6 +324,8 @@ public class RunExecutor {
             if (handle.isCancelled()) return;
             if (!validDecision) {
                 // 模型费用已产生，但人工接管前的结果（含 finish 和异常）不得再影响页面或终态。
+                extractResult = null;
+                actionFeedback = null;
                 persistProgress(runId, steps, usage, startedAt);
                 continue;
             }
@@ -357,7 +367,7 @@ public class RunExecutor {
                             safeMessage("模型输出连续不合法: " + ex.getMessage()));
                     return;
                 }
-                correctionNote = "上一次输出无法解析：请只输出一个合法 JSON 对象。";
+                correctionNote = "无法解析为合法 JSON，请只输出一个合法 JSON 对象。";
                 if (content != null) {
                     history.add("Step " + stepNo + " (格式错误): " + TextUtils.truncate(content, 200));
                     trimHistory(history);
@@ -365,6 +375,8 @@ public class RunExecutor {
                 continue;
             }
             invalidOutputs = 0;
+            // 本次输出已合法解析；上一次的格式纠正不再适用。未知动作会在下方重新写入纠正提示。
+            correctionNote = null;
             String name = action.action();
 
             // ---- g: 分派
@@ -385,6 +397,8 @@ public class RunExecutor {
                 history.add("Step " + stepNo + ": ask_human question=" + TextUtils.truncate(String.valueOf(action.question()), 200));
                 trimHistory(history);
                 correctionNote = null;
+                extractResult = null;
+                actionFeedback = null;
                 // 下一轮顶部若为 WAITING_CONFIRM 则 park 等确认
                 continue;
             }
@@ -400,15 +414,19 @@ public class RunExecutor {
                         null, null, null, EventPayloads.agentObserve(true, tempKey, null));
                 screenshots.capture(stepNo);
                 history.add("Step " + stepNo + ": extract(" + TextUtils.truncate(String.valueOf(args), 160) + ") -> "
-                        + TextUtils.truncate(extracted.replace('\n', ' '), 400));
+                        + "已提取 " + extracted.length() + " 字符，结果见下轮 extract 结果区");
                 trimHistory(history);
-                correctionNote = "上一步 extract 的结果：" + TextUtils.truncate(extracted.replace('\n', ' '), 800);
+                extractResult = extracted;
+                correctionNote = null;
+                actionFeedback = null;
                 continue;
             }
 
             if (!AgentAction.ACTUATING.contains(name)) {
                 // 未知动作：按输出不合法处理
                 correctionNote = "未知动作 " + name + "；允许: " + AgentAction.ACTIONS;
+                extractResult = null;
+                actionFeedback = null;
                 history.add("Step " + stepNo + ": 未知动作 " + name);
                 trimHistory(history);
                 continue;
@@ -428,6 +446,8 @@ public class RunExecutor {
                 finisher.finishFailed(runId, RunFailReason.LIMIT_STEPS, "达到最大步数 " + maxSteps);
                 return;
             }
+            extractResult = null;
+            actionFeedback = null;
             Map<String, Object> args = action.args();
             writer.append(runId, RunEventType.AGENT_ACTION, Actor.AGENT, stepNo, name, RunStatus.RUNNING,
                     null, null, null, EventPayloads.agentAction(args, modelLatencyMs, in, cached, out));
@@ -489,15 +509,15 @@ public class RunExecutor {
                 trimHistory(history);
                 if (conflict) {
                     conflictStreak++;
-                    correctionNote = "控制权或会话版本发生冲突，下一步将重新 observe 同步后再决策。";
+                    actionFeedback = "控制权或会话版本发生冲突，下一步将重新 observe 同步后再决策。";
                     if (conflictStreak >= MAX_CONFLICT_STREAK) {
                         finisher.finishFailed(runId, RunFailReason.SESSION_LOST, "会话控制权持续冲突");
                         return;
                     }
                 } else if (httpStatus == 400) {
-                    correctionNote = "上一步动作参数被拒绝（HTTP 400），请检查动作字段和参数，不要因此更换网址或按断网重试。";
+                    actionFeedback = "上一步动作参数被拒绝（HTTP 400），请检查动作字段和参数，不要因此更换网址或按断网重试。";
                 } else {
-                    correctionNote = "上一步动作调用失败（" + stepCode.name() + "：" + code + "），请重新观察页面后再决策。";
+                    actionFeedback = "上一步动作调用失败（" + stepCode.name() + "：" + code + "），请重新观察页面后再决策。";
                 }
                 continue;
             }
@@ -539,10 +559,11 @@ public class RunExecutor {
             if (ok) {
                 correctionNote = null;
                 lastRejectNote = null;
+                actionFeedback = null;
             } else if (stepError == StepErrorCode.SESSION_STATE_CONFLICT) {
-                correctionNote = "控制权或版本冲突，下一步会重新 observe 同步。";
+                actionFeedback = "控制权或版本冲突，下一步会重新 observe 同步。";
             } else {
-                correctionNote = "上一步动作未成功（" + (errorCodeText == null ? "ACTION_FAILED" : errorCodeText)
+                actionFeedback = "上一步动作未成功（" + (errorCodeText == null ? "ACTION_FAILED" : errorCodeText)
                         + "），请重新观察页面并调整动作。";
             }
             // 控制权被人类拿走（WS 直接接管）时下一轮会检测到 holder=HUMAN 并等待
@@ -835,8 +856,10 @@ public class RunExecutor {
         }
     }
 
-    private String extractText(ObservationInfo obs, AgentAction action) {
-        Integer ref = ActionParser.asInt(action.args().get("ref"));
+    static String extractText(ObservationInfo obs, AgentAction action) {
+        if (obs == null) return "尚未取得页面观测";
+        Map<String, Object> args = action == null || action.args() == null ? Map.of() : action.args();
+        Integer ref = ActionParser.asInt(args.get("ref"));
         StringBuilder sb = new StringBuilder();
         if (ref != null) {
             for (NodeInfo node : obs.nodes()) {
@@ -848,18 +871,24 @@ public class RunExecutor {
             if (sb.length() == 0) {
                 sb.append("未找到 ref=").append(ref).append(" 对应的节点");
             }
-        } else {
-            if (obs.title() != null) {
-                sb.append("标题: ").append(obs.title()).append('\n');
-            }
-            if (obs.url() != null) {
-                sb.append("URL: ").append(obs.url()).append('\n');
-            }
-            for (NodeInfo node : obs.nodes()) {
-                sb.append('#').append(node.ref()).append(' ');
-                appendNode(sb, node);
-                sb.append('\n');
-            }
+            return TextUtils.truncate(sb.toString().trim(), MAX_EXTRACT_CHARS);
+        }
+        String visible = obs.visibleText();
+        if (visible != null) {
+            if (visible.isEmpty()) return "当前页面没有可见正文（visibleText 为空串）";
+            return TextUtils.truncate(visible, MAX_EXTRACT_CHARS);
+        }
+        // 旧服务端没有正文三字段，或新服务端本帧正文不可用：保留原摘要回退。
+        if (obs.title() != null) {
+            sb.append("标题: ").append(obs.title()).append('\n');
+        }
+        if (obs.url() != null) {
+            sb.append("URL: ").append(obs.url()).append('\n');
+        }
+        for (NodeInfo node : obs.nodes()) {
+            sb.append('#').append(node.ref()).append(' ');
+            appendNode(sb, node);
+            sb.append('\n');
         }
         return TextUtils.truncate(sb.toString().trim(), MAX_EXTRACT_CHARS);
     }
