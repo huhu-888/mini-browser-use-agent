@@ -3,6 +3,7 @@ package com.minibrowser.server.m3.run;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.minibrowser.server.m3.client.SessionClient;
+import com.minibrowser.server.m3.client.SnapshotRefInfo;
 import com.minibrowser.server.m3.config.M3Properties;
 import com.minibrowser.server.m3.entity.AgentRunArtifactEntity;
 import com.minibrowser.server.m3.entity.AgentRunEntity;
@@ -28,7 +29,6 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 集中终态收尾：写 run.finished（唯一最后事件）、failure_seq、evidence_retention_until、result、duration、tokens，
@@ -64,7 +64,6 @@ public class RunFinisher {
     private final RunCredentials credentials;
     private final M3Properties properties;
     private final ObjectMapper mapper = new ObjectMapper();
-    private final ConcurrentHashMap<String, Object> locks = new ConcurrentHashMap<>();
 
     public RunFinisher(AgentRunRepository runRepo, AgentRunEventRepository eventRepo,
                        AgentRunArtifactRepository artifactRepo, RunEventWriter writer, RunRegistry registry,
@@ -77,6 +76,16 @@ public class RunFinisher {
         this.sessionClient = sessionClient;
         this.credentials = credentials;
         this.properties = properties;
+    }
+
+    /** 网络请求在锁外完成。若等待快照期间已经停机或转人工，丢弃迟到的帧。 */
+    String saveScreenshotIfRunning(String runId, int step, SnapshotRefInfo snapshot) {
+        synchronized (lockFor(runId)) {
+            AgentRunEntity run = runRepo.findById(runId).orElse(null);
+            if (run == null || !RunStatus.RUNNING.name().equals(run.getStatus())) return null;
+            writer.appendScreenshot(runId, step, snapshot);
+            return snapshot.key();
+        }
     }
 
     // ------------------------------------------------------------------ stop
@@ -552,7 +561,7 @@ public class RunFinisher {
     }
 
     private Object lockFor(String runId) {
-        return locks.computeIfAbsent(runId, k -> new Object());
+        return registry.stateLock(runId);
     }
 
     /** M2 stopSession best-effort：404/409 吞掉，其它只 warn；永不抛。 */

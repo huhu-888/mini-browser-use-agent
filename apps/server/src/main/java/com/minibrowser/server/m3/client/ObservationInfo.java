@@ -19,6 +19,9 @@ import java.util.List;
  * @param truncated      节点列表是否被截断（可空）
  * @param dialog         原生对话框（可空）
  * @param capturedAt     观测采集时间（epoch 毫秒）
+ * @param visibleText    当前帧页面可见正文（可空；旧服务端缺字段时为 null）
+ * @param visibleTextTruncated 上游页面正文是否被截断（可空）
+ * @param visibleTextLength    上游页面正文截断前的字符数（可空）
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record ObservationInfo(
@@ -33,10 +36,21 @@ public record ObservationInfo(
         Integer nodeTotal,
         Boolean truncated,
         DialogInfo dialog,
-        long capturedAt
+        long capturedAt,
+        String visibleText,
+        Boolean visibleTextTruncated,
+        Integer visibleTextLength
 ) {
 
     public ObservationInfo {
         nodes = nodes == null ? List.of() : List.copyOf(nodes);
+    }
+
+    /** 兼容旧服务端（不提供页面正文三字段）与旧调用方的 12 参构造。 */
+    public ObservationInfo(String observationId, String controlHolder, int controlVersion, String url, String title,
+                           ViewportInfo viewport, ScreenshotInfo screenshot, List<NodeInfo> nodes, Integer nodeTotal,
+                           Boolean truncated, DialogInfo dialog, long capturedAt) {
+        this(observationId, controlHolder, controlVersion, url, title, viewport, screenshot, nodes, nodeTotal,
+                truncated, dialog, capturedAt, null, null, null);
     }
 }

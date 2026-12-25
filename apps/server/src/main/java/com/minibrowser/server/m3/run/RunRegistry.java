@@ -24,9 +24,15 @@ public class RunRegistry {
     private static final int MAX_PENDING = 4096;
 
     private final ConcurrentHashMap<String, RunHandle> handles = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Object> stateLocks = new ConcurrentHashMap<>();
     private final Object pendingLock = new Object();
     private final Map<String, Boolean> pendingCancels = boundedSet();
     private final Map<String, Boolean> pendingWakes = boundedSet();
+
+    /** 交权确认、终态与截图登记共享同一把运行锁。等待安全点期间不持锁。 */
+    public Object stateLock(String runId) {
+        return stateLocks.computeIfAbsent(runId, k -> new Object());
+    }
 
     private static Map<String, Boolean> boundedSet() {
         return new LinkedHashMap<>(16, 0.75f, false) {
@@ -92,11 +98,20 @@ public class RunRegistry {
         }
     }
 
-    /** 阻塞至循环确认停在安全点（park 登记）、或超时、或已取消/注销。true=已停在安全点。 */
-    public boolean awaitParked(String runId, long timeoutMs) {
+    /** 先等待当前浏览器动作和留证结束。成功后调用方必须在 finally 中解除暂停请求。 */
+    public boolean reserveTakeover(String runId, long timeoutMs) {
         RunHandle h = handles.get(runId);
-        if (h == null) return false;
-        return h.awaitParked(timeoutMs);
+        return h != null && h.reserveTakeover(timeoutMs);
+    }
+
+    public void releaseTakeover(String runId) {
+        RunHandle h = handles.get(runId);
+        if (h != null) h.releaseTakeover();
+    }
+
+    public boolean isTakeoverPending(String runId) {
+        RunHandle h = handles.get(runId);
+        return h != null && h.takeoverPending;
     }
 
     public boolean isParked(String runId) {
@@ -146,6 +161,9 @@ public class RunRegistry {
         private volatile boolean cancelled;
         private volatile boolean exited;
         private boolean parked;
+        private volatile boolean takeoverPending;
+        private boolean deciding;
+        private boolean discardDecision;
         private int signals;
         private String confirmNote;
 
@@ -249,12 +267,36 @@ public class RunRegistry {
             }
         }
 
-        /** 阻塞直到循环登记 parked（或取消/注销/超时）。 */
-        public boolean awaitParked(long timeoutMs) {
+        /** 模型调用本身不操作浏览器，交权时作废在途决策，快速交还也不能复用。 */
+        boolean beginDecision() {
             lock.lock();
             try {
-                long nanos = TimeUnit.MILLISECONDS.toNanos(Math.max(0L, timeoutMs));
-                while (!parked && !exited && !cancelled && nanos > 0) {
+                if (cancelled || exited || takeoverPending) return false;
+                deciding = true;
+                discardDecision = false;
+                return true;
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        boolean endDecision() {
+            lock.lock();
+            try {
+                deciding = false;
+                return !cancelled && !exited && !discardDecision;
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        private boolean reserveTakeover(long timeoutMs) {
+            lock.lock();
+            try {
+                if (takeoverPending || cancelled || exited) return false;
+                takeoverPending = true;
+                long nanos = TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+                while (!parked && !deciding && !cancelled && !exited && nanos > 0) {
                     try {
                         nanos = parkedCond.awaitNanos(nanos);
                     } catch (InterruptedException e) {
@@ -262,7 +304,25 @@ public class RunRegistry {
                         break;
                     }
                 }
-                return parked;
+                if (cancelled || exited || (!parked && !deciding)) {
+                    takeoverPending = false;
+                    return false;
+                }
+                if (deciding) discardDecision = true;
+                return true;
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        private void releaseTakeover() {
+            lock.lock();
+            try {
+                takeoverPending = false;
+                if (parked) {
+                    signals++;
+                    wakeCond.signalAll();
+                }
             } finally {
                 lock.unlock();
             }

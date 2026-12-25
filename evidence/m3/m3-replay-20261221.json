@@ -1,0 +1,73 @@
+{
+  "startedAt": "2026-12-21T11:59:23.112Z",
+  "model": "local scripted decisions",
+  "runs": [
+    {
+      "source": "case",
+      "runId": "12cdf4ef-6499-42e3-866a-c8fad3bfa676",
+      "status": "SUCCEEDED",
+      "steps": 2,
+      "events": 14,
+      "replay": "READY",
+      "frames": 9,
+      "actionLagMs": [
+        226,
+        282
+      ],
+      "images": [
+        {
+          "step": 1,
+          "seq": 8,
+          "bytes": 13525
+        },
+        {
+          "step": 2,
+          "seq": 12,
+          "bytes": 13525
+        }
+      ]
+    },
+    {
+      "source": "workflow",
+      "runId": "7a01b52a-2e8c-4940-9fc3-4c5910297cf6",
+      "status": "SUCCEEDED",
+      "steps": 2,
+      "events": 11,
+      "replay": "READY",
+      "frames": 6,
+      "actionLagMs": [
+        496,
+        173
+      ],
+      "images": [
+        {
+          "step": 1,
+          "seq": 5,
+          "bytes": 13525
+        },
+        {
+          "step": 2,
+          "seq": 9,
+          "bytes": 13525
+        }
+      ]
+    }
+  ],
+  "cases": 5,
+  "emptyProfile": {
+    "verify": "UNKNOWN",
+    "profileStatus": "UNVERIFIED",
+    "submission": 400
+  },
+  "control": {
+    "takeoverMs": 914,
+    "returnMs": 47
+  },
+  "profile": {
+    "version": 2,
+    "state": "VALID",
+    "fixture": "local theme",
+    "preferenceObserved": true
+  },
+  "finishedAt": "2026-12-21T12:00:44.606Z"
+}

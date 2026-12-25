@@ -90,55 +90,60 @@ public class ControlService {
 
     // ------------------------------------------------------------------ takeover
 
-    /** POST /runs/{runId}/takeover：RUNNING→WAITING_HUMAN（等循环停稳）→ M2 HUMAN，多步不可交换。 */
+    /** 接管请求先预约安全点，动作和截图完成后才允许转移控制权。 */
     public TakeoverResponse takeover(String projectId, String bearer, String runId) {
-        String sessionId;
-        int mirror;
-        synchronized (lockFor(runId)) {
-            AgentRunEntity run = requireRun(projectId, runId);
-            if (!RunStatus.RUNNING.name().equals(run.getStatus())) {
-                throw M3ApiException.conflict("session-state-conflict", "只有 RUNNING 的运行可以接管");
+        AgentRunEntity run = requireRun(projectId, runId);
+        if (!RunStatus.RUNNING.name().equals(run.getStatus())) {
+            throw M3ApiException.conflict("session-state-conflict", "只有 RUNNING 的运行可以接管");
+        }
+        String sessionId = run.getSessionId();
+        if (sessionId == null || sessionId.isBlank()) {
+            throw M3ApiException.conflict("session-state-conflict", "运行尚未建立浏览器会话，不能接管");
+        }
+        // 等待时不持有状态锁，允许在途动作完成留证，stop 仍能随时取消。
+        if (!registry.reserveTakeover(runId, PARK_TIMEOUT_MS)) {
+            throw M3ApiException.conflict("session-state-conflict", "Agent 未停在安全点，请刷新后重试");
+        }
+        try {
+            synchronized (lockFor(runId)) {
+                return transferToHuman(projectId, bearer, runId, sessionId, cv(run));
             }
-            sessionId = run.getSessionId();
-            if (sessionId == null || sessionId.isBlank()) {
-                throw M3ApiException.conflict("session-state-conflict", "运行尚未建立浏览器会话，不能接管");
+        } finally {
+            registry.releaseTakeover(runId);
+        }
+    }
+
+    private TakeoverResponse transferToHuman(String projectId, String bearer, String runId, String sessionId, int mirror) {
+        if (runRepo.casControl(runId, RunStatus.RUNNING.name(), RunStatus.WAITING_HUMAN.name(), mirror, mirror) == 0) {
+            throw M3ApiException.conflict("session-state-conflict", "运行状态已变化，请刷新后重试");
+        }
+        ControlInfo info;
+        try {
+            info = sessionClient.transferControl(sessionId, projectId, credential(runId, bearer),
+                    "HUMAN", "user_takeover", mirror);
+        } catch (M3ClientException ex) {
+            rollbackToRunning(runId, mirror);
+            if (ex.status() == 409) {
+                throw M3ApiException.conflict("session-version-conflict", "会话控制权版本已变化，请刷新后重试");
             }
-            mirror = cv(run);
-            // 1) 先落 WAITING_HUMAN（版本镜像不变），再唤醒循环让其在安全点 park
-            if (runRepo.casControl(runId, RunStatus.RUNNING.name(), RunStatus.WAITING_HUMAN.name(), mirror, mirror) == 0) {
-                throw M3ApiException.conflict("session-state-conflict", "运行状态已变化，请刷新后重试");
+            log.warn("m3 takeover transferControl failed runId={} sessionId={}: {}", runId, sessionId, ex.toString());
+            throw new M3ApiException(500, "internal", "会话控制权转移失败");
+        } catch (RuntimeException ex) {
+            rollbackToRunning(runId, mirror);
+            log.warn("m3 takeover transferControl error runId={} sessionId={}: {}", runId, sessionId, ex.toString());
+            throw new M3ApiException(500, "internal", "会话控制权转移失败");
+        }
+        int newVer = info.version() == null ? mirror : info.version();
+        synchronized (registry.stateLock(runId)) {
+            if (runRepo.casControl(runId, RunStatus.WAITING_HUMAN.name(), RunStatus.WAITING_HUMAN.name(),
+                    mirror, newVer) == 0) {
+                throw M3ApiException.conflict("session-state-conflict", "接管期间运行状态已变化，请刷新后重试");
             }
-            registry.wake(runId);
-            // 2) 等循环确认停在检查点：绝不能在正在执行的 act 中途转让
-            boolean parked = registry.awaitParked(runId, PARK_TIMEOUT_MS);
-            if (!parked && registry.isActive(runId)) {
-                rollbackToRunning(runId, mirror);
-                throw M3ApiException.conflict("session-state-conflict", "Agent 正在执行当前步骤，暂时无法接管，请稍后重试");
-            }
-            // 3) 调 M2 transferControl(HUMAN)
-            ControlInfo info;
-            try {
-                info = sessionClient.transferControl(sessionId, projectId, credential(runId, bearer),
-                        "HUMAN", "user_takeover", mirror);
-            } catch (M3ClientException ex) {
-                rollbackToRunning(runId, mirror);
-                if (ex.status() == 409) {
-                    throw M3ApiException.conflict("session-version-conflict", "会话控制权版本已变化，请刷新后重试");
-                }
-                log.warn("m3 takeover transferControl failed runId={} sessionId={}: {}", runId, sessionId, ex.toString());
-                throw new M3ApiException(500, "internal", "会话控制权转移失败");
-            } catch (RuntimeException ex) {
-                rollbackToRunning(runId, mirror);
-                log.warn("m3 takeover transferControl error runId={} sessionId={}: {}", runId, sessionId, ex.toString());
-                throw new M3ApiException(500, "internal", "会话控制权转移失败");
-            }
-            int newVer = info.version() == null ? mirror : info.version();
-            runRepo.updateControlVersion(runId, newVer);
             writer.append(runId, RunEventType.HUMAN_TAKEOVER, Actor.HUMAN, null, null, RunStatus.WAITING_HUMAN,
                     null, null, null, EventPayloads.payload("holder", "HUMAN", "controlVersion", newVer));
-            return new TakeoverResponse(runId, RunStatus.WAITING_HUMAN, newVer, sessionId,
-                    "/ws/sessions/" + sessionId + "/frames");
         }
+        return new TakeoverResponse(runId, RunStatus.WAITING_HUMAN, newVer, sessionId,
+                "/ws/sessions/" + sessionId + "/frames");
     }
 
     // ------------------------------------------------------------------ return
@@ -169,15 +174,17 @@ public class ControlService {
                 log.warn("m3 return transferControl error runId={} sessionId={}: {}", runId, sessionId, ex.toString());
                 throw new M3ApiException(500, "internal", "会话控制权转移失败");
             }
-            int newVer = info.version() == null ? mirror : info.version();
-            if (runRepo.casControl(runId, RunStatus.WAITING_HUMAN.name(), RunStatus.RUNNING.name(), mirror, newVer) == 0) {
-                log.warn("m3 return CAS failed after M2 success runId={} mirror={} newVer={}", runId, mirror, newVer);
-                throw M3ApiException.conflict("session-state-conflict", "运行状态已变化，请刷新后重试");
+            synchronized (registry.stateLock(runId)) {
+                int newVer = info.version() == null ? mirror : info.version();
+                if (runRepo.casControl(runId, RunStatus.WAITING_HUMAN.name(), RunStatus.RUNNING.name(), mirror, newVer) == 0) {
+                    log.warn("m3 return CAS failed after M2 success runId={} mirror={} newVer={}", runId, mirror, newVer);
+                    throw M3ApiException.conflict("session-state-conflict", "运行状态已变化，请刷新后重试");
+                }
+                writer.append(runId, RunEventType.HUMAN_RETURN, Actor.HUMAN, null, null, RunStatus.RUNNING,
+                        null, null, null, EventPayloads.payload("holder", "AGENT", "controlVersion", newVer));
+                registry.wake(runId);
+                return new RunStatusResponse(runId, RunStatus.RUNNING, newVer, false);
             }
-            writer.append(runId, RunEventType.HUMAN_RETURN, Actor.HUMAN, null, null, RunStatus.RUNNING,
-                    null, null, null, EventPayloads.payload("holder", "AGENT", "controlVersion", newVer));
-            registry.wake(runId);
-            return new RunStatusResponse(runId, RunStatus.RUNNING, newVer, false);
         }
     }
 
@@ -232,42 +239,44 @@ public class ControlService {
                 log.warn("m3 confirm transferControl error runId={} sessionId={}: {}", runId, sessionId, ex.toString());
                 throw new M3ApiException(500, "internal", "会话控制权转移失败");
             }
-            int newVer = info.version() == null ? mirror : info.version();
+            synchronized (registry.stateLock(runId)) {
+                int newVer = info.version() == null ? mirror : info.version();
 
-            if ("approve".equals(decision)) {
-                if (runRepo.casControl(runId, RunStatus.WAITING_CONFIRM.name(), RunStatus.RUNNING.name(), mirror, newVer) == 0) {
-                    log.warn("m3 confirm approve CAS failed after M2 success runId={} mirror={}", runId, mirror);
+                if ("approve".equals(decision)) {
+                    if (runRepo.casControl(runId, RunStatus.WAITING_CONFIRM.name(), RunStatus.RUNNING.name(), mirror, newVer) == 0) {
+                        log.warn("m3 confirm approve CAS failed after M2 success runId={} mirror={}", runId, mirror);
+                        throw M3ApiException.conflict("session-state-conflict", "运行状态已变化，请刷新后重试");
+                    }
+                    writer.append(runId, RunEventType.CONFIRM_RESOLVED, Actor.HUMAN, run.getStepsUsed(), null, RunStatus.RUNNING,
+                            null, null, null, EventPayloads.confirmResolved("approve", note, nz(run.getRejectCount())));
+                    registry.wake(runId);
+                    return new ConfirmResponse(runId, RunStatus.RUNNING, nz(run.getRejectCount()));
+                }
+
+                // reject
+                int maxRejects = properties == null ? 2 : Math.max(1, properties.getMaxRejects());
+                int nextCount = nz(run.getRejectCount()) + 1;
+                boolean terminal = nextCount >= maxRejects;
+                String toStatus = terminal ? RunStatus.FAILED.name() : RunStatus.RUNNING.name();
+                if (runRepo.casConfirmReject(runId, toStatus, mirror, newVer) == 0) {
+                    log.warn("m3 confirm reject CAS failed after M2 success runId={} mirror={}", runId, mirror);
                     throw M3ApiException.conflict("session-state-conflict", "运行状态已变化，请刷新后重试");
                 }
-                writer.append(runId, RunEventType.CONFIRM_RESOLVED, Actor.HUMAN, run.getStepsUsed(), null, RunStatus.RUNNING,
-                        null, null, null, EventPayloads.confirmResolved("approve", note, nz(run.getRejectCount())));
+                AgentRunEntity fresh = runRepo.findById(runId).orElse(run);
+                int rejectCount = nz(fresh.getRejectCount());
+                writer.append(runId, RunEventType.CONFIRM_RESOLVED, Actor.HUMAN, fresh.getStepsUsed(), null,
+                        terminal ? RunStatus.FAILED : RunStatus.RUNNING, null, null, null,
+                        EventPayloads.confirmResolved("reject", note, rejectCount));
+                if (terminal) {
+                    finisher.finishRejectedTwice(runId);
+                    AgentRunEntity after = runRepo.findById(runId).orElse(fresh);
+                    return new ConfirmResponse(runId, RunStatus.valueOf(after.getStatus()), rejectCount);
+                }
+                // 未达上限：把驳回说明注入下一轮 prompt，然后唤醒循环继续观察
+                registry.setConfirmNote(runId, note);
                 registry.wake(runId);
-                return new ConfirmResponse(runId, RunStatus.RUNNING, nz(run.getRejectCount()));
+                return new ConfirmResponse(runId, RunStatus.RUNNING, rejectCount);
             }
-
-            // reject
-            int maxRejects = properties == null ? 2 : Math.max(1, properties.getMaxRejects());
-            int nextCount = nz(run.getRejectCount()) + 1;
-            boolean terminal = nextCount >= maxRejects;
-            String toStatus = terminal ? RunStatus.FAILED.name() : RunStatus.RUNNING.name();
-            if (runRepo.casConfirmReject(runId, toStatus, mirror, newVer) == 0) {
-                log.warn("m3 confirm reject CAS failed after M2 success runId={} mirror={}", runId, mirror);
-                throw M3ApiException.conflict("session-state-conflict", "运行状态已变化，请刷新后重试");
-            }
-            AgentRunEntity fresh = runRepo.findById(runId).orElse(run);
-            int rejectCount = nz(fresh.getRejectCount());
-            writer.append(runId, RunEventType.CONFIRM_RESOLVED, Actor.HUMAN, fresh.getStepsUsed(), null,
-                    terminal ? RunStatus.FAILED : RunStatus.RUNNING, null, null, null,
-                    EventPayloads.confirmResolved("reject", note, rejectCount));
-            if (terminal) {
-                finisher.finishRejectedTwice(runId);
-                AgentRunEntity after = runRepo.findById(runId).orElse(fresh);
-                return new ConfirmResponse(runId, RunStatus.valueOf(after.getStatus()), rejectCount);
-            }
-            // 未达上限：把驳回说明注入下一轮 prompt，然后唤醒循环继续观察
-            registry.setConfirmNote(runId, note);
-            registry.wake(runId);
-            return new ConfirmResponse(runId, RunStatus.RUNNING, rejectCount);
         }
     }
 

@@ -1,0 +1,171 @@
+{
+  "startedAt": "2026-12-23T15:09:22.205Z",
+  "model": "local scripted decisions",
+  "runs": [
+    {
+      "source": "case",
+      "runId": "aba0027d-d867-422f-a1c3-bf019b4c7006",
+      "status": "SUCCEEDED",
+      "steps": 2,
+      "events": 14,
+      "replay": "READY",
+      "frames": 9,
+      "actionLagMs": [
+        99,
+        533
+      ],
+      "images": [
+        {
+          "step": 1,
+          "seq": 8,
+          "bytes": 13316,
+          "capturedAt": 1798038616121,
+          "eventTs": 1798038616159
+        },
+        {
+          "step": 2,
+          "seq": 12,
+          "bytes": 13316,
+          "capturedAt": 1798038617352,
+          "eventTs": 1798038617365
+        }
+      ],
+      "usage": {
+        "input": 40,
+        "cached": 0,
+        "output": 12
+      },
+      "durationMs": 22427
+    },
+    {
+      "source": "manual",
+      "runId": "e89ab46f-3d32-4100-bbf0-8d97d15e4718",
+      "status": "SUCCEEDED",
+      "steps": 3,
+      "events": 17,
+      "replay": "READY",
+      "frames": 10,
+      "actionLagMs": [
+        469,
+        381,
+        530
+      ],
+      "images": [
+        {
+          "step": 1,
+          "seq": 5,
+          "bytes": 13316,
+          "capturedAt": 1798038622482,
+          "eventTs": 1798038622494
+        },
+        {
+          "step": 2,
+          "seq": 11,
+          "bytes": 13316,
+          "capturedAt": 1798038624284,
+          "eventTs": 1798038624297
+        },
+        {
+          "step": 3,
+          "seq": 15,
+          "bytes": 13316,
+          "capturedAt": 1798038625552,
+          "eventTs": 1798038625569
+        }
+      ],
+      "usage": {
+        "input": 40,
+        "cached": 0,
+        "output": 12
+      },
+      "durationMs": 6719
+    },
+    {
+      "source": "workflow",
+      "runId": "07728443-1762-4f3b-b896-5ac23af33124",
+      "status": "SUCCEEDED",
+      "steps": 2,
+      "events": 11,
+      "replay": "READY",
+      "frames": 6,
+      "actionLagMs": [
+        478,
+        140
+      ],
+      "images": [
+        {
+          "step": 1,
+          "seq": 5,
+          "bytes": 13316,
+          "capturedAt": 1798038634617,
+          "eventTs": 1798038634629
+        },
+        {
+          "step": 2,
+          "seq": 9,
+          "bytes": 13316,
+          "capturedAt": 1798038635724,
+          "eventTs": 1798038635733
+        }
+      ],
+      "usage": {
+        "input": 30,
+        "cached": 0,
+        "output": 9
+      },
+      "durationMs": 7858
+    }
+  ],
+  "cases": 5,
+  "emptyProfile": {
+    "verify": "UNKNOWN",
+    "profileStatus": "UNVERIFIED",
+    "submission": 400
+  },
+  "control": {
+    "takeoverMs": 80,
+    "returnMs": 66
+  },
+  "isolation": {
+    "anonymous": {
+      "status": 401,
+      "code": "unauthenticated"
+    },
+    "noProject": {
+      "status": 403,
+      "code": "project-mismatch"
+    },
+    "foreignRead": {
+      "status": 403,
+      "code": "project-mismatch"
+    },
+    "foreignWrite": {
+      "status": 403,
+      "code": "project-mismatch"
+    }
+  },
+  "inFlight": {
+    "runId": "e89ab46f-3d32-4100-bbf0-8d97d15e4718",
+    "heldMs": 210,
+    "takeoverMs": 448,
+    "returnMs": 45,
+    "responses": [
+      202,
+      409
+    ],
+    "rejectedCode": "session-state-conflict",
+    "versions": [
+      0,
+      1,
+      2
+    ],
+    "unchangedPrefix": 6
+  },
+  "profile": {
+    "version": 2,
+    "state": "VALID",
+    "fixture": "local theme",
+    "preferenceObserved": true
+  },
+  "finishedAt": "2026-12-23T15:10:38.368Z"
+}

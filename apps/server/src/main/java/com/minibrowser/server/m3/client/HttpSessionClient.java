@@ -14,8 +14,8 @@ import java.util.List;
  * {@link SessionClient} 的 RestClient 实现。
  *
  * <p>base-url 取 {@code app.m3.contract-base-url}，默认 {@code http://localhost:8080/api}（已含 {@code /api}）。
- * 常规请求（createSession/observe/act/snapshot/control/getSession）使用主 client（连接 5s、读取 60s）；
- * stop 使用单独的短超时 client（连接/读取各 5s），避免清理流程被上游拖住。
+ * 常规请求（createSession/observe/act/control/getSession）使用主 client（连接 5s、读取 60s）。
+ * snapshot 和 stop 使用短超时 client（连接/读取各 5s），避免取证和清理长时间阻塞任务。
  * 所有 M2 请求都携带 {@code X-Project-Id} 与 {@code Authorization: Bearer <token>}（token 为空时不发后者）。
  */
 @Component
@@ -120,7 +120,10 @@ public class HttpSessionClient implements SessionClient {
                 wire.nodeTotal(),
                 wire.truncated(),
                 wire.dialog(),
-                wire.capturedAt());
+                wire.capturedAt(),
+                wire.visibleText(),
+                wire.visibleTextTruncated(),
+                wire.visibleTextLength());
     }
 
     @Override
@@ -174,8 +177,9 @@ public class HttpSessionClient implements SessionClient {
         String operation = "POST /sessions/" + sessionId + "/snapshots";
         String authorization = ClientHttpSupport.authorizationHeaderValue(bearerToken);
         SnapshotBody body = new SnapshotBody(step, ClientHttpSupport.blankToNull(label));
+        RestClient target = shortTimeoutClient != null ? shortTimeoutClient : client;
         ClientHttpSupport.RawResponse response = ClientHttpSupport.call(operation, () -> ClientHttpSupport.exchange(
-                client.post()
+                target.post()
                         .uri("/sessions/{sessionId}/snapshots", sessionId)
                         .headers(headers -> {
                             headers.set("X-Project-Id", projectId);
@@ -331,7 +335,10 @@ public class HttpSessionClient implements SessionClient {
             Integer nodeTotal,
             Boolean truncated,
             DialogInfo dialog,
-            Long capturedAt
+            Long capturedAt,
+            String visibleText,
+            Boolean visibleTextTruncated,
+            Integer visibleTextLength
     ) {
     }
 

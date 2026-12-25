@@ -2,6 +2,7 @@ import { request } from './http'
 import type {
   ConfirmRequest,
   ConfirmResponse,
+  ReplaySummary,
   RunDetail,
   RunStatusResponse,
   RunTaskRequest,
@@ -20,6 +21,10 @@ export function createRun(body: RunTaskRequest): Promise<RunTaskResponse> {
 /** run 当前状态快照：GET /api/runs/{runId}。 */
 export function getRun(runId: string, signal?: AbortSignal): Promise<RunDetail> {
   return request<RunDetail>(`/runs/${encodeURIComponent(runId)}`, { signal })
+}
+
+export function getReplaySummary(runId: string, signal?: AbortSignal): Promise<ReplaySummary> {
+  return request<ReplaySummary>(`/runs/${encodeURIComponent(runId)}/replay`, { signal })
 }
 
 export interface ListRunEventsQuery {

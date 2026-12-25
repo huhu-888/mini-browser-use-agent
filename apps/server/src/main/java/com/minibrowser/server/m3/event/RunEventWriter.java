@@ -1,16 +1,22 @@
 package com.minibrowser.server.m3.event;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.minibrowser.server.m3.client.SnapshotRefInfo;
+import com.minibrowser.server.m3.entity.AgentRunArtifactEntity;
 import com.minibrowser.server.m3.entity.AgentRunEventEntity;
 import com.minibrowser.server.m3.model.Actor;
+import com.minibrowser.server.m3.model.ArtifactKind;
 import com.minibrowser.server.m3.model.RunEventType;
 import com.minibrowser.server.m3.model.RunStatus;
+import com.minibrowser.server.m3.repo.AgentRunArtifactRepository;
 import com.minibrowser.server.m3.repo.AgentRunEventRepository;
 import com.minibrowser.server.m3.support.TextUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.SQLException;
 import java.util.Map;
@@ -20,13 +26,12 @@ import java.util.function.IntFunction;
 /**
  * 运行事件唯一写入口（详细设计 §3.4 / T3-08）。
  *
- * <p>同一 run 的 seq 从 1 开始严格递增。并发保护：每个 run 一把内存锁 + 内存 lastSeq，
- * 并以 DB {@code max(run_id)} 兜底（重启/跨进程），唯一键冲突时重读 maxSeq 重试至多 3 次。
+ * <p>同一 run 的 seq 从 1 开始严格递增。每个 run 一把锁，按数据库 maxSeq 分配序号，
+ * 唯一键冲突时重读 maxSeq 重试至多 3 次。回滚的事件不占用序号。
  * tsUtcMs = 服务器当前时间（毫秒）。所有字段按 DB 列宽截断；payload 序列化为 JSON 且 ≤4000，
  * 超出时折叠为合法 JSON 的 {"truncated":true,...} 占位（避免破坏列宽/JSON 解析）。
  *
- * <p>不开启独立事务：在调用方事务内会加入该事务；save 成功返回后才推进内存 lastSeq，
- * 因此回滚不会造成 seq 空洞或重复。
+ * <p>普通事件加入调用方事务。证据帧的事件和产物必须在同一个事务中提交。
  */
 @Component
 public class RunEventWriter {
@@ -41,16 +46,49 @@ public class RunEventWriter {
     private static final int MAX_SEQ_RETRIES = 3;
 
     private final AgentRunEventRepository repo;
+    private final AgentRunArtifactRepository artifacts;
+    private final TransactionTemplate transaction;
     private final ObjectMapper mapper;
 
     /** runId -> 锁对象（单写者/并发保护）。 */
     private final ConcurrentHashMap<String, Object> locks = new ConcurrentHashMap<>();
-    /** runId -> 已成功写入的最大 seq。 */
-    private final ConcurrentHashMap<String, Integer> lastSeq = new ConcurrentHashMap<>();
 
-    public RunEventWriter(AgentRunEventRepository repo, ObjectMapper mapper) {
+    public RunEventWriter(AgentRunEventRepository repo, ObjectMapper mapper,
+                          AgentRunArtifactRepository artifacts, PlatformTransactionManager transactions) {
         this.repo = repo;
         this.mapper = mapper;
+        this.artifacts = artifacts;
+        this.transaction = new TransactionTemplate(transactions);
+    }
+
+    /** M2 的临时观测帧和短期签名地址都不能当作回放证据。 */
+    public void appendScreenshot(String runId, int step, SnapshotRefInfo snapshot) {
+        String key = snapshot.key();
+        if (key == null || !key.startsWith("snap-") || key.length() > MAX_SCREENSHOT_KEY_CHARS
+                || key.contains("/") || key.contains("\\") || snapshot.capturedAt() <= 0) {
+            throw new IllegalArgumentException("invalid permanent snapshot");
+        }
+        synchronized (locks.computeIfAbsent(runId, k -> new Object())) {
+            transaction.executeWithoutResult(tx -> {
+                int seq = append(runId, RunEventType.ARTIFACT_SCREENSHOT, Actor.AGENT, step,
+                        null, null, null, null, key, Map.of());
+                AgentRunArtifactEntity frame = new AgentRunArtifactEntity();
+                frame.setRunId(runId);
+                frame.setSeq(seq);
+                frame.setStep(step);
+                frame.setArtifactKey(key);
+                frame.setKind(ArtifactKind.SCREENSHOT.name());
+                frame.setFileName("step-" + step + "-" + seq + ".jpg");
+                frame.setMimeType("image/jpeg");
+                // v0.1 SnapshotRef 只有 key、url、capturedAt，无法得知字节数和尺寸。
+                frame.setSizeBytes(0L);
+                frame.setContentPath("/api/runs/" + runId + "/artifacts/content?seq=" + seq);
+                frame.setTsUtcMs(snapshot.capturedAt());
+                frame.setIsEvidence(true);
+                frame.setRetentionUntil(null);
+                artifacts.saveAndFlush(frame);
+            });
+        }
     }
 
     /**
@@ -106,7 +144,7 @@ public class RunEventWriter {
         if (type == null) throw new IllegalArgumentException("event type is required");
         Object lock = locks.computeIfAbsent(runId, k -> new Object());
         synchronized (lock) {
-            int seq = nextSeq(runId);
+            int seq = repo.maxSeq(runId) + 1;
             RuntimeException last = null;
             for (int attempt = 0; attempt < MAX_SEQ_RETRIES; attempt++) {
                 try {
@@ -125,7 +163,6 @@ public class RunEventWriter {
                     e.setPayload(serializePayload(runId, type, payloadFactory == null ? null : payloadFactory.apply(seq)));
                     AgentRunEventEntity saved = repo.saveAndFlush(e);
                     if (saved != null) e = saved;
-                    lastSeq.merge(runId, e.getSeq(), Math::max);
                     return e;
                 } catch (RuntimeException ex) {
                     if (!isUniqueViolation(ex)) {
@@ -134,27 +171,11 @@ public class RunEventWriter {
                     last = ex;
                     log.warn("event seq conflict runId={} type={} attemptedSeq={} attempt={} -> reallocate",
                             runId, type.wire(), seq, attempt + 1);
-                    seq = dbMaxSeq(runId) + 1;
+                    seq = repo.maxSeq(runId) + 1;
                 }
             }
             throw new IllegalStateException("failed to allocate event seq for run " + runId + " after "
                     + MAX_SEQ_RETRIES + " attempts", last);
-        }
-    }
-
-    private int nextSeq(String runId) {
-        int mem = lastSeq.getOrDefault(runId, 0);
-        int db = dbMaxSeq(runId);
-        return Math.max(mem, db) + 1;
-    }
-
-    private int dbMaxSeq(String runId) {
-        try {
-            Integer max = repo.maxSeq(runId);
-            return max == null ? 0 : max;
-        } catch (RuntimeException ex) {
-            log.warn("maxSeq lookup failed for run {}: {}", runId, ex.toString());
-            return 0;
         }
     }
 
