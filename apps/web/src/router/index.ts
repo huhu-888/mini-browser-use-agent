@@ -8,6 +8,7 @@ import M2SessionsPage from '@/views/M2/SessionsPage.vue'
 import M4ReplayPage from '@/views/M4/ReplayPage.vue'
 import EvaluationPage from '@/views/M6/EvaluationPage.vue'
 import ProfilesPage from '@/views/M6/ProfilesPage.vue'
+import ProfileLoginPage from '@/views/M6/ProfileLoginPage.vue'
 import LoginView from '@/views/M1/LoginView.vue'
 import SettingsView from '@/views/M1/SettingsView.vue'
 import WorkflowListView from '@/views/M5/WorkflowListView.vue'
@@ -30,6 +31,12 @@ const routes: RouteRecordRaw[] = [
   { path: '/tasks/:id/replay', name: 'replay', component: M4ReplayPage, meta: { title: '回放', module: 'M4' } },
   { path: '/browsers', name: 'browsers', component: M2SessionsPage, meta: { title: '浏览器', module: 'M2' } },
   { path: '/profiles', name: 'profiles', component: ProfilesPage, meta: { title: 'Profile', module: 'M6' } },
+  {
+    path: '/profiles/:profileId/login',
+    name: 'profile-login',
+    component: ProfileLoginPage,
+    meta: { title: 'Profile 登录', module: 'M6' },
+  },
   // ---- M5 工作流：列表 / 新建 / 编辑 / 详情（运行 + 历史） ----
   { path: '/workflows', name: 'workflows', component: WorkflowListView, meta: { title: '工作流', module: 'M5' } },
   { path: '/workflows/new', name: 'workflow-new', component: WorkflowEditView, meta: { title: '新建工作流', module: 'M5' } },

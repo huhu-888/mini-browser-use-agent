@@ -1,5 +1,7 @@
 import { request } from '@/api/client'
 import type {
+  ActRequest,
+  ActResult,
   CreateProfileRequest,
   EvalReport,
   EvalRun,
@@ -7,8 +9,11 @@ import type {
   EvalRunRequest,
   EvalTaskResultList,
   LoadProfileRequest,
+  Observation,
   ProfileList,
   ProfileMeta,
+  SessionResponse,
+  SessionStorageState,
   StorageRefResponse,
   UpdateStorageRefRequest,
   VerifyProfileResult,
@@ -41,6 +46,21 @@ export const verifyProfile = (profileId: string) =>
   request<VerifyProfileResult>(`/profiles/${encodeURIComponent(profileId)}/verify`, {
     method: 'POST',
   })
+
+export const getSession = (sessionId: string) =>
+  request<SessionResponse>(`/sessions/${encodeURIComponent(sessionId)}`)
+
+export const getSessionObservation = (sessionId: string) =>
+  request<Observation>(`/sessions/${encodeURIComponent(sessionId)}/observation`)
+
+export const actSession = (sessionId: string, body: ActRequest) =>
+  request<ActResult>(`/sessions/${encodeURIComponent(sessionId)}/act`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+
+export const exportSessionStorageState = (sessionId: string) =>
+  request<SessionStorageState>(`/sessions/${encodeURIComponent(sessionId)}/storage-state`)
 
 export const deleteProfile = (profileId: string) =>
   request<void>(`/profiles/${encodeURIComponent(profileId)}`, {
