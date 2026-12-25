@@ -232,7 +232,9 @@ class M2ProfileProbeTest {
         return new ObservationDtos.Observation(
                 "obs-1", "s1", "READY", new SessionDtos.Control("AGENT", 1, 0L),
                 url, title, new SessionDtos.Viewport(1280, 720), null,
-                nodes, nodes.size(), false, null, 1L);
+                nodes, nodes.size(), false,
+                "示例正文：该域名仅用于文档示例。", false, 16,
+                null, 1L);
     }
 
     private static ObservationDtos.Node node(String role, String name, String value, String tag) {
