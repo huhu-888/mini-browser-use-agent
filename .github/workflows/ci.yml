@@ -31,5 +31,11 @@ jobs:
       - name: Build web
         run: npm --prefix apps/web ci && npm --prefix apps/web run build
 
+      # M3 错误码文案的纯函数回归（apps/web/scripts/error-messages.test.mjs）。
+      # 上一步刚 npm ci 过，node_modules 已在，这里不重装。
+      # 不接进来的话：改码表的人不会知道有这个测试，它只会静默腐烂。
+      - name: Test web error messages
+        run: npm --prefix apps/web run test:errors
+
       - name: Build & test Java
         run: ./mvnw -B test
