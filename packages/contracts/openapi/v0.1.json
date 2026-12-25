@@ -1009,8 +1009,8 @@
           "C3 任务"
         ],
         "operationId": "takeoverRun",
-        "summary": "人工接管（run 转 WAITING_HUMAN，控制锁转 HUMAN）",
-        "description": "三步顺序不可反：① 置 WAITING_HUMAN 并 park 循环 ② 等循环确认已停（内存信号，超时 3s）③ 调 M2 transferControl(holder=HUMAN, expectedVersion=N)。三步全成功才返 202；M2 返 409 则整体回滚为 RUNNING 并返 409。",
+        "summary": "人工接管（RUNNING / WAITING_CONFIRM → WAITING_HUMAN；RUNNING 时控制锁转 HUMAN，WAITING_CONFIRM 时锁已为 HUMAN）",
+        "description": "按 run 当前状态分两条路径：① RUNNING：三步顺序不可反——置 WAITING_HUMAN 并 park 循环、等循环确认已停（内存信号，超时 3s）、调 M2 transferControl(holder=HUMAN, expectedVersion=N)；三步全成功才返 202，M2 返 409 则整体回滚为 RUNNING 并返 409。② WAITING_CONFIRM（确认门页「我来操作」）：ask_human 已先把 M2 控制锁转给 HUMAN（agent_handover）并镜像了新版本，接管只需在同步锁下本地 CAS WAITING_CONFIRM→WAITING_HUMAN 并写 human.takeover 事件，不再调用 M2 transferControl、controlVersion 保持不变；之后用 POST /runs/{runId}/return 交还控制权。",
         "parameters": [
           {
             "$ref": "#/components/parameters/ProjectId"
@@ -1061,7 +1061,7 @@
             }
           },
           "409": {
-            "description": "run 已是 WAITING_HUMAN / 已终态 / M2 控制锁 CAS 冲突（session-version-conflict）",
+            "description": "run 不在 RUNNING / WAITING_CONFIRM（session-state-conflict：含已被 confirm/stop 抢先推进、WAITING_CONFIRM 缺 sessionId、本地 CAS 失败）/ RUNNING 路径下 M2 控制锁 CAS 冲突（session-version-conflict）",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1170,7 +1170,7 @@
         ],
         "operationId": "confirmRun",
         "summary": "批准 / 驳回（WAITING_CONFIRM → RUNNING）",
-        "description": "decision=reject 时 note 必填，note 回灌下一轮 prompt。controlVersion 防误点：页面停留过久、状态已变时必须返 409，不能静默接受。",
+        "description": "decision=reject 时 note 必填，note 回灌下一轮 prompt。确认门期间控制锁已在 HUMAN（ask_human 已转交），approve/reject 时先调 M2 transferControl(holder=AGENT, agent_handover) 交回 AGENT 再推进本地状态。controlVersion 防误点：页面停留过久、状态已变时必须返 409，不能静默接受。",
         "parameters": [
           {
             "$ref": "#/components/parameters/ProjectId"
@@ -1241,7 +1241,7 @@
             }
           },
           "409": {
-            "description": "run 不在 WAITING_CONFIRM（session-state-conflict）/ controlVersion 与当前控制权版本不符（session-version-conflict）",
+            "description": "run 不在 WAITING_CONFIRM（session-state-conflict，含已被人工接管转为 WAITING_HUMAN 时不可再确认）/ controlVersion 与当前控制权版本不符（session-version-conflict）",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3665,7 +3665,7 @@
       "RunStatus": {
         "type": "string",
         "enum": ["CREATED", "QUEUED", "RUNNING", "WAITING_HUMAN", "WAITING_CONFIG", "WAITING_CONFIRM", "SUCCEEDED", "FAILED", "STOPPED"],
-        "description": "run 状态（9 值闭合）。WAITING_HUMAN＝锁在人手上（页面人工接管）；WAITING_CONFIG＝锁已释放、等用户重选 Profile 配置（版本冲突/未验证/登录失效），二者必须分开；WAITING_CONFIRM＝锁仍在 Agent 手上但循环已 park。**2026-12-13 定稿：WAITING_CONFIG 不可自恢复，判为准终态**——进入后没有任何接口能让原 run 带着新 Profile 继续跑（RunDetail 无 profile 字段、无 PATCH /runs、RunTaskRequest 无 taskId），只能由 M3 在锁释放后置 STOPPED；用户重选后**新建 task + run**。前端文案只能是「重选后重新发起 run」，不许写「改了配置继续跑」。上一次用的登录态由 TaskDetail 的创建时快照（profileId/profileVersion）呈现，不回读 Profile 当前版本"
+        "description": "run 状态（9 值闭合）。WAITING_HUMAN＝锁在人手上（页面人工接管）；WAITING_CONFIG＝锁已释放、等用户重选 Profile 配置（版本冲突/未验证/登录失效），二者必须分开；WAITING_CONFIRM＝ask_human 已先将控制锁交 HUMAN（agent_handover）并镜像新版本，循环 park 等确认或人工接管；approve/reject 时再交回 AGENT 并继续，人工接管则本地转 WAITING_HUMAN、之后由 return 交还。**2026-12-13 定稿：WAITING_CONFIG 不可自恢复，判为准终态**——进入后没有任何接口能让原 run 带着新 Profile 继续跑（RunDetail 无 profile 字段、无 PATCH /runs、RunTaskRequest 无 taskId），只能由 M3 在锁释放后置 STOPPED；用户重选后**新建 task + run**。前端文案只能是「重选后重新发起 run」，不许写「改了配置继续跑」。上一次用的登录态由 TaskDetail 的创建时快照（profileId/profileVersion）呈现，不回读 Profile 当前版本"
       },
       "RunEventType": {
         "type": "string",
@@ -3975,7 +3975,7 @@
           },
           "controlVersion": {
             "type": "integer",
-            "description": "接管后的新版本，前端 WS 上行帧必须带它"
+            "description": "接管后的控制权版本，前端 WS 上行帧必须带它：RUNNING 路径为 M2 transferControl 返回的新版本；WAITING_CONFIRM 路径沿用 ask_human 已镜像的版本（不递增）"
           },
           "sessionId": {
             "type": "string"
@@ -4007,7 +4007,7 @@
           },
           "controlVersion": {
             "type": "integer",
-            "description": "沿用 C2 的 session 控制权版本号（takeover 时由 M2 在 TakeoverResponse 下发），不是 run 自身的版本；本字段只用于防误点，不匹配返 409 session-version-conflict"
+            "description": "沿用 C2 的 session 控制权版本号（WAITING_CONFIRM 时由 ask_human 的 M2 transferControl(agent_handover) 下发并镜像到 run；确认门人工接管不递增版本），不是 run 自身的版本；本字段只用于防误点，不匹配返 409 session-version-conflict"
           }
         }
       },
