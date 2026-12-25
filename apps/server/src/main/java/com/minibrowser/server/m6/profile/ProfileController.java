@@ -26,14 +26,17 @@ public class ProfileController {
 
     private final ProfileService profiles;
     private final ProfileStorageService storage;
+    private final ProfileVerifier verifier;
     private final ProfileObservationService observations;
 
     public ProfileController(
             ProfileService profiles,
             ProfileStorageService storage,
+            ProfileVerifier verifier,
             ProfileObservationService observations) {
         this.profiles = profiles;
         this.storage = storage;
+        this.verifier = verifier;
         this.observations = observations;
     }
 
@@ -86,7 +89,7 @@ public class ProfileController {
     public ProfileDtos.VerifyProfileResult verify(
             @RequestHeader(value = "X-Project-Id", required = false) String projectId,
             @PathVariable String profileId) {
-        return storage.verify(requireProject(projectId), profileId);
+        return verifier.verify(requireProject(projectId), profileId);
     }
 
     /**

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
@@ -23,6 +24,10 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.matchesPattern;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -60,10 +65,16 @@ class ProfileC5ControllerTest {
     private ProfileRepository profileRepository;
 
     @Autowired
+    private ProfileStorageService profileStorage;
+
+    @Autowired
     private JdbcTemplate jdbc;
 
     @Autowired
     private JwtDecoder jwtDecoder;
+
+    @MockBean
+    private ProfileProbe profileProbe;
 
     private String token;
 
@@ -77,6 +88,8 @@ class ProfileC5ControllerTest {
      */
     @BeforeEach
     void setUp() throws Exception {
+        when(profileProbe.probe(anyString(), anyString(), anyString(), anyInt(), anyString(), anyString()))
+                .thenReturn(ProfileProbe.Outcome.LOGGED_IN);
         String email = "c5-" + UUID.randomUUID() + "@test.local";
         mvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -271,6 +284,56 @@ class ProfileC5ControllerTest {
                         .content(loadBody("prf_" + id + "@v2", "session-reverify", "verify")))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("profile-not-verified"));
+    }
+
+    @Test
+    void verifyMapsProbeOutcomesToProfileStatus() throws Exception {
+        String id = create("verify-outcome");
+        byte[] cipher = "cipher".getBytes(StandardCharsets.UTF_8);
+        String base64 = Base64.getEncoder().encodeToString(cipher);
+        perform(put("/api/profiles/" + id + "/storage-ref")
+                        .header("X-Project-Id", PROJECT)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(updateBody(1, 1, base64, sha256(cipher))))
+                .andExpect(status().isOk());
+
+        when(profileProbe.probe(eq(PROJECT), eq(id), anyString(), eq(2),
+                eq("https://example.com"), eq("verify")))
+                .thenReturn(ProfileProbe.Outcome.UNKNOWN);
+        perform(post("/api/profiles/" + id + "/verify").header("X-Project-Id", PROJECT))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result").value("UNKNOWN"))
+                .andExpect(jsonPath("$.profileStatus").value("UNVERIFIED"));
+        assertThat(profileRepository.findById(id).orElseThrow().getLastVerifiedAt()).isNull();
+
+        when(profileProbe.probe(eq(PROJECT), eq(id), anyString(), eq(2),
+                eq("https://example.com"), eq("verify")))
+                .thenReturn(ProfileProbe.Outcome.LOGIN_REQUIRED);
+        perform(post("/api/profiles/" + id + "/verify").header("X-Project-Id", PROJECT))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result").value("LOGIN_REQUIRED"))
+                .andExpect(jsonPath("$.profileStatus").value("EXPIRED"));
+        assertThat(profileRepository.findById(id).orElseThrow().getStatus())
+                .isEqualTo(ProfileStatus.EXPIRED);
+    }
+
+    @Test
+    void staleProbeResultDoesNotOverwriteProfile() throws Exception {
+        String id = create("stale-verify");
+        byte[] cipher = "cipher".getBytes(StandardCharsets.UTF_8);
+        String base64 = Base64.getEncoder().encodeToString(cipher);
+        perform(put("/api/profiles/" + id + "/storage-ref")
+                        .header("X-Project-Id", PROJECT)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(updateBody(1, 1, base64, sha256(cipher))))
+                .andExpect(status().isOk());
+
+        ProfileDtos.VerifyProfileResult stale =
+                profileStorage.applyVerifyResult(PROJECT, id, 1, "LOGGED_IN", 5);
+        assertThat(stale.result()).isEqualTo("UNKNOWN");
+        assertThat(stale.profileStatus()).isEqualTo("UNVERIFIED");
+        assertThat(profileRepository.findById(id).orElseThrow().getStatus())
+                .isEqualTo(ProfileStatus.UNVERIFIED);
     }
 
     @Test
@@ -516,7 +579,7 @@ class ProfileC5ControllerTest {
         String body = perform(post("/api/profiles")
                         .header("X-Project-Id", project)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"name\":\"" + name + "\"}"))
+                        .content("{\"name\":\"" + name + "\",\"site\":\"https://example.com\"}"))
                 .andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
         return om.readTree(body).get("profileId").asText();
