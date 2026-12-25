@@ -1,0 +1,16 @@
+﻿{
+    "number":  62,
+    "title":  "feat(m6): verify 改为真实登录态探测并收紧判定",
+    "state":  "closed",
+    "merged":  true,
+    "merged_at":  "2026-12-25T07:58:15Z",
+    "merge_commit_sha":  "c7c06a2c7f1dc67d44b359180324159aab90bedc",
+    "head_sha":  "4c0a4d232c169fc656383635f3fd39b45ac1cb45",
+    "head_ref":  "feature/v0.1/huxuanqi",
+    "base_ref":  "main",
+    "html_url":  "https://github.com/huhu-888/mini-browser-use-agent/pull/62",
+    "commits":  5,
+    "changed_files":  10,
+    "additions":  1195,
+    "deletions":  40
+}
