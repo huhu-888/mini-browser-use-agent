@@ -28,4 +28,18 @@ class ReplayControllerTest {
                 .andExpect(jsonPath("$.type").value("urn:minibrowser:error:project-mismatch"))
                 .andExpect(jsonPath("$.code").value("project-mismatch"));
     }
+
+    @Test
+    void malformedRunIdUsesRunNotFoundProblemJson() throws Exception {
+        MockMvc mvc = MockMvcBuilders
+                .standaloneSetup(new ReplayController(mock(ReplayService.class)))
+                .build();
+
+        mvc.perform(get("/api/runs/{runId}/replay", "not-a-uuid")
+                        .header("X-Project-Id", "project-1"))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentType("application/problem+json"))
+                .andExpect(jsonPath("$.type").value("urn:minibrowser:error:run-not-found"))
+                .andExpect(jsonPath("$.code").value("run-not-found"));
+    }
 }

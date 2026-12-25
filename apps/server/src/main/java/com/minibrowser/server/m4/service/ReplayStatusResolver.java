@@ -11,8 +11,9 @@ import org.springframework.stereotype.Component;
  *
  * <p>顺序是契约冻结内容，不能被拆成多个分散的 if 或让 M4/M6 各自解释：
  * NO_SESSION → RECORDING → DISABLED → FAILED → EXPIRED → READY。
- * “录制中”看的是 Run 非终态，而不是 Recording.status，避免同一个 Run 在 M4/M6
- * 两个页面出现不同结论。
+ * “录制中”有两个来源：Run 尚未到终态，或者 Run 虽已终态、但 M2 的 Recording
+ * 仍处于 RECORDING（收尾写清单前的窗口）。后一种情况如果不判成 RECORDING，
+ * 前端会在收到 READY 后停止轮询，而 manifestKey 还没生成，时间轴会永久空着。
  */
 @Component
 public class ReplayStatusResolver {
@@ -21,7 +22,8 @@ public class ReplayStatusResolver {
         if (run.getSessionId() == null || run.getSessionId().isBlank()) {
             return ReplayStatus.NO_SESSION;
         }
-        if (!isTerminal(run.getStatus())) {
+        if (!isTerminal(run.getStatus())
+                || (recording != null && recording.getStatus() == Recording.StatusEnum.RECORDING)) {
             return ReplayStatus.RECORDING;
         }
         if (recording == null
