@@ -214,6 +214,105 @@ class M2ProfileProbeTest {
                 .containsExactly("www.example.com", "example.com");
     }
 
+    @Test
+    void visibleTextLogoutInParagraphReturnsLoggedIn() {
+        ObservationDtos.Observation obs = observation("https://example.com/home", "",
+                List.of(), "欢迎回来，退出登录");
+        when(sessions.observe(PROJECT, "s1")).thenReturn(obs);
+        when(sessions.act(anyString(), anyString(), any())).thenReturn(navOk());
+
+        assertThat(probe.probe(PROJECT, PROFILE, REF, 2, SITE, "verify"))
+                .isEqualTo(ProfileProbe.Outcome.LOGGED_IN);
+    }
+
+    @Test
+    void visibleTextLoginInParagraphReturnsLoginRequired() {
+        ObservationDtos.Observation obs = observation("https://example.com/home", "Example",
+                List.of(node("heading", "Welcome", "", "div")), "请登录后查看订单");
+        when(sessions.observe(PROJECT, "s1")).thenReturn(obs);
+        when(sessions.act(anyString(), anyString(), any())).thenReturn(navOk());
+
+        assertThat(probe.probe(PROJECT, PROFILE, REF, 2, SITE, "verify"))
+                .isEqualTo(ProfileProbe.Outcome.LOGIN_REQUIRED);
+    }
+
+    @Test
+    void visibleTextTruncatedStillDetectsLogout() {
+        ObservationDtos.Observation obs = observation("https://example.com/home", "Home",
+                List.of(node("heading", "Welcome", "", "div")), "退出登录 其余内容……", true);
+        when(sessions.observe(PROJECT, "s1")).thenReturn(obs);
+        when(sessions.act(anyString(), anyString(), any())).thenReturn(navOk());
+
+        assertThat(probe.probe(PROJECT, PROFILE, REF, 2, SITE, "verify"))
+                .isEqualTo(ProfileProbe.Outcome.LOGGED_IN);
+    }
+
+    @Test
+    void nullVisibleTextFallsBackToTitleAndNodes() {
+        ObservationDtos.Observation obs = observation("https://example.com/home", "Example",
+                List.of(node("heading", "Welcome", "", "div")), null);
+        when(sessions.observe(PROJECT, "s1")).thenReturn(obs);
+        when(sessions.act(anyString(), anyString(), any())).thenReturn(navOk());
+
+        assertThat(probe.probe(PROJECT, PROFILE, REF, 2, SITE, "verify"))
+                .isEqualTo(ProfileProbe.Outcome.LOGGED_IN);
+    }
+
+    @Test
+    void emptyVisibleTextOnlyReturnsUnknown() {
+        ObservationDtos.Observation obs = observation("https://example.com/home", "",
+                List.of(), "");
+        when(sessions.observe(PROJECT, "s1")).thenReturn(obs);
+        when(sessions.act(anyString(), anyString(), any())).thenReturn(navOk());
+
+        assertThat(probe.probe(PROJECT, PROFILE, REF, 2, SITE, "verify"))
+                .isEqualTo(ProfileProbe.Outcome.UNKNOWN);
+    }
+
+    @Test
+    void logoutFullscreenLabelDoesNotMaskLoginSignal() {
+        ObservationDtos.Observation obs = observation("https://example.com/home", "Settings",
+                List.of(node("button", "退出全屏", "", "button"),
+                        node("link", "Sign in", "", "a")), "退出全屏");
+        when(sessions.observe(PROJECT, "s1")).thenReturn(obs);
+        when(sessions.act(anyString(), anyString(), any())).thenReturn(navOk());
+
+        assertThat(probe.probe(PROJECT, PROFILE, REF, 2, SITE, "verify"))
+                .isEqualTo(ProfileProbe.Outcome.LOGIN_REQUIRED);
+    }
+
+    @Test
+    void changedVisibleTextResetsStabilityBeforeJudging() {
+        M2ProfileProbe p = new M2ProfileProbe(sessions, 100, 550);
+        ObservationDtos.Observation before = observation("about:blank", "", List.of(), "");
+        ObservationDtos.Observation welcome = observation("https://example.com/home", "Home",
+                List.of(node("heading", "Welcome", "", "div")), "Welcome");
+        ObservationDtos.Observation signIn = observation("https://example.com/home", "Home",
+                List.of(node("heading", "Welcome", "", "div")), "Sign in to continue");
+        when(sessions.observe(PROJECT, "s1"))
+                .thenReturn(before, welcome, signIn, signIn);
+        when(sessions.act(anyString(), anyString(), any())).thenReturn(navOk());
+
+        assertThat(p.probe(PROJECT, PROFILE, REF, 2, SITE, "verify"))
+                .isEqualTo(ProfileProbe.Outcome.LOGIN_REQUIRED);
+    }
+
+    @Test
+    void signatureKeepsNullEmptyAndTruncatedVisibleTextApart() {
+        String url = "https://example.com/home";
+        String title = "Home";
+        List<ObservationDtos.Node> nodes = List.of(node("heading", "Welcome", "", "div"));
+        String base = M2ProfileProbe.signature(observation(url, title, nodes, "正文", false));
+        String changed = M2ProfileProbe.signature(observation(url, title, nodes, "正文（更新）", false));
+        String truncated = M2ProfileProbe.signature(observation(url, title, nodes, "正文", true));
+        String nullText = M2ProfileProbe.signature(observation(url, title, nodes, null, false));
+        String emptyText = M2ProfileProbe.signature(observation(url, title, nodes, "", false));
+
+        assertThat(base).isNotEqualTo(changed);
+        assertThat(base).isNotEqualTo(truncated);
+        assertThat(nullText).isNotEqualTo(emptyText);
+    }
+
     private static SessionDtos.SessionResponse session() {
         return new SessionDtos.SessionResponse(
                 "s1", PROJECT, null, "READY",
@@ -229,11 +328,24 @@ class M2ProfileProbeTest {
 
     private static ObservationDtos.Observation observation(
             String url, String title, List<ObservationDtos.Node> nodes) {
+        return observation(url, title, nodes, "示例正文：该域名仅用于文档示例。", false);
+    }
+
+    private static ObservationDtos.Observation observation(
+            String url, String title, List<ObservationDtos.Node> nodes, String visibleText) {
+        return observation(url, title, nodes, visibleText, false);
+    }
+
+    private static ObservationDtos.Observation observation(
+            String url, String title, List<ObservationDtos.Node> nodes,
+            String visibleText, boolean visibleTextTruncated) {
         return new ObservationDtos.Observation(
                 "obs-1", "s1", "READY", new SessionDtos.Control("AGENT", 1, 0L),
                 url, title, new SessionDtos.Viewport(1280, 720), null,
                 nodes, nodes.size(), false,
-                "示例正文：该域名仅用于文档示例。", false, 16,
+                visibleText, visibleTextTruncated,
+                visibleText == null ? null
+                        : (visibleTextTruncated ? visibleText.length() + 1000 : visibleText.length()),
                 null, 1L);
     }
 

@@ -22,8 +22,8 @@ import java.util.regex.Pattern;
  * <ol>
  *   <li>创建一次性的 M2 会话（带 profileRef、purpose、allowedDomains=[站点 host]，关闭录像）；</li>
  *   <li>用动作通道 navigate 打开 Profile 的站点；</li>
- *   <li>轮询 observe，读取最终 URL / 标题 / 可访问性节点；</li>
- *   <li>按密码框、登录页 URL/标题、登录/退出文案等信号判定登录态；</li>
+ *   <li>轮询 observe，读取最终 URL / 标题 / 可访问性节点 / 页面可见正文；</li>
+ *   <li>按密码框、登录页 URL/标题、登录/退出文案（含正文）等信号判定登录态；</li>
  *   <li>无论成功失败都在 finally 里 stop 会话。</li>
  * </ol>
  *
@@ -49,7 +49,7 @@ public class M2ProfileProbe implements ProfileProbe {
     private static final List<String> LOGIN_TEXT_WORDS = List.of(
             "登录", "登入", "sign in", "log in", "login", "ログイン", "로그인");
     private static final List<String> LOGOUT_WORDS = List.of(
-            "退出登录", "退出", "注销", "sign out", "log out", "logout");
+            "退出登录", "退出账号", "注销", "sign out", "log out", "logout");
     private static final List<String> PASSWORD_WORDS = List.of("密码", "password", "passcode");
 
     private final SessionService sessions;
@@ -174,9 +174,29 @@ public class M2ProfileProbe implements ProfileProbe {
         return true;
     }
 
-    private static String signature(ObservationDtos.Observation obs) {
-        int nodes = obs.nodes() == null ? 0 : obs.nodes().size();
-        return String.valueOf(obs.url()) + "|" + String.valueOf(obs.title()) + "|" + nodes;
+    static String signature(ObservationDtos.Observation obs) {
+        StringBuilder sig = new StringBuilder();
+        sig.append(String.valueOf(obs.url())).append('\n')
+                .append(String.valueOf(obs.title())).append('\n');
+        List<ObservationDtos.Node> nodes = obs.nodes() == null ? List.of() : obs.nodes();
+        sig.append(nodes.size()).append('\n');
+        for (ObservationDtos.Node node : nodes) {
+            sig.append(String.valueOf(node.role())).append('\u001f')
+                    .append(String.valueOf(node.name())).append('\u001f')
+                    .append(String.valueOf(node.value())).append('\u001f')
+                    .append(String.valueOf(node.htmlTag())).append('\n');
+        }
+        String visibleText = obs.visibleText();
+        if (visibleText == null) {
+            // null = 这一刻读不到；用独立标记与“读到但没字”的空串区分。
+            sig.append("N\n");
+        } else {
+            sig.append('S').append(visibleText.length()).append(':')
+                    .append(visibleText).append('\n');
+        }
+        sig.append(obs.visibleTextTruncated()).append('\u001f')
+                .append(obs.visibleTextLength());
+        return sig.toString();
     }
 
     private static Outcome judge(ObservationDtos.Observation obs) {
@@ -200,20 +220,26 @@ public class M2ProfileProbe implements ProfileProbe {
                 passwordField = true;
             }
         }
-        String text = names.toString();
+        String nodeText = names.toString();
+        String visibleText = obs.visibleText() == null
+                ? null
+                : obs.visibleText().toLowerCase(Locale.ROOT);
 
         boolean loginUrl = isLoginPath(obs.url());
         boolean loginTitle = containsAny(title, LOGIN_TITLE_WORDS);
         if (loginUrl || loginTitle || passwordField) {
             return Outcome.LOGIN_REQUIRED;
         }
-        if (containsAny(text, LOGOUT_WORDS)) {
+        if (containsAny(nodeText, LOGOUT_WORDS)
+                || (visibleText != null && containsAny(visibleText, LOGOUT_WORDS))) {
             return Outcome.LOGGED_IN;
         }
-        if (containsAny(text, LOGIN_TEXT_WORDS)) {
+        if (containsAny(nodeText, LOGIN_TEXT_WORDS)
+                || (visibleText != null && containsAny(visibleText, LOGIN_TEXT_WORDS))) {
             return Outcome.LOGIN_REQUIRED;
         }
-        boolean meaningful = !title.isBlank() || !nodes.isEmpty();
+        boolean meaningful = !title.isBlank() || !nodes.isEmpty()
+                || (visibleText != null && !visibleText.isBlank());
         return meaningful ? Outcome.LOGGED_IN : Outcome.UNKNOWN;
     }
 
