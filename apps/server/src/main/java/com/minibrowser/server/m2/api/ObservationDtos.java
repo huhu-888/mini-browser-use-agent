@@ -34,6 +34,9 @@ public final class ObservationDtos {
             List<Node> nodes,
             Integer nodeTotal,
             Boolean truncated,
+            String visibleText,
+            Boolean visibleTextTruncated,
+            Integer visibleTextLength,
             DialogInfo dialog,
             long capturedAt) {
     }
@@ -71,6 +74,22 @@ public final class ObservationDtos {
 
     public record Bounds(int x, int y, int width, int height) {
     }
+
+    /*
+     * 页面可见文本（Observation.visibleText / visibleTextTruncated / visibleTextLength）的语义：
+     *
+     * 为什么要它：nodes 只描述"能点什么"。2026-12-24 实测，agent 被要求"抄一句页面正文"时，
+     * 八步里 prompt 一直是 700~930 token、零新增信息，最后步数耗尽——因为答案不是任何一个
+     * 可交互元素。凡是"读内容/做汇总/判断页面写了什么"的任务，没有这个字段就必然失败，
+     * 与站点、语言、是否反爬都无关。
+     *
+     * null 与空串的区别：null = 这一刻读不到（导航中、页面被冻结），空串 = 读到了但页面确实
+     * 没有文字。调用方据此决定"重试"还是"这页真没内容"。
+     *
+     * 截断约定：超过 PageProbe.MAX_TEXT_CHARS（10000 字符）会被硬切，truncated=true、
+     * length 给出完整长度。按字符硬切，不做段落挑选——服务端一旦开始筛内容，
+     * 就等于替模型判断哪段重要。
+     */
 
     /**
      * 页面阻塞态。一期**永远为 null**——Playwright 的 dialog 是阻塞式的，

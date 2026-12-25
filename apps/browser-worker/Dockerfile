@@ -59,7 +59,24 @@ RUN set -eux; \
         echo "[deps] installed $pkg"; \
       fi; \
     done; \
+    for fnt in fonts-noto-cjk fonts-wqy-zenhei fonts-arphic-uming; do \
+      if apt-get install -y --no-install-recommends "$fnt" >/dev/null 2>&1; then \
+        echo "[fonts] installed $fnt"; \
+      else \
+        echo "[fonts] $fnt unavailable, trying next"; \
+      fi; \
+    done; \
+    fc-cache -f >/dev/null 2>&1 || true; \
+    echo "[fonts] CJK available: $(fc-list 2>/dev/null | grep -ci 'cjk\|wqy\|uming' || echo 0)"; \
     rm -rf /var/lib/apt/lists/*
+
+# ---- 为什么必须装中文字体（2026-12-24 实测踩到）----
+# 基础镜像里的 20 个字体全是拉丁文，一个中文字都没有。后果不是"不好看"：
+# 2026-12-24 让 agent 打开猎聘，页面渲染出来所有汉字都是 □（豆腐块），
+# 于是证据截图、回放录像里全是方块，验收时无法判断它到底看见了什么。
+# 模型本身不受影响（它读的是 DOM 里的字符串），受影响的**全部是人看的东西**：
+# 截图、回放、以及任何未来接多模态模型的场景。
+# 装 3 个包名逐个试，理由同上面的 libasound2：浮动 tag 会换发行版，包名会变。
 
 # ---- 为什么必须关掉运行期自动安装浏览器 ----
 # Playwright Java 在 Playwright.create() 时若发现 browsers 目录不“完整”，会自己去补装

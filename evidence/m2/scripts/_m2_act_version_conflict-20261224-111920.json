@@ -1,0 +1,51 @@
+{
+  "generatedAt": "2026-12-24T11:19:20.255060+08:00",
+  "base": "http://localhost:8080/api",
+  "sessionId": "05ff2e7c-bd60-4240-b081-1fa30c8e08ce",
+  "judge": "GET /sessions/{id}/observation 的 url（页面真实地址）",
+  "baselineUrl": "https://example.com/",
+  "probeUrl": "https://example.org/",
+  "cases": [
+    {
+      "case": "A holder=HUMAN 当前版本 -> state-conflict",
+      "passed": true,
+      "detail": "HTTP 409 code=session-state-conflict；页面 没动（仍 https://example.com/）；version 1->1",
+      "http": 409,
+      "code": "session-state-conflict",
+      "detail_text": "控制权当前在 HUMAN 手里，M2 不会替你操作页面。先用 POST /sessions/05ff2e7c-bd60-4240-b081-1fa30c8e08ce/control 把控制权要回来"
+    },
+    {
+      "case": "B holder=HUMAN 旧版本 -> 仍是 state-conflict",
+      "passed": true,
+      "detail": "HTTP 409 code=session-state-conflict；页面 没动；version 1->1",
+      "http": 409,
+      "code": "session-state-conflict",
+      "detail_text": "控制权当前在 HUMAN 手里，M2 不会替你操作页面。先用 POST /sessions/05ff2e7c-bd60-4240-b081-1fa30c8e08ce/control 把控制权要回来"
+    },
+    {
+      "case": "C holder=AGENT 旧版本 -> version-conflict",
+      "passed": true,
+      "detail": "HTTP 409 code=session-version-conflict；页面 没动；version 2->2（往返后应为 2）",
+      "http": 409,
+      "code": "session-version-conflict",
+      "detail_text": "expectedVersion=0，服务端是 2。控制权已经转过手，重新 getSession 拿最新版本再来"
+    },
+    {
+      "case": "D holder=AGENT 当前版本 -> 200 ok=true 且页面真跳",
+      "passed": true,
+      "detail": "HTTP 200 ok=True url=https://example.org/",
+      "http": 200,
+      "act_error": null
+    },
+    {
+      "case": "E 复用 D 用过的帧 -> observation-stale",
+      "passed": true,
+      "detail": "HTTP 409 code=observation-stale；页面 没动；version 2->2",
+      "http": 409,
+      "code": "observation-stale",
+      "detail_text": "本会话当前没有有效的观察帧（还没 observe 过，或上一帧已被 act 作废）。请重新 observation 后再操作"
+    }
+  ],
+  "passed": 5,
+  "total": 5
+}

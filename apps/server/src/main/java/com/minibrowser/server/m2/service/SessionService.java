@@ -390,6 +390,9 @@ public class SessionService {
                 nodes,
                 cap.nodeTotal(),
                 cap.truncated(),
+                cap.visibleText(),
+                cap.textTruncated() ? Boolean.TRUE : Boolean.FALSE,
+                cap.textLength(),
                 null,   // dialog：一期不接，见 ObservationDtos.DialogInfo 的注释
                 capturedAt);
     }

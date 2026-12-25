@@ -3425,6 +3425,20 @@
           },
           "nodeTotal": { "type": "integer", "description": "截断前的节点总数；与 nodes.length 不等说明被体积保护截断" },
           "truncated": { "type": "boolean", "description": "true 表示因体积保护被截断，不是业务筛选" },
+          "visibleText": {
+            "type": "string",
+            "nullable": true,
+            "description": "【2026-12-24 新增·M2，可选字段，向后兼容】页面**渲染出来的可见文本**（等价于 document.body.innerText 按行压缩后拼接）。null 表示这一刻读不到（导航中/页面冻结），空串表示读到了但页面确实没文字——两者语义不同，调用方据此决定重试还是放弃。为什么必须有它：nodes 只回答『能点什么』，不回答『页面上写着什么』；实测（2026-12-24）请求『抄一句页面正文』时 agent 八步内 prompt token 恒定、零新增信息、最终 LIMIT_STEPS，且换成最简单的英文静态页同样失败——与站点、语言、反爬无关，纯属观察缺字段。凡是读取/抽取/汇总/判断页面内容的场景都依赖本字段。",
+            "maxLength": 10000
+          },
+          "visibleTextTruncated": {
+            "type": "boolean",
+            "description": "visibleText 是否因超过 10000 字符被硬截断。按字符硬切，不做段落挑选——服务端一旦筛内容就等于替模型判断哪段重要"
+          },
+          "visibleTextLength": {
+            "type": "integer",
+            "description": "截断**前**的完整字符数，用于判断还差多少没给"
+          },
           "dialog": { "$ref": "#/components/schemas/DialogInfo" },
           "capturedAt": { "type": "integer", "format": "int64" }
         }

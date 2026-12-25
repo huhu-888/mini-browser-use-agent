@@ -156,7 +156,9 @@ public class HttpWorkerGateway implements WorkerGateway {
         int vh = res.viewport() == null ? 0 : res.viewport().height();
         List<Node> nodes = res.nodes() == null ? List.of() : res.nodes();
         return new Capture(res.url(), res.title(), vw, vh, nodes,
-                res.nodeTotal(), res.truncated(), jpeg, shotW, shotH);
+                res.nodeTotal(), res.truncated(),
+                res.visibleText(), res.textTruncated(), res.textLength(),
+                jpeg, shotW, shotH);
     }
 
     @Override
@@ -245,7 +247,9 @@ public class HttpWorkerGateway implements WorkerGateway {
     @JsonIgnoreProperties(ignoreUnknown = true)
     record WorkerObservationResponse(String url, String title, Viewport viewport,
                                      int nodeTotal, boolean truncated,
-                                     List<Node> nodes, Shot screenshot) {
+                                     List<Node> nodes,
+                                     String visibleText, boolean textTruncated, int textLength,
+                                     Shot screenshot) {
         record Viewport(int width, int height) {
         }
 
