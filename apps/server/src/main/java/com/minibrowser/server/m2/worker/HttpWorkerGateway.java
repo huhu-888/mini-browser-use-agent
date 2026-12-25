@@ -233,6 +233,35 @@ public class HttpWorkerGateway implements WorkerGateway {
     record WorkerStartResponse(String workerId) {
     }
 
+    @Override
+    public StorageState exportStorageState(String sessionId) {
+        try {
+            // 用 httpLong（15s 档）而不是 http（5s 档）：读 storageState 本身是本地操作，
+            // 但它排在会话单线程队列里——前面可能还有一条正在跑的导航。5s 会把"排了个队"
+            // 误判成"worker 挂了"，而调用方拿到 503 会去重建会话，等于把刚登录的窗口丢掉。
+            // 也不用 httpAct（40s）：导出不改变页面，没有任何"页面就是慢"的理由。
+            StorageState res = httpLong.get()
+                    .uri("/internal/sessions/{id}/storage-state", sessionId)
+                    .retrieve()
+                    .body(StorageState.class);
+            if (res == null || res.cipher() == null || res.cipher().isBlank()) {
+                // worker 返了 200 但没带密文：按"拿不到"处理，不要把空对象转给 C5。
+                // 空密文一旦写进档案，下次加载会"成功"但浏览器里没有任何登录态。
+                throw new WorkerUnavailableException("worker 返回的登录态密文为空，sessionId=" + sessionId);
+            }
+            return res;
+        } catch (HttpClientErrorException.NotFound e) {
+            throw new WorkerUnavailableException(
+                    "worker 上已经没有会话 " + sessionId + "（worker 可能重启过），请重建会话");
+        } catch (WorkerUnavailableException e) {
+            throw e;
+        } catch (Exception e) {
+            // 密文不许出现在异常消息里：这条链路上任何一处把响应体带进日志，
+            // 等于把登录凭据（哪怕是密文）写进日志文件。
+            throw new WorkerUnavailableException("调用 worker 导出登录态失败，sessionId=" + sessionId, e);
+        }
+    }
+
     @JsonIgnoreProperties(ignoreUnknown = true)
     record WorkerActResponse(boolean ok, boolean pageChanged, boolean staleRef,
                              String url, String errorCode, String errorMessage) {

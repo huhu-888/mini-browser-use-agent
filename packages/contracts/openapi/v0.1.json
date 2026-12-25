@@ -565,6 +565,38 @@
         }
       }
     },
+    "/sessions/{sessionId}/storage-state": {
+      "get": {
+        "tags": ["C2 会话"],
+        "operationId": "exportSessionStorageState",
+        "summary": "C2 从活着的会话里导出登录态（密文）",
+        "description": "给 M6 的「人登录完就存成 profile」那条路用。返回 AES-GCM 密文，明文永不出 browser-worker 进程：PROFILE_KEY_V1 只注入 worker，server 这一层没有密钥，只做搬运。响应里的三个字段与 PUT /profiles/{profileId}/storage-ref 的必填项同名，可原样转发。三道门：会话必须属于调用方项目（否则 403）、状态必须 READY（否则 409）、控制权必须在 HUMAN 手上（否则 409 —— agent 跑过的会话里 cookie 可能已被改写，抽走它等于把「agent 认为的登录态」当成「人建立的登录态」长期保存）。同一个会话只准导出一次，重复调用 409；密文是幂等的，重试应重发 C5 的 PUT，不要重新导出。",
+        "parameters": [
+          { "$ref": "#/components/parameters/SessionIdPath" },
+          { "$ref": "#/components/parameters/ProjectId" }
+        ],
+        "responses": {
+          "200": {
+            "description": "导出的登录态密文（响应头恒带 Cache-Control: no-store）",
+            "headers": {
+              "Cache-Control": {
+                "description": "恒为 no-store。响应体里的密文能解出真实 cookie，被缓存等于在中间多存了一份凭据。",
+                "schema": { "type": "string" }
+              }
+            },
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/SessionStorageState" } }
+            }
+          },
+          "401": { "description": "JWT 缺失或过期", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } } },
+          "403": { "description": "会话不属于调用方项目", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } } },
+          "404": { "description": "会话不存在或已被回收", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } } },
+          "409": { "description": "会话非 READY / 控制权不在 HUMAN / 本会话已经导出过一次", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } } },
+          "500": { "description": "未预期错误；响应体带 sessionId，请记录后报给 M2", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } } },
+          "503": { "description": "worker 上已经没有这个会话（例如 worker 重启过），或这一刻读不到登录态", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/ErrorBody" } } } }
+        }
+      }
+    },
     "/sessions/{sessionId}/act": {
       "post": {
         "tags": ["C2 会话"],
@@ -4572,6 +4604,15 @@
           "keyVersion": { "type": "integer", "description": "密钥版本，支持轮换" },
           "expectedVersion": { "type": "integer", "format": "int64", "minimum": 1, "description": "CAS：必须等于 currentVersion，否则 409" },
           "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$", "description": "密文字节（base64 解码后）的 SHA-256 hex；写入校验、兑换回显、worker 解密前校验" }
+        }
+      },
+      "SessionStorageState": {
+        "type": "object",
+        "required": ["storageStateCipher", "keyVersion", "sha256"],
+        "properties": {
+          "storageStateCipher": { "type": "string", "description": "AES-GCM 密文（base64）；明文永不出服务边界。与 UpdateStorageRefRequest.storageStateCipher 同义，可原样转发给 C5" },
+          "keyVersion": { "type": "integer", "description": "加密用的密钥版本，支持轮换；与 UpdateStorageRefRequest.keyVersion 同名" },
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$", "description": "密文字节（base64 解码后）的 SHA-256 hex；与 UpdateStorageRefRequest.sha256 同名" }
         }
       },
       "StorageRefResponse": {

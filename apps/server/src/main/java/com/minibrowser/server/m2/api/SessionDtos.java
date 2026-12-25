@@ -177,6 +177,20 @@ public final class SessionDtos {
         }
     }
 
+    /**
+     * 会话登录态的**密文**。字段名与契约 {@code UpdateStorageRefRequest} 的三个必填项
+     * 逐一对应，是为了让调用方（M6）拿到就能原样转发给 C5，中间不用做字段改名。
+     *
+     * <p>**这里没有明文，也不会有**：{@code PROFILE_KEY_V1} 只注入 browser-worker，
+     * server 手里没有密钥，连解密这件事都做不了。所以"导出登录态"这条能力只能在
+     * worker 里完成，本类只是把结果搬出来。
+     *
+     * <p>不做 {@code @JsonInclude(NON_NULL)}：三个字段全是必填，缺一个 C5 就拒收，
+     * 静默省略会让调用方以为是"这次没有"而不是"这次坏了"。
+     */
+    public record StorageStateResponse(String storageStateCipher, int keyVersion, String sha256) {
+    }
+
     public record FailReason(String code, String message) {
     }
 

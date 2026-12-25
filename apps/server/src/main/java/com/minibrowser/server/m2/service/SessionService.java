@@ -31,7 +31,9 @@ import java.net.URISyntaxException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * C2 会话状态机。整个 M2 的规则都收在这里，Controller 不许自己判断状态。
@@ -90,6 +92,18 @@ public class SessionService {
     private final int screenshotQuality;
     private final int snapshotQuality;
     private final int maxNodes;
+
+    /**
+     * 已经导出过登录态的会话。**故意只放内存**，不落库、不进 DDL。
+     *
+     * <p>理由：这条限制的语义是"一个浏览器进程里的那份登录态只准被搬走一次"，
+     * 而"那个浏览器进程"的生命周期就是 worker 的生命周期。server 重启后 worker 也一起重启，
+     * 会话在 worker 上已经没了，导出会走 503 而不是这条 409——所以持久化一个只在
+     * 同一进程里有意义的标记，除了引入一次 Flyway 迁移之外没有任何收益。
+     *
+     * <p>会话停止时清掉，避免长跑进程里这个 set 只增不减。
+     */
+    private final Set<String> storageExported = ConcurrentHashMap.newKeySet();
 
     public SessionService(BrowserSessionRepository repo,
                           WorkerGateway worker,
@@ -296,6 +310,10 @@ public class SessionService {
         // （worker 那边浏览器已经关了，任何 act 都会 503），但会让一个本该 409 的
         // 旧 observationId 走进 worker 再炸一次，错误码和错误原因都对不上。
         observations.invalidate(sessionId);
+
+        // 导出标记跟着会话一起消失。留着它没有意义：会话都没了，
+        // 这个 id 再也不会被 load 到（直接 404），只会让这个 set 只增不减。
+        storageExported.remove(sessionId);
 
         // 先广播 status、再关连接。顺序反过来的话，前端只会看到一次莫名断线，
         // 拿不到"这是正常结束"这个信息，于是按网络问题去重连——重连又立刻被 1000 拒掉。
@@ -637,6 +655,69 @@ public class SessionService {
         }
 
         return new SnapshotDtos.SnapshotRef(key, store.url(key), capturedAt);
+    }
+
+    /**
+     * 从活着的会话里导出登录态，**返回的是密文**，明文永远不出 worker 的进程。
+     *
+     * <p>为什么 M2 必须提供这条：C5 的 {@code PUT /profiles/{profileId}/storage-ref} 要
+     * AES-GCM 密文 + {@code keyVersion} + {@code sha256}，而 {@code PROFILE_KEY_V1} 只注入
+     * worker、storageState 又只存在于那个 Chromium 进程里。所以"读明文并加密"只能发生在
+     * worker 内，server 这一层连密钥都没有，只能搬运。
+     *
+     * <p><b>三道校验，一条都不能省</b>：
+     * <ol>
+     *   <li>会话必须属于本项目——{@link #load} 里那个 403。别人的会话不能抽登录态。</li>
+     *   <li>状态必须 READY——CREATING 时浏览器还没起，STOPPING 时正在关，
+     *       这两种情况要么拿不到 state、要么拿到一个正在被拆掉的上下文里的半截 state。</li>
+     *   <li><b>控制权必须在 HUMAN 手上</b>。这条不是形式主义：agent 跑过的会话里，
+     *       cookie 可能已经被它访问过的第三方站点改写过，甚至 agent 自己就点过"退出登录"。
+     *       从这种会话里导出登录态再存进 profile，等于把"agent 认为的登录态"当成
+     *       "人建立的登录态"长期保存下去，下次用它加载时会静默地登成别人。</li>
+     * </ol>
+     *
+     * <p><b>一个会话只准导出一次</b>，导出成功后再调返 409。理由是缩小泄漏面：
+     * 反复导出等于把同一份凭据在内存里反复解密加密，每次都多一个被意外落盘的机会。
+     * 密文本身是幂等的——M6 拿到一次之后若要重试，该重发 C5 的 PUT，而不是回来再要一份。
+     *
+     * <p>**不加 {@code @Transactional}**：中间要调 worker（读 storageState + 加密），
+     * 包在事务里就是摁着一条数据库连接陪等 HTTP，和 {@link #observe} 同一个理由。
+     */
+    public SessionDtos.StorageStateResponse exportStorageState(String projectId, String sessionId) {
+        BrowserSessionEntity e = load(projectId, sessionId);
+        requireReady(e, "导出登录态");
+
+        String holder = e.getControlHolder();
+        if (!"HUMAN".equals(holder)) {
+            throw new ApiException(409, "session-state-conflict",
+                    "当前控制权在 " + holder + " 手上，只有 HUMAN 控制的会话才能导出登录态。"
+                            + "先 POST /api/sessions/" + sessionId + "/control 拿回控制权（holder=HUMAN）");
+        }
+        if (storageExported.contains(sessionId)) {
+            throw new ApiException(409, "session-state-conflict",
+                    "本会话已经导出过一次登录态。密文是幂等的，重试请重发 C5 的 "
+                            + "PUT /profiles/{profileId}/storage-ref；确实需要一份新的登录态时请新建会话重新登录");
+        }
+
+        WorkerGateway.StorageState sealed;
+        try {
+            sealed = worker.exportStorageState(sessionId);
+        } catch (WorkerGateway.WorkerUnavailableException ex) {
+            log.error("M2 会话 {} 导出登录态失败", sessionId, ex);
+            throw new ApiException(503, "worker-unavailable",
+                    "浏览器 worker 暂时取不到登录态，可稍后重试");
+        }
+
+        // 成功之后才占名额：上面任何一步抛异常都不该让调用方失去这唯一的一次机会。
+        storageExported.add(sessionId);
+
+        // 审计日志。**只记 keyVersion / sha256 / 长度，不记密文本身**：密文解得出真实 cookie，
+        // 写进日志等于把登录态抄一份到磁盘上，而且落盘的那份往往比库里的活得更久。
+        log.info("M2 会话 {} 导出登录态成功（keyVersion={}，sha256={}，密文 {} 字节）",
+                sessionId, sealed.keyVersion(), sealed.sha256(),
+                sealed.cipher() == null ? 0 : sealed.cipher().length());
+
+        return new SessionDtos.StorageStateResponse(sealed.cipher(), sealed.keyVersion(), sealed.sha256());
     }
 
     /**

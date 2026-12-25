@@ -187,6 +187,25 @@ public class SessionController {
         return recordings.framesByPage(requireProject(projectId), sessionId, afterOffsetMs, limit);
     }
 
+    /**
+     * 导出会话登录态（**密文**）。给 M6 的"人登录完 → 存成 profile"那条路用。
+     *
+     * <p>{@code Cache-Control: no-store} 是必须的，不是顺手加的：响应体里是能解出真实
+     * cookie 的密文，加上密钥版本，一旦被浏览器或网关缓存住，就等于在中间多存了一份。
+     * 和 {@code /recording} 那条不同，那条防的是"拿到过期地址"，这条防的是"凭据被留存"。
+     *
+     * <p>三道业务校验（归属 / READY / 控制权在 HUMAN）全在 {@link SessionService}，
+     * 这里依旧是"取头、转发、包状态码"三件事。
+     */
+    @GetMapping("/{sessionId}/storage-state")
+    public ResponseEntity<SessionDtos.StorageStateResponse> storageState(
+            @RequestHeader(value = "X-Project-Id", required = false) String projectId,
+            @PathVariable String sessionId) {
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(sessions.exportStorageState(requireProject(projectId), sessionId));
+    }
+
     private static String requireProject(String projectId) {
         if (projectId == null || projectId.isBlank()) {
             throw new ApiException(403, "project-mismatch",

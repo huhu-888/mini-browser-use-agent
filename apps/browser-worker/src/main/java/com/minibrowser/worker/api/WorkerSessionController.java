@@ -3,6 +3,7 @@ package com.minibrowser.worker.api;
 import com.minibrowser.worker.service.BrowserSessionService;
 import com.minibrowser.worker.service.PageAction;
 import com.minibrowser.worker.service.PageProbe;
+import com.minibrowser.worker.storage.ProfileCipher;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -188,8 +189,40 @@ public class WorkerSessionController {
         }
     }
 
-    /** 一条人工输入。字段与契约 {@code InputEventPayload} 同形，但这是内部结构。 */
-    public record InputRequest(String kind, String action, Integer x, Integer y, String button,
+    /**
+     * 导出会话的登录态，**只给密文**。
+     *
+     * <p>为什么这条要存在：C5 的 {@code PUT /profiles/{profileId}/storage-ref} 要的是
+     * AES-GCM 密文，而密钥只在 worker 里；导出又只能从 worker 里那个活着的 context 取。
+     * 两个约束一夹，这条路只能由 worker 提供，M6 自己做不了（它没有密钥，硬做只能存明文）。
+     *
+     * <p>为什么返 {@code no-store}：响应体就是登录凭据本身（只是加了密），
+     * 任何一层缓存或代理把它留下，等于把 cookie 留在一个没人记得的地方。
+     *
+     * <p>**这条不写日志、不回显 storageRef、不落库**：密文只在响应体里出现一次，
+     * 由 server 原样转给 C5。
+     */
+    @GetMapping("/{sessionId}/storage-state")
+    public ResponseEntity<Map<String, Object>> storageState(@PathVariable String sessionId) {
+        try {
+            ProfileCipher.Sealed sealed = sessions.exportStorageState(sessionId);
+            return ResponseEntity.ok()
+                    .header("Cache-Control", "no-store")
+                    .body(Map.of(
+                            "cipher", sealed.cipherBase64(),
+                            "keyVersion", sealed.keyVersion(),
+                            "sha256", sealed.sha256Hex()));
+        } catch (BrowserSessionService.SessionNotFound e) {
+            return ResponseEntity.notFound().build();
+        } catch (IllegalStateException e) {
+            // 页面已关 / Playwright 报错 / state 为空：都在"这一帧拿不到"这个范畴，可重试。
+            // 消息里没有密文也没有明文（服务层已经保证），可以安全回传。
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(Map.of("message", e.getMessage() == null ? "导出登录态失败" : e.getMessage()));
+        }
+    }
+
+    /** 一条人工输入。字段与契约 {@code InputEventPayload} 同形，但这是内部结构。 */    public record InputRequest(String kind, String action, Integer x, Integer y, String button,
                                Integer clickCount, String key, String text,
                                java.util.List<String> modifiers,
                                Integer deltaX, Integer deltaY) {

@@ -246,6 +246,45 @@ public class BrowserSessionService {
         }
     }
 
+    /**
+     * 导出当前会话的登录态，**返回的是密文**。
+     *
+     * <p>为什么密文而不是明文：契约 {@code UpdateStorageRefRequest.storageStateCipher}
+     * 要求「AES-GCM 密文（base64）；明文永不出服务边界」，而密钥 {@code PROFILE_KEY_V1}
+     * 只注入 worker（见 deploy/docker-compose.yml），server 与 C5 都没有。
+     * 所以「读明文 → 立刻加密 → 只交出密文」这一整段必须发生在同一个进程里，
+     * 明文连方法栈都不出这个类。
+     *
+     * <p>为什么必须在会话线程里做：{@code storageState()} 会读遍 context 里所有 cookie
+     * 与 localStorage，Playwright 对象不允许跨线程调用（与 screenshot 同一条理由）。
+     *
+     * @return 三样东西与 {@code UpdateStorageRefRequest} 的必填项一一对应：
+     *         {@code cipher}（base64）、{@code keyVersion}、{@code sha256}（密文 hex）
+     * @throws SessionNotFound      会话不在本 worker 上（→404）
+     * @throws IllegalStateException 页面已关、Playwright 报错、或读出来的 state 是空（→503）
+     */
+    public ProfileCipher.Sealed exportStorageState(String sessionId) {
+        Session s = require(sessionId);
+        try {
+            return s.submit(() -> {
+                String json = s.context.storageState();
+                if (json == null || json.isBlank()) {
+                    // 空 state 在语法上是合法的（就是一个空 cookies/origins 的对象），但绝不
+                    // 是一份能用的登录态。存下去只会让下次"加载成功、实际没登录"，把问题
+                    // 推迟到目标站点把人踢出去时才暴露——宁可在导出的这一刻就报错。
+                    throw new IllegalStateException("会话 " + sessionId + " 的 storageState 为空");
+                }
+                return s.cipher.seal(json.getBytes(StandardCharsets.UTF_8));
+            }).get(10, TimeUnit.SECONDS);
+        } catch (SessionNotFound e) {
+            throw e;
+        } catch (Exception e) {
+            // 不把密文或明文拼进异常消息：这条链路上任何一处把内容带进日志，
+            // 等于把登录态写进日志文件。
+            throw new IllegalStateException("导出登录态失败: " + e.getMessage(), e);
+        }
+    }
+
     private Session require(String sessionId) {
         Session s = sessions.get(sessionId);
         if (s == null || !s.isOpen()) {

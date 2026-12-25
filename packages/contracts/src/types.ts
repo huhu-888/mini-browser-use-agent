@@ -720,6 +720,15 @@ export interface UpdateStorageRefRequest {
   sha256: string
 }
 
+export interface SessionStorageState {
+  /** AES-GCM 密文（base64）；明文永不出服务边界。与 UpdateStorageRefRequest.storageStateCipher 同义，可原样转发给 C5 */
+  storageStateCipher: string
+  /** 加密用的密钥版本，支持轮换；与 UpdateStorageRefRequest.keyVersion 同名 */
+  keyVersion: number
+  /** 密文字节（base64 解码后）的 SHA-256 hex；与 UpdateStorageRefRequest.sha256 同名 */
+  sha256: string
+}
+
 export interface StorageRefResponse {
   profileId: string
   profileVersion: number

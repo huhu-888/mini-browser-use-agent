@@ -84,6 +84,29 @@ public interface WorkerGateway {
      */
     void input(String sessionId, InputCommand cmd);
 
+    /**
+     * 从 worker 里那个活着的浏览器导出登录态，**拿到的是密文**。
+     *
+     * <p>为什么必须走这条：C5 的 {@code PUT /profiles/{profileId}/storage-ref} 要
+     * AES-GCM 密文 + {@code keyVersion} + {@code sha256}，而密钥只注入 worker；
+     * storageState 又只存在于那个 Chromium 进程里。所以"读明文并加密"只能发生在 worker 内，
+     * server 这一层只做搬运，**不碰明文、不需要密钥**。
+     *
+     * @throws WorkerUnavailableException worker 上没有这个会话 / 调用失败 / 读不到 state
+     */
+    StorageState exportStorageState(String sessionId);
+
+    /**
+     * worker 导出的登录态密文，字段与契约 {@code UpdateStorageRefRequest} 的必填项同名，
+     * 由调用方原样转给 C5，**server 不解密、不落库、不写日志**。
+     *
+     * @param cipher     密文经 base64 编码后的串（base64 解码后是 nonce || ciphertext || tag）
+     * @param keyVersion 加密用的密钥版本，C5 存下来供下次兑换时选密钥
+     * @param sha256     密文字节的 SHA-256（hex），C5 写入校验与兑换回显都用它
+     */
+    record StorageState(String cipher, int keyVersion, String sha256) {
+    }
+
     record WorkerHandle(String workerId, String baseUrl) {
     }
 
