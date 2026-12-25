@@ -80,6 +80,15 @@ export const PROFILE_CONFLICT_MESSAGES: Record<ProfileConflictCode, string> = {
   'profile-login-required': 'Profile 登录态已失效，需要重新登录验证',
 }
 
+/**
+ * 可优先展示服务端 problem.detail 的受控错误码。
+ * - invalid-argument：沿用既有行为，服务端会说明具体哪个参数不合法；
+ * - session-state-conflict / session-version-conflict：M3 控制接口给出的冲突原因
+ *   （例如“Agent 未停在安全点”“controlVersion 已过期”）比静态码表更有针对性。
+ * 其余错误码仍先查静态码表，避免 internal / 上游英文技术细节直接展示给用户。
+ */
+const SERVER_DETAIL_FIRST_CODES = new Set(['invalid-argument', 'session-state-conflict', 'session-version-conflict'])
+
 function lookup(map: Record<string, string>, code?: string | null): string {
   if (!code) return ''
   return Object.prototype.hasOwnProperty.call(map, code) ? map[code] ?? '' : ''
@@ -93,14 +102,14 @@ export function errorCodeMessage(code?: string | null): string {
 
 /**
  * 把请求异常转成给用户看的一句话。
- * 顺序：invalid-argument 优先展示服务端 detail（更有针对性）→ 错误码表 → problem.detail/title
+ * 顺序：受控错误码优先展示服务端 detail（更有针对性）→ 错误码表 → problem.detail/title
  * → HTTP 状态兜底 → 原始 message → fallback。401 由全局客户端处理登出跳转，这里只给文案。
  */
 export function apiErrorMessage(error: unknown, fallback = '操作失败，请稍后重试'): string {
   const apiError = asApiError(error)
   const code = apiError?.code ?? ''
   const detail = apiError?.problem?.detail?.trim() || ''
-  if (code === 'invalid-argument') {
+  if (SERVER_DETAIL_FIRST_CODES.has(code)) {
     return detail || lookup(API_ERROR_MESSAGES, code) || fallback
   }
   const byCode = lookup(API_ERROR_MESSAGES, code) || lookup(RUN_FAIL_REASON_MESSAGES, code) || lookup(PROFILE_CONFLICT_MESSAGES, code)
@@ -120,6 +129,60 @@ export function apiErrorMessage(error: unknown, fallback = '操作失败，请�
   const msg = problemMessage(error).trim()
   if (msg && !/^HTTP \d+/.test(msg)) return msg
   return fallback
+}
+
+export interface ActionErrorFeedbackOptions {
+  /** 404 时 apiErrorMessage 的兜底文案。 */
+  notFoundFallback: string
+  /** 404 / 409 已触发刷新后，追加给用户的提示句。 */
+  refreshHint: string
+}
+
+export interface ActionErrorFeedback {
+  message: string
+  /** 是否应立即重新拉取任务详情。 */
+  refresh: boolean
+}
+
+function appendHint(message: string, hint: string): string {
+  const sentence = hint.trim()
+  if (!sentence) return message
+  const separator = /[。！？.!?]$/.test(message) ? '' : '。'
+  return `${message}${separator}${sentence}`
+}
+
+/**
+ * 任务详情 / 人工确认页控制动作的统一错误反馈。
+ * 404、409 都要刷新最新状态；409 不再写死笼统文案，而是走 apiErrorMessage，
+ * 让受控冲突码展示服务端给的具体原因（例如安全点未到、controlVersion 过期）。
+ */
+export function actionErrorFeedback(
+  error: unknown,
+  fallback: string,
+  options: ActionErrorFeedbackOptions,
+): ActionErrorFeedback {
+  const apiError = asApiError(error)
+  const status = apiError?.status ?? 0
+  if (status === 404) {
+    return {
+      message: `${fallback}：${apiErrorMessage(error, options.notFoundFallback)}`,
+      refresh: true,
+    }
+  }
+  if (status === 409) {
+    const code = apiError?.code ?? ''
+    const knownCode =
+      SERVER_DETAIL_FIRST_CODES.has(code) ||
+      Boolean(lookup(API_ERROR_MESSAGES, code)) ||
+      Boolean(lookup(RUN_FAIL_REASON_MESSAGES, code)) ||
+      Boolean(lookup(PROFILE_CONFLICT_MESSAGES, code))
+    // 409 分支只信任受控码与静态码表；未知码/无码时 apiErrorMessage 会兜底透传 detail，
+    // 这里主动拦掉，避免把网关或上游技术的英文 detail 直接展示给用户。
+    const reason = knownCode ? apiErrorMessage(error, '状态已变化，请刷新后重试') : '状态已变化，请刷新后重试'
+    const message = `${fallback}：${reason}`
+    return { message: appendHint(message, options.refreshHint), refresh: true }
+  }
+  return { message: `${fallback}：${apiErrorMessage(error, '请稍后重试')}`, refresh: false }
 }
 
 /** 失败原因：优先 RunFailReason，其次其它已知码，最后原样返回码。 */

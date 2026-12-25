@@ -244,7 +244,7 @@ import ControlBar from './components/ControlBar.vue'
 import EventTimeline from './components/EventTimeline.vue'
 import ResultPanel from './components/ResultPanel.vue'
 import { formatDateTime, isTerminalStatus } from './presentation'
-import { apiErrorMessage } from './errorMessages'
+import { actionErrorFeedback, apiErrorMessage } from './errorMessages'
 
 const route = useRoute()
 const router = useRouter()
@@ -632,20 +632,12 @@ const frameHint = computed<string>(() => {
 // 控制动作实现
 // ---------------------------------------------------------------------------
 function handleActionError(err: unknown, fallback: string): void {
-  const apiErr = asApiError(err)
-  const status = apiErr?.status ?? 0
-  if (status === 409) {
-    actionError.value = `${fallback}：任务状态或控制权已变化（409），已为你刷新最新状态，请确认后重试。`
-    void fetchTask(true)
-    return
-  }
-  if (status === 404) {
-    actionError.value = `${fallback}：${apiErrorMessage(err, '任务不存在或已被删除')}`
-    void fetchTask(true)
-    return
-  }
-  actionError.value = `${fallback}：${apiErrorMessage(err, '请稍后重试')}`
-  if (status === 401) return
+  const feedback = actionErrorFeedback(err, fallback, {
+    notFoundFallback: '任务不存在或已被删除',
+    refreshHint: '已为你刷新最新状态，请确认后重试。',
+  })
+  actionError.value = feedback.message
+  if (feedback.refresh) void fetchTask(true)
 }
 
 async function onStop(): Promise<void> {

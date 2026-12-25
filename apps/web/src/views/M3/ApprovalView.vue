@@ -306,7 +306,7 @@ import {
   statusMeta,
   truncateText,
 } from './presentation'
-import { apiErrorMessage, runFailMessage } from './errorMessages'
+import { actionErrorFeedback, apiErrorMessage, runFailMessage } from './errorMessages'
 
 const route = useRoute()
 const router = useRouter()
@@ -681,19 +681,12 @@ const rejectNote = ref('')
 const rejectError = ref('')
 
 function handleActionError(err: unknown, fallback: string): void {
-  const apiErr = asApiError(err)
-  const status = apiErr?.status ?? 0
-  if (status === 409) {
-    actionError.value = `${fallback}：确认状态或控制权已变化（409），已为你刷新最新状态，请核对最新的确认请求后再操作。`
-    void fetchTask(true)
-    return
-  }
-  if (status === 404) {
-    actionError.value = `${fallback}：${apiErrorMessage(err, '任务或运行不存在')}`
-    void fetchTask(true)
-    return
-  }
-  actionError.value = `${fallback}：${apiErrorMessage(err, '请稍后重试')}`
+  const feedback = actionErrorFeedback(err, fallback, {
+    notFoundFallback: '任务或运行不存在',
+    refreshHint: '已为你刷新最新状态，请核对最新的确认请求后再操作。',
+  })
+  actionError.value = feedback.message
+  if (feedback.refresh) void fetchTask(true)
 }
 
 interface ActionContext {
