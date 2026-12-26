@@ -94,7 +94,7 @@
 
       <!-- 状态横幅 -->
       <el-alert
-        v-if="runStatus === 'WAITING_CONFIG'"
+        v-if="needsProfile"
         type="warning"
         :closable="false"
         show-icon
@@ -119,7 +119,7 @@
         :closable="false"
         show-icon
         title="你已接管浏览器，Agent 正在等待控制权归还"
-        description="完成后点击下方「归还控制」让 Agent 继续执行；归还前 Agent 不会操作页面。"
+        description="点击画面即可操作远程浏览器。输入完成后点击「归还控制」，Agent 会重新查看页面并继续任务。"
         class="detail-alert"
       />
       <el-alert
@@ -157,7 +157,17 @@
             <h2 class="panel-title">实时画面</h2>
             <span class="panel-sub">{{ frameSubtitle }}</span>
           </div>
+          <!-- 仅人工阶段挂载带输入的 M2 画面。控制权只能通过下方的 M3 按钮转移。 -->
+          <SessionStage
+            v-if="runStatus === 'WAITING_HUMAN' && sessionId"
+            :key="sessionId"
+            :session-id="sessionId"
+            :show-control="false"
+            :show-tip="false"
+            :inert="pending.return || pending.stop"
+          />
           <FrameViewer
+            v-else
             :frame-url="frameUrl"
             :viewport="viewport"
             :state="frameState"
@@ -179,7 +189,7 @@
               v-if="run"
               :status="run.status"
               :pending="pending"
-              :show-rerun="true"
+              :show-rerun="!needsProfile"
               @stop="onStop"
               @takeover="onTakeover"
               @return-control="onReturnControl"
@@ -240,6 +250,7 @@ import { useFrameStream } from '@/composables/m3/useFrameStream'
 import { useRunActions } from '@/composables/m3/useRunActions'
 import RunStatusTag from './components/RunStatusTag.vue'
 import FrameViewer from './components/FrameViewer.vue'
+import SessionStage from '@/views/M2/SessionStage.vue'
 import ControlBar from './components/ControlBar.vue'
 import EventTimeline from './components/EventTimeline.vue'
 import ResultPanel from './components/ResultPanel.vue'
@@ -423,6 +434,13 @@ const runEvents = useRunEvents(runId, {
 })
 const { events, polling: eventsPolling, loading: eventsLoading, error: eventsError } = runEvents
 
+// 配置异常会很快从 WAITING_CONFIG 收口为 STOPPED。刷新后也能恢复重选入口。
+const needsProfile = computed(() =>
+  runStatus.value === 'WAITING_CONFIG' ||
+  run.value?.errorCode === 'LOGIN_REQUIRED' ||
+  (runStatus.value === 'STOPPED' && events.value.some(e => e.type === 'run.waiting_config')),
+)
+
 const eventsErrorText = computed<string>(() =>
   eventsError.value ? apiErrorMessage(eventsError.value, '事件流拉取失败，正在自动重试') : '',
 )
@@ -528,7 +546,7 @@ const {
 const frameBusy = computed<boolean>(() => pending.stop || pending.takeover || pending.return)
 
 function isLiveFrameStatus(status: RunStatus | null): boolean {
-  return status === 'RUNNING' || status === 'WAITING_HUMAN'
+  return status === 'RUNNING'
 }
 
 function syncFrameMode(): void {
@@ -542,7 +560,7 @@ function syncFrameMode(): void {
     return
   }
   // 非实时状态：断开自动订阅但保留最后一帧（由叠层给出原因文案）
-  if (frameState.value !== 'idle') frameStream.pause()
+  frameStream.pause()
 }
 
 watch([sessionId, runStatus], () => {
@@ -574,8 +592,6 @@ function onRefreshFrame(): void {
 const frameOverlay = computed<{ text: string; tone: 'info' | 'success' | 'warning' | 'danger' }>(() => {
   const status = runStatus.value
   switch (status) {
-    case 'WAITING_HUMAN':
-      return { text: '你已接管浏览器，当前为人工操作画面；完成后请点击「归还控制」', tone: 'info' }
     case 'WAITING_CONFIRM':
       return { text: '等待人工确认，自动刷新已暂停；可点击「刷新画面」获取当前画面', tone: 'warning' }
     case 'WAITING_CONFIG':
@@ -620,7 +636,6 @@ const frameSubtitle = computed<string>(() => {
 
 const frameHint = computed<string>(() => {
   const status = runStatus.value
-  if (status === 'WAITING_HUMAN') return '你正在接管浏览器：Agent 暂停操作，画面持续显示人工操作结果。'
   if (status === 'WAITING_CONFIRM') return '确认期间不自动刷新画面，可点击「刷新画面」手动取一帧；处理完成后请到确认页批准或驳回。'
   if (status === 'WAITING_CONFIG') return '本次运行不会自动恢复；请到 Profile 页处理后，重选后重新发起 run。'
   if (status && isTerminalStatus(status)) return '运行已结束，实时画面不再订阅；完整过程可查看下方证据截图或前往回放页。'
@@ -682,7 +697,7 @@ async function onTakeover(): Promise<void> {
   actionError.value = ''
   try {
     await actions.takeover(r.runId)
-    ElMessage.success('已接管浏览器，Agent 已暂停操作，画面可继续查看')
+    ElMessage.success('已接管浏览器，点击画面即可操作')
   } catch (err) {
     handleActionError(err, '接管失败')
     return

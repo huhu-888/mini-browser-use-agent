@@ -16,7 +16,7 @@ export const STATUS_META: Record<RunStatus, StatusMeta> = {
   CREATED: { label: '已创建', type: 'info', live: true, hint: '任务已创建，正在准备执行' },
   QUEUED: { label: '排队中', type: 'warning', live: true, hint: '正在排队等待执行，尚未打开浏览器' },
   RUNNING: { label: '运行中', type: 'primary', live: true, hint: 'Agent 正在自动执行' },
-  WAITING_HUMAN: { label: '等待人工接管', type: 'warning', live: true, hint: '你正在控制浏览器，Agent 已暂停' },
+  WAITING_HUMAN: { label: '人工接管中', type: 'warning', live: true, hint: '你正在控制浏览器，Agent 已暂停' },
   WAITING_CONFIRM: { label: '等待确认', type: 'warning', live: true, hint: 'Agent 需要你确认后才会继续' },
   WAITING_CONFIG: { label: '需重新配置', type: 'danger', live: false, hint: '登录态不满足要求，本次运行无法继续' },
   SUCCEEDED: { label: '已成功', type: 'success', live: false, hint: '任务已完成' },
