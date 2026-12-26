@@ -34,6 +34,14 @@ class ReplayStatusResolverTest {
     }
 
     @Test
+    void terminalRunIsStillRecordingWhileM2IsFinalizingRecording() {
+        RunDetail run = run(RunStatus.SUCCEEDED, "session-1");
+        Recording recording = recording(Recording.StatusEnum.RECORDING, null);
+
+        assertThat(resolver.resolve(run, recording, NOW)).isEqualTo(ReplayStatus.RECORDING);
+    }
+
+    @Test
     void terminalRunWithoutRecordingIsDisabled() {
         assertThat(resolver.resolve(run(RunStatus.SUCCEEDED, "session-1"), null, NOW))
                 .isEqualTo(ReplayStatus.DISABLED);
