@@ -19,17 +19,37 @@ const key = randomBytes(32)
 let base, page, actions, sawTitle, expectedTitle, firstDecision, pause
 
 // 只有真实浏览器读到本次生成的标题后，模型替身才会返回 finish。
-let navigationGate
+let navigationGate, loginFixture = false, handoff
 const fixture = createServer(async (req, res) => {
+  if (req.url === '/login') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    return res.end('<title>Sign in</title><input type="password"><button>Sign in</button>')
+  }
+  if (req.url === '/typed' && handoff) {
+    handoff.typed = true
+    return res.writeHead(204).end()
+  }
   if (req.url === '/sample') {
     if (navigationGate) await navigationGate()
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
     return res.end('<title>' + title + '</title><h1>' + title + '</h1><p>Replay check</p>' +
-      '<script>const c=localStorage.getItem("theme"); if(c) document.title+=" "+c</script>')
+      (handoff ? '<input id="field" style="position:absolute;top:160px;left:40px;width:450px;height:65px">' +
+        '<script>field.oninput=()=>{document.title=field.value;if(field.value==="' + handoff.marker +
+        '") fetch("/typed")}</script>' : '') +
+      '<script>const c=localStorage.getItem("theme"); if(c) document.title+=" "+c;' +
+      (loginFixture ? 'if(c) document.body.insertAdjacentHTML("beforeend","<button>Log out</button>");' : '') + '</script>')
   }
   if (req.url !== '/chat/completions') return res.writeHead(404).end()
   let input = ''
   for await (const part of req) input += part
+  if (handoff?.hold && input.includes(title)) {
+    // 接管期间让模型保持在决策阶段，归还后旧决策应被作废。
+    handoff.hold = false
+    handoff.deciding = true
+    await Promise.race([handoff.released, delay(20000, undefined, { ref: false })])
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    return res.end(JSON.stringify({ choices: [{ message: { content: '{"action":"finish","result":{"stale":true}}' } }] }))
+  }
   if (input.includes(expectedTitle)) sawTitle = true
   // 人工接管发生在模型思考期间。交还时执行器会重新观察页面、重新请求导航。
   const action = pause ? actions[0] : actions.shift()
@@ -70,7 +90,7 @@ async function start(name, number, extra) {
     if (line.includes('Started ') && line.includes('Application in ')) {
       clearTimeout(timer)
       child.stdout.resume()
-      return
+      return child
     }
   }
   clearTimeout(timer)
@@ -194,10 +214,14 @@ async function checkProfile(profile) {
     storageStateCipher: data.toString('base64'), expectedVersion: profile.currentVersion, keyVersion: 1,
     sha256: createHash('sha256').update(data).digest('hex')
   }, 200, 'PUT')
+  const publicPage = await request(path + '/verify', {})
+  results.publicProbe = publicPage.result
+  if (process.argv.includes('--c5')) assert.equal(publicPage.result, 'UNKNOWN')
+  loginFixture = true
   const verified = await request(path + '/verify', {})
   assert.equal(verified.profileStatus, 'VALID')
   assert.equal(verified.profileVersion, stored.currentVersion)
-  results.profile = { version: stored.currentVersion, state: verified.profileStatus, fixture: 'local theme' }
+  results.profile = { version: stored.currentVersion, state: verified.profileStatus, fixture: 'local theme with Log out' }
   return { profileId: profile.profileId, profileVersion: stored.currentVersion }
 }
 
@@ -337,6 +361,27 @@ async function testApi(task) {
   const next = await request('/workflows/' + workflow.id + '/run', { params: {} }, 202)
   await verifyRun(next.runId, 'workflow')
   results.profile.preferenceObserved = sawTitle
+  if (process.argv.includes('--c5')) {
+    plan(true)
+    actions = [{ action: 'navigate', args: { url: page } },
+      { action: 'navigate', args: { url: new URL('/login', page).href } }]
+    const { runId } = await request('/runs', { ...task, ...binding }, 202)
+    let run, meta
+    for (let i = 0; i < 150; i++) {
+      run = await request('/runs/' + runId)
+      if (run.finishedAt) {
+        meta = await request('/profiles/' + profile.profileId)
+        if (meta.status === 'EXPIRED') break
+      }
+      await delay(200)
+    }
+    assert.equal(run.status, 'FAILED')
+    assert.equal(run.errorCode, 'LOGIN_REQUIRED')
+    assert.equal(run.stepsUsed, 2)
+    assert.equal(meta.status, 'EXPIRED')
+    results.logout = { runId, steps: run.stepsUsed, status: run.status, code: run.errorCode,
+      profileStatus: meta.status, screenshots: run.evidenceScreenshots.length }
+  }
 }
 
 try {
@@ -347,27 +392,46 @@ try {
   const server = await port()
   base = local(server)
   const worker = await port()
-  const webPort = process.argv.includes('--ui') ? await port() : null
+  const webPort = process.argv.includes('--ui') || process.argv.includes('--handoff') ? await port() : null
   const publicBase = webPort ? local(webPort) : base
   const redisPort = await startRedis()
   const serviceToken = secret()
-  await Promise.all([
-    start('browser-worker', worker, { SERVER_URL: base, SERVICE_TOKEN: serviceToken,
-      PROFILE_KEY_V1: key.toString('base64'),
-      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1', CHROMIUM_HEADLESS: 'true' }),
-    start('server', server, { JWT_SECRET: secret(), SERVICE_TOKEN: serviceToken,
+  const schema = process.env.M3_SMOKE_PG_SCHEMA
+  if (schema) {
+    assert.match(schema, /^m3_smoke_[a-z0-9_]{5,40}$/)
+    assert.ok(process.env.M3_SMOKE_PG_PASSWORD)
+    results.database = 'local PostgreSQL / ' + schema
+  }
+  const serverEnv = { JWT_SECRET: secret(), SERVICE_TOKEN: serviceToken,
+      ...(schema ? { SPRING_PROFILES_ACTIVE: 'postgres', DB_USER: 'minibrowser',
+        DB_URL: 'jdbc:postgresql://127.0.0.1:5432/minibrowser?currentSchema=' + schema,
+        DB_PASSWORD: process.env.M3_SMOKE_PG_PASSWORD } : process.argv.includes('--c5')
+        // Windows 结束子进程时可能不会运行 JVM 关闭钩子，项目成员关系要在重启前落盘。
+        ? { SPRING_DATASOURCE_URL: 'jdbc:h2:file:./apps/server/target/smoke-' + randomUUID() + ';WRITE_DELAY=0' } : {}),
       REDIS_HOST: '127.0.0.1', REDIS_PORT: redisPort,
       M3_CONTRACT_BASE_URL: base + '/api', M4_CONTRACT_BASE_URL: base + '/api', M5_M3_MODE: 'http',
       M3_BASE_URL: base, DEEPSEEK_BASE_URL: mock, DEEPSEEK_API_KEY: secret(), DEEPSEEK_MAX_RETRIES: '0',
       WORKER_BASE_URL: local(worker), WORKER_START_TIMEOUT_MS: '25000',
       OBJECT_STORE_ROOT: 'apps/server/target/replay-smoke/' + randomUUID(),
       M2_WS_PUBLIC_BASE: publicBase.replace(/^http/, 'ws'),
-      OBJECT_STORE_PUBLIC_BASE: publicBase + '/api', OBJECT_STORE_SECRET: secret() })
+      OBJECT_STORE_PUBLIC_BASE: publicBase + '/api', OBJECT_STORE_SECRET: secret() }
+  const [, app] = await Promise.all([
+    start('browser-worker', worker, { SERVER_URL: base, SERVICE_TOKEN: serviceToken,
+      PROFILE_KEY_V1: key.toString('base64'),
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1', CHROMIUM_HEADLESS: 'true' }),
+    start('server', server, serverEnv)
   ])
   const account = { email: 'm3@test.local', password: secret() }
   await request('/auth/register', account, 201)
   headers.Authorization = 'Bearer ' + (await request('/auth/login', account)).token
   headers['X-Project-Id'] = (await request('/projects', { name: 'M3 test' }, 201)).id
+  if (process.argv.includes('--c5')) {
+    // 项目由注册后的用户创建。重启本次脚本创建的进程，以真实项目 ID 限定服务令牌。
+    const closed = once(app, 'exit')
+    app.kill()
+    await closed
+    await start('server', server, { ...serverEnv, SERVICE_TOKEN_PROJECT_ID: headers['X-Project-Id'] })
+  }
   const { items } = await request('/cases')
   assert.equal(items.length, 5)
   results.cases = items.length
@@ -386,7 +450,19 @@ try {
       pause = false
       actions.splice(1, 0, { action: 'ask_human', question: '是否继续读取测试页标题？' })
     }
-    results.ui = await testUi({ base, webPort, account, sample: page, expectedTitle, goal, request, prepareApproval })
+    function prepareHandoff(mode) {
+      plan(false)
+      pause = false
+      const state = { marker: 'm3' + randomBytes(3).toString('hex'), hold: mode === 'running' }
+      state.released = new Promise(resolve => { state.release = resolve })
+      handoff = state
+      expectedTitle = state.marker
+      actions.at(-1).result.title = expectedTitle
+      if (mode === 'confirmation') actions.splice(1, 0, { action: 'ask_human', question: '需要人工输入' })
+      return state
+    }
+    results.ui = await testUi({ base, webPort, account, sample: page, expectedTitle, goal, request, prepareApproval,
+      prepareHandoff: process.argv.includes('--handoff') ? prepareHandoff : undefined })
     assert.ok(sawTitle)
   } else {
     await testApi(task)
