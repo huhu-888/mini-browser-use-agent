@@ -37,15 +37,26 @@ class M2ProfileProbeTest {
         when(sessions.create(anyString(), any())).thenReturn(session());
     }
 
+    /**
+     * 没有任何登录信号的页面一律 UNKNOWN，且探测完必须停会话。
+     *
+     * <p>本用例原名 {@code loggedInPageReturnsLoggedInAndStopsSession}、断言 LOGGED_IN，
+     * 但它的观测里 title 是 "Example Domain"、只有一个 heading「Welcome」，
+     * 从来没有任何登录证据——那是「把公开页当成已登录」这个假通过的固化。
+     * 2026-12-26 用真实站点复现：{@code https://example.com} 落在同一条兜底分支上
+     * 被判成 LOGGED_IN，而它从未登录过任何账号。
+     *
+     * <p>「探测完要停会话」这条与判定结论无关，保留验证。
+     */
     @Test
-    void loggedInPageReturnsLoggedInAndStopsSession() {
+    void pageWithoutLoginSignalsReturnsUnknownAndStopsSession() {
         ObservationDtos.Observation obs = observation("https://example.com/home", "Example Domain",
                 List.of(node("heading", "Welcome", "", "div")));
         when(sessions.observe(PROJECT, "s1")).thenReturn(obs);
         when(sessions.act(anyString(), anyString(), any())).thenReturn(navOk());
 
         assertThat(probe.probe(PROJECT, PROFILE, REF, 2, SITE, "verify"))
-                .isEqualTo(ProfileProbe.Outcome.LOGGED_IN);
+                .isEqualTo(ProfileProbe.Outcome.UNKNOWN);
         verify(sessions).stop(PROJECT, "s1");
         verify(sessions).create(anyString(), any());
     }
@@ -247,15 +258,22 @@ class M2ProfileProbeTest {
                 .isEqualTo(ProfileProbe.Outcome.LOGGED_IN);
     }
 
+    /**
+     * visibleText 为 null 时不能 NPE，且没有登录信号时仍返回 UNKNOWN。
+     *
+     * <p>本用例原名 {@code nullVisibleTextFallsBackToTitleAndNodes}，断言「靠 title / nodes
+     * 兜底判成 LOGGED_IN」——兜底方向本来就错了，所以连同断言一起改。
+     * 保留 {@code null} 入参，是为了继续锁住「null 不参与文本匹配、也不触发空指针」这条。
+     */
     @Test
-    void nullVisibleTextFallsBackToTitleAndNodes() {
+    void nullVisibleTextWithoutLoginSignalsReturnsUnknown() {
         ObservationDtos.Observation obs = observation("https://example.com/home", "Example",
                 List.of(node("heading", "Welcome", "", "div")), null);
         when(sessions.observe(PROJECT, "s1")).thenReturn(obs);
         when(sessions.act(anyString(), anyString(), any())).thenReturn(navOk());
 
         assertThat(probe.probe(PROJECT, PROFILE, REF, 2, SITE, "verify"))
-                .isEqualTo(ProfileProbe.Outcome.LOGGED_IN);
+                .isEqualTo(ProfileProbe.Outcome.UNKNOWN);
     }
 
     @Test

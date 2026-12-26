@@ -238,9 +238,17 @@ public class M2ProfileProbe implements ProfileProbe {
                 || (visibleText != null && containsAny(visibleText, LOGIN_TEXT_WORDS))) {
             return Outcome.LOGIN_REQUIRED;
         }
-        boolean meaningful = !title.isBlank() || !nodes.isEmpty()
-                || (visibleText != null && !visibleText.isBlank());
-        return meaningful ? Outcome.LOGGED_IN : Outcome.UNKNOWN;
+        // 兜底一律 UNKNOWN：看不出登录痕迹时，正确答案是「不知道」，不是「已登录」。
+        //
+        // 原来这里写的是「title 非空 / 节点非空 / 正文非空 → LOGGED_IN」，方向是反的。
+        // 一个不需要登录的公开页必然满足「有标题、有内容」，于是必然被判成已登录：
+        // 2026-12-26 实测 https://example.com 就落在这条上（title=Example Domain、
+        // 1 个节点、正文 911 字），而它从没登录过任何账号。
+        //
+        // UNKNOWN 的落库口径由 M6 定：不改状态、不刷新 lastVerifiedAt
+        // （见 ProfileStorageService.applyVerifyResult），调用方据此维持原状态，
+        // 既不会误伤原本有效的 Profile，也不会把「没验证成功」伪造成「刚验证成功」。
+        return Outcome.UNKNOWN;
     }
 
     private static boolean isLoginPath(String url) {
