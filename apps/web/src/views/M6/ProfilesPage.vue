@@ -64,7 +64,7 @@
         <el-table-column label="更新时间" width="180">
           <template #default="{ row }">{{ formatTime(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="300" fixed="right">
+        <el-table-column label="操作" width="380" fixed="right">
           <template #default="{ row }">
             <div class="row-actions">
               <el-button link type="primary" @click="openDetail(row)">详情</el-button>
@@ -82,7 +82,7 @@
                 </el-button>
               </el-tooltip>
               <el-tooltip
-                :content="canLoad(row) ? '' : '登录态已失效，请先点击「更新登录态」'"
+                :content="canLoad(row) ? '' : '登录态已失效，请先点击「页面登录」或「手工更新」'"
                 :disabled="canLoad(row)"
                 placement="top"
               >
@@ -92,7 +92,8 @@
                   </el-button>
                 </span>
               </el-tooltip>
-              <el-button link type="primary" @click="openStorage(row)">更新登录态</el-button>
+              <el-button link type="primary" @click="openLogin(row)">页面登录</el-button>
+              <el-button link type="primary" @click="openStorage(row)">手工更新</el-button>
               <el-button
                 link
                 type="danger"
@@ -428,6 +429,10 @@ async function load() {
 
 function goSettings() {
   void router.push('/settings')
+}
+
+function openLogin(row: ProfileMeta) {
+  void router.push({ name: 'profile-login', params: { profileId: row.profileId } })
 }
 
 function statusInfo(status: string) {
