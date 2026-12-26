@@ -88,7 +88,16 @@ public class RunController {
         return queryService.listRunArtifacts(ProjectHeader.require(projectId), runId, kind, afterSeq, limit);
     }
 
-    /** 证据帧取图：GET /api/runs/{runId}/artifacts/content?seq=N → 302 到预签名地址（永久有效但需要 JWT）。 */
+    /**
+     * 证据帧取图：GET /api/runs/{runId}/artifacts/content?seq=N → 302 到预签名地址（永久有效但需要 JWT）。
+     *
+     * <p><b>本地对象存储的地址返回同源相对路径</b>：M2 的 {@code OBJECT_STORE_PUBLIC_BASE} 可以是
+     * 绝对地址（如 {@code http://localhost:8080/api}），而前端统一通过同源 {@code /api} 访问
+     * （开发期由 Vite 代理，部署期由反向代理）。浏览器 fetch 带 Authorization 跟随跨源 302 时
+     * 会向媒体地址发预检，但 M2 的匿名媒体端点只放行 GET、不提供 CORS 响应头，最终表现为
+     * 页面上的 “Failed to fetch”。这里仅把 M2 本地媒体端点 {@code /api/media/**} 的绝对
+     * Location 收敛为相对路径，让浏览器继续走同源代理；MinIO 等外部预签名地址保持原样。
+     */
     @GetMapping("/{runId}/artifacts/content")
     public ResponseEntity<Void> resolveArtifactContent(@RequestHeader(value = "X-Project-Id", required = false) String projectId,
                                                        @RequestHeader(value = "Authorization", required = false) String authorization,
@@ -102,7 +111,23 @@ public class RunController {
         if (location == null || location.isBlank()) {
             throw new M3ApiException(404, "artifact-not-found", "产物不存在或预签名地址不可用");
         }
-        return ResponseEntity.status(HttpStatus.FOUND).location(URI.create(location)).build();
+        return ResponseEntity.status(HttpStatus.FOUND).location(browserReachableLocation(location)).build();
+    }
+
+    /**
+     * 把 M2 本地媒体端点的绝对地址转成相对路径；其余地址原样返回。
+     */
+    private static URI browserReachableLocation(String location) {
+        URI uri = URI.create(location);
+        if (uri.isAbsolute()
+                && uri.getRawAuthority() != null
+                && ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+                && uri.getRawPath() != null
+                && uri.getRawPath().startsWith("/api/media/")) {
+            String query = uri.getRawQuery();
+            return URI.create(uri.getRawPath() + (query == null || query.isEmpty() ? "" : "?" + query));
+        }
+        return uri;
     }
 
     // ------------------------------------------------------------------ 运行控制（202）
