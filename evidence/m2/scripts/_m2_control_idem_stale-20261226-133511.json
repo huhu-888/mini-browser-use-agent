@@ -1,0 +1,119 @@
+{
+  "verdict": "DONE",
+  "note": "stale = 幂等请求的返回体与跑完后库内实际值不一致。这是已知窗口（L13），不是数据完整性缺陷",
+  "rounds": 12,
+  "stale": 11,
+  "undecided": 0,
+  "sessionId": "9410dea3-2c8f-4f81-81a8-b66d797ae2ef",
+  "at": "2026-12-26T05:35:11.849183+00:00",
+  "detail": [
+    {
+      "round": 1,
+      "from": "AGENT/v0",
+      "idemCode": 409,
+      "flipCode": 200,
+      "idemSaid": "None/vNone",
+      "dbAfter": "HUMAN/v1",
+      "verdict": "idem-rejected"
+    },
+    {
+      "round": 2,
+      "from": "AGENT/v2",
+      "idemCode": 200,
+      "flipCode": 200,
+      "idemSaid": "AGENT/v2",
+      "dbAfter": "HUMAN/v3",
+      "verdict": "stale"
+    },
+    {
+      "round": 3,
+      "from": "AGENT/v4",
+      "idemCode": 200,
+      "flipCode": 200,
+      "idemSaid": "AGENT/v4",
+      "dbAfter": "HUMAN/v5",
+      "verdict": "stale"
+    },
+    {
+      "round": 4,
+      "from": "AGENT/v6",
+      "idemCode": 200,
+      "flipCode": 200,
+      "idemSaid": "AGENT/v6",
+      "dbAfter": "HUMAN/v7",
+      "verdict": "stale"
+    },
+    {
+      "round": 5,
+      "from": "AGENT/v8",
+      "idemCode": 200,
+      "flipCode": 200,
+      "idemSaid": "AGENT/v8",
+      "dbAfter": "HUMAN/v9",
+      "verdict": "stale"
+    },
+    {
+      "round": 6,
+      "from": "AGENT/v10",
+      "idemCode": 200,
+      "flipCode": 200,
+      "idemSaid": "AGENT/v10",
+      "dbAfter": "HUMAN/v11",
+      "verdict": "stale"
+    },
+    {
+      "round": 7,
+      "from": "AGENT/v12",
+      "idemCode": 200,
+      "flipCode": 200,
+      "idemSaid": "AGENT/v12",
+      "dbAfter": "HUMAN/v13",
+      "verdict": "stale"
+    },
+    {
+      "round": 8,
+      "from": "AGENT/v14",
+      "idemCode": 200,
+      "flipCode": 200,
+      "idemSaid": "AGENT/v14",
+      "dbAfter": "HUMAN/v15",
+      "verdict": "stale"
+    },
+    {
+      "round": 9,
+      "from": "AGENT/v16",
+      "idemCode": 200,
+      "flipCode": 200,
+      "idemSaid": "AGENT/v16",
+      "dbAfter": "HUMAN/v17",
+      "verdict": "stale"
+    },
+    {
+      "round": 10,
+      "from": "AGENT/v18",
+      "idemCode": 200,
+      "flipCode": 200,
+      "idemSaid": "AGENT/v18",
+      "dbAfter": "HUMAN/v19",
+      "verdict": "stale"
+    },
+    {
+      "round": 11,
+      "from": "AGENT/v20",
+      "idemCode": 200,
+      "flipCode": 200,
+      "idemSaid": "AGENT/v20",
+      "dbAfter": "HUMAN/v21",
+      "verdict": "stale"
+    },
+    {
+      "round": 12,
+      "from": "AGENT/v22",
+      "idemCode": 200,
+      "flipCode": 200,
+      "idemSaid": "AGENT/v22",
+      "dbAfter": "HUMAN/v23",
+      "verdict": "stale"
+    }
+  ]
+}
