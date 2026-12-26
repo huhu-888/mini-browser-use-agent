@@ -11,9 +11,13 @@
     "dev:web": "npm --prefix apps/web run dev",
     "dev:infra": "docker compose -f deploy/docker-compose.yml up -d",
     "build:java": "./mvnw -q -DskipTests package",
-    "test:java": "./mvnw -q test"
+    "test:java": "./mvnw -q test",
+    "test:e2e": "playwright test"
   },
   "engines": {
     "node": ">=18"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.48.0"
   }
 }

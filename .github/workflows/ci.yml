@@ -39,3 +39,51 @@ jobs:
 
       - name: Build & test Java
         run: ./mvnw -B test
+
+  # M5 工作流的前端 E2E：真页面 + mock 的 M3（不花模型 tokens，见 playwright.config.ts）。
+  # 单独一个 job 而不是塞进 check：它要装 Chromium、起后端和 dev server，耗时和 check 不是一个量级，
+  # 塞一起会让每张 PR 的必过门槛变慢；单独 job 失败也能一眼看出是 E2E 挂了而不是 Java 挂了。
+  m5-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/web/package-lock.json
+
+      # playwright.config.ts 的 webServer 要起这个 jar
+      - name: Build server jar
+        run: ./mvnw -B -DskipTests package
+
+      - name: Install deps
+        run: npm ci && npm --prefix apps/web ci
+
+      # 只装 Chromium：E2E 的 project 只有 chromium
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run M5 E2E
+        run: npx playwright test
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m5-e2e-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7

@@ -10,8 +10,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
 import java.util.LinkedHashMap;
@@ -95,7 +95,12 @@ public class HttpRunTaskGateway implements RunTaskGateway {
         } catch (RestClientResponseException ex) {
             // 上游错误原样透传：400/401/403/429 的语义由 M3 定义，M5 不重新包装
             throw passthrough(ex);
-        } catch (ResourceAccessException ex) {
+        } catch (RestClientException ex) {
+            // 传输层异常统一按 503 处理，**不重试**（M5-04）。
+            // 必须 catch RestClientException 而不是只 catch ResourceAccessException：
+            // 实测读超时时底层 SocketTimeoutException 会在响应体转换阶段被包成普通
+            // RestClientException（"Error while extracting response ..."），
+            // 只 catch ResourceAccessException 会漏到全局兜底，变成 500 internal。
             log.warn("M5 调 M3 POST /runs 超时/不可达（按 M5-04 不重试）: {}", ex.getMessage());
             throw new ApiException(503, "internal",
                     "M3 未在 connect 1s / read 3s 内响应，本次运行未提交成功。已按约定不自动重试，请稍后手动重试");
