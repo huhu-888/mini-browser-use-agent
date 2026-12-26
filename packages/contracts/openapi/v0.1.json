@@ -1010,7 +1010,7 @@
         ],
         "operationId": "takeoverRun",
         "summary": "人工接管（RUNNING / WAITING_CONFIRM → WAITING_HUMAN；RUNNING 时控制锁转 HUMAN，WAITING_CONFIRM 时锁已为 HUMAN）",
-        "description": "按 run 当前状态分两条路径：① RUNNING：三步顺序不可反——置 WAITING_HUMAN 并 park 循环、等循环确认已停（内存信号，超时 3s）、调 M2 transferControl(holder=HUMAN, expectedVersion=N)；三步全成功才返 202，M2 返 409 则整体回滚为 RUNNING 并返 409。② WAITING_CONFIRM（确认门页「我来操作」）：ask_human 已先把 M2 控制锁转给 HUMAN（agent_handover）并镜像了新版本，接管只需在同步锁下本地 CAS WAITING_CONFIRM→WAITING_HUMAN 并写 human.takeover 事件，不再调用 M2 transferControl、controlVersion 保持不变；之后用 POST /runs/{runId}/return 交还控制权。",
+        "description": "RUNNING 时先预约安全点，等待在途动作和截图结束（最多 3 秒），或在模型决策期间作废当前决策。重新校验状态后将 run 转为 WAITING_HUMAN，再调用 M2 transferControl(holder=HUMAN, expectedVersion=N)。M2 版本冲突时尝试回滚为 RUNNING 并返回 409。WAITING_CONFIRM 时 ask_human 已把 M2 控制权交给 HUMAN，接管只需在本地转为 WAITING_HUMAN 并写 human.takeover，不再次交权，controlVersion 不变。两种入口都通过 POST /runs/{runId}/return 归还控制。",
         "parameters": [
           {
             "$ref": "#/components/parameters/ProjectId"

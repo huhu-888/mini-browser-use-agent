@@ -10,6 +10,7 @@
 
 | 日期 | 合并 | 改了什么 | 影响谁 / 对方要做什么 |
 |---|---|---|---|
+| 12-26 | M3 人工接管 | `POST /runs/{runId}/takeover` 支持从 WAITING_CONFIRM 接管，沿用现有控制版本。RUNNING 接管先等安全点再交权。请求和响应字段不变 | M3 确认页接管后由详情页归还。M2 无需重复交权，M4 可沿用 human.takeover 和 human.return 事件 |
 | 12-08 23:04 | #4 `2c8bf7b` | `check.mjs` 放宽错误体规则：接受 `allOf[0]=ErrorBody` 的扩展体（≥2 项），不再只认 `$ref ErrorBody` | **全员**：C5 的 `ProfileConflictError` 属于合规写法；自己的 4xx 仍只允许这两种写法，仍禁止 inline |
 | 12-09 11:22 | #5 `60c483d` | C3 事后审计 4 条必改：补 3 个 404/409 码、`profile-version-invalid` 改 kebab、3 处 409 统一 `session-version-conflict`、`TaskEvent` 去三态（`payload` 进 required + `nullable`） | **M3**：`TaskEvent.payload` 现在必填，可空要显式 `null`；**M4**：读事件时 `payload` 不再可能是「字段缺失」 |
 | 12-09 11:40 | #6 `1b441f7` | 新增 3 个 path：`POST /profiles/load`、`GET /sessions/{id}/recording`、`GET /sessions/{id}/recording/frames`；新增 4 个 schema：`LoadProfileRequest`、`ProfileConflictError`、`RecordingFrame`、`RecordingFramesPage`；新增 4 个码：`profile-version-conflict`、`profile-login-required`、`profile-not-verified`、`recording-not-found`；`listRecordingFrames` 分页 `default=200 / max=500` | **M6**：`ProfileConflictError` 由 C2 真源持有，C5 的同名列必须逐键一致；**M4**：录像接口就绪，分页参数按 200/500 |
