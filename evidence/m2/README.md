@@ -17,6 +17,7 @@
 | `m2-stability-23min-20261220.log` | 同上那轮的逐 30 秒采样日志，含开工阶段 10 台建成耗时 |
 | `c2-c3-c5-复测-20261226.md` | 12-26 复测：C2 冲突在 `901e977` 上重跑 16×20=320 次仍 PASS（并纠正分工表「零实测」的过时记录）；C3 帧表 0 条的根因定位到「全仓库无 `agent_run_artifact` 写入路径」；C5 example.com 假通过对照实验 |
 | `week3-leftover-20261223.md` | **Week 3 联调结果与遗留清单（M2 侧）**——5 条出门条件逐条对照 + L1~L13 遗留项，12-26 已更新到最新（含 C5 假通过 L12、幂等快照窗口 L13、撤回误判的 L10）。对外汇报以本文为准，别用 `README.md` 的旧摘要 |
+| `scripts/_m2_profile_judge_contrast.py` | 复现 L12：`judge()` 逐行复刻（非调用本体），对照 `example.com` 与 `passport.bilibili.com/login`，证明前者被判成 `LOGGED_IN` |
 | `scripts/_m2_control_idem_stale.py` | 复现 L13：`/control` 幂等短路返回读时刻快照的窗口。两请求同刻出发，比对返回体与跑完后库内值 |
 | `scripts/*.py` | 产生上述数据的全部脚本，可直接复跑 |
 
