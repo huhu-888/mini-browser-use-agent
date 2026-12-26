@@ -22,7 +22,55 @@ function hasPaintedTitle(selector) {
   return false
 }
 
-export async function testUi({ base, webPort, account, sample, expectedTitle, goal, request, prepareApproval }) {
+// 两种入口都必须真正把点击和按键送到远端页面，由归还后的 Agent 从观察中读回输入值。
+async function testHandoff(ui, sample, request, prepare, capture) {
+  const checks = []
+  for (const mode of ['running', 'confirmation']) {
+    const state = prepare(mode)
+    const { taskId, runId } = await request('/runs', { startUrl: sample, goal: '人工输入后读取标题' }, 202)
+    const path = '/runs/' + runId
+    await ui.goto(new URL('/tasks/' + taskId, ui.url()).href)
+    if (mode === 'running') {
+      for (let i = 0; i < 900 && !state.deciding; i++) await new Promise(r => setTimeout(r, 100))
+      assert.ok(state.deciding, 'did not reach model decision')
+      await ui.getByRole('button', { name: '接管', exact: true }).click()
+    } else {
+      await ui.locator('.banner-actions').getByRole('button', { name: '去确认' }).click({ timeout: 90000 })
+      await ui.getByRole('button', { name: '我来操作', exact: true }).click()
+    }
+    const canvas = ui.locator('.session-stage canvas.is-interactive')
+    await canvas.waitFor()
+    assert.equal(await ui.locator('.frame-viewer, .session-stage button:has-text("交还控制")').count(), 0)
+    const taken = await request(path)
+    assert.equal(taken.status, 'WAITING_HUMAN')
+    const box = await canvas.boundingBox()
+    await canvas.click({ position: { x: box.width * 170 / 1280, y: box.height * 190 / 720 } })
+    await ui.keyboard.type(state.marker, { delay: 90 })
+    for (let i = 0; i < 100 && !state.typed; i++) await new Promise(r => setTimeout(r, 100))
+    assert.ok(state.typed, 'remote page did not receive keyboard input')
+    await ui.waitForTimeout(800) // 等远端最后一次输入对应的帧到达再截图
+    await capture('handoff-' + mode)
+    await ui.getByRole('button', { name: '归还控制', exact: true }).click()
+    await ui.locator('.session-stage').waitFor({ state: 'detached' })
+    state.release()
+    const result = ui.locator('.result-pre')
+    await result.waitFor({ state: 'attached', timeout: 30000 })
+    if (!await result.isVisible()) await ui.locator('details.result-json summary').click()
+    assert.ok((await result.innerText()).includes(state.marker))
+    const finished = await request(path)
+    assert.equal(finished.status, 'SUCCEEDED')
+    assert.equal(finished.controlVersion, taken.controlVersion + 1)
+    assert.equal(finished.result.title, state.marker)
+    const { items } = await request(path + '/events')
+    assert.deepEqual(items.filter(e => e.type.startsWith('human.')).map(e => e.type),
+      ['human.takeover', 'human.return'])
+    checks.push({ mode, runId, status: finished.status, inputReceived: state.typed, reread: true,
+      versions: [taken.controlVersion, finished.controlVersion], screenshots: finished.evidenceScreenshots.length })
+  }
+  return checks
+}
+
+export async function testUi({ base, webPort, account, sample, expectedTitle, goal, request, prepareApproval, prepareHandoff }) {
   const { chromium } = require('playwright-core')
   const root = resolve('apps/web')
   const vite = dirname(createRequire(resolve(root, 'package.json')).resolve('vite/package.json'))
@@ -52,6 +100,11 @@ export async function testUi({ base, webPort, account, sample, expectedTitle, go
     await ui.locator('input[type=password]').fill(account.password)
     await ui.locator('button.submit').click()
     await ui.locator('.case-card').nth(4).waitFor()
+    if (prepareHandoff) {
+      const handoffs = await testHandoff(ui, sample, request, prepareHandoff, capture)
+      assert.deepEqual(failedRequests, [])
+      return { handoffs }
+    }
     assert.equal(await ui.locator('.case-card').count(), 5)
     await capture('home')
     await ui.locator('.case-card').filter({ hasText: '读取网页标题' }).click()

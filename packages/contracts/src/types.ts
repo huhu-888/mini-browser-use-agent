@@ -336,7 +336,7 @@ export interface RunTaskRequest {
   source?: TaskSource
 }
 
-/** run 状态（9 值闭合）。WAITING_HUMAN＝锁在人手上（页面人工接管）；WAITING_CONFIG＝锁已释放、等用户重选 Profile 配置（版本冲突/未验证/登录失效），二者必须分开；WAITING_CONFIRM＝锁仍在 Agent 手上但循环已 park。**2026-12-13 定稿：WAITING_CONFIG 不可自恢复，判为准终态**——进入后没有任何接口能让原 run 带着新 Profile 继续跑（RunDetail 无 profile 字段、无 PATCH /runs、RunTaskRequest 无 taskId），只能由 M3 在锁释放后置 STOPPED；用户重选后**新建 task + run**。前端文案只能是「重选后重新发起 run」，不许写「改了配置继续跑」。上一次用的登录态由 TaskDetail 的创建时快照（profileId/profileVersion）呈现，不回读 Profile 当前版本 */
+/** run 状态（9 值闭合）。WAITING_HUMAN＝锁在人手上（页面人工接管）；WAITING_CONFIG＝锁已释放、等用户重选 Profile 配置（版本冲突/未验证/登录失效），二者必须分开；WAITING_CONFIRM＝ask_human 已先将控制锁交 HUMAN（agent_handover）并镜像新版本，循环 park 等确认或人工接管；approve/reject 时再交回 AGENT 并继续，人工接管则本地转 WAITING_HUMAN、之后由 return 交还。**2026-12-13 定稿：WAITING_CONFIG 不可自恢复，判为准终态**——进入后没有任何接口能让原 run 带着新 Profile 继续跑（RunDetail 无 profile 字段、无 PATCH /runs、RunTaskRequest 无 taskId），只能由 M3 在锁释放后置 STOPPED；用户重选后**新建 task + run**。前端文案只能是「重选后重新发起 run」，不许写「改了配置继续跑」。上一次用的登录态由 TaskDetail 的创建时快照（profileId/profileVersion）呈现，不回读 Profile 当前版本 */
 export type RunStatus = 'CREATED' | 'QUEUED' | 'RUNNING' | 'WAITING_HUMAN' | 'WAITING_CONFIG' | 'WAITING_CONFIRM' | 'SUCCEEDED' | 'FAILED' | 'STOPPED'
 
 /** C3 事件类型（11 值闭合）。一期不做 SSE，M4 用 GET /runs/{runId}/events 轮询拉增量 */
@@ -470,7 +470,7 @@ export interface RunStatusResponse {
 export interface TakeoverResponse {
   runId: string
   status: RunStatus
-  /** 接管后的新版本，前端 WS 上行帧必须带它 */
+  /** 接管后的控制权版本，前端 WS 上行帧必须带它：RUNNING 路径为 M2 transferControl 返回的新版本；WAITING_CONFIRM 路径沿用 ask_human 已镜像的版本（不递增） */
   controlVersion: number
   sessionId: string
   /** M2 的帧订阅 WS 相对路径 /ws/sessions/{id}/frames，握手用 C2 的 ws-ticket（一次一票） */
@@ -481,7 +481,7 @@ export interface ConfirmRequest {
   decision: 'approve' | 'reject'
   /** decision=reject 时必填，回灌下一轮 prompt */
   note?: string
-  /** 沿用 C2 的 session 控制权版本号（takeover 时由 M2 在 TakeoverResponse 下发），不是 run 自身的版本；本字段只用于防误点，不匹配返 409 session-version-conflict */
+  /** 沿用 C2 的 session 控制权版本号（WAITING_CONFIRM 时由 ask_human 的 M2 transferControl(agent_handover) 下发并镜像到 run；确认门人工接管不递增版本），不是 run 自身的版本；本字段只用于防误点，不匹配返 409 session-version-conflict */
   controlVersion: number
 }
 

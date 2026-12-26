@@ -147,6 +147,7 @@ public class RunExecutor {
 
         // 1) Profile 快照校验 + profileRef
         String profileRef = null;
+        String profileSite = null;
         if (task.getProfileId() != null && !task.getProfileId().isBlank()) {
             ProfileInfo profile;
             try {
@@ -166,18 +167,18 @@ public class RunExecutor {
                 finisher.finishFailed(runId, RunFailReason.PROFILE_DELETED, "Profile 不存在或已删除");
                 return;
             }
-            if (!"VALID".equals(profile.status())) {
-                reportObservationBestEffort(task, runId, "LOGIN_REQUIRED", 0);
-                finisher.markWaitingConfig(runId, task.getProfileVersion(), "profile-login-required");
-                return;
-            }
             if (profile.currentVersion() != null && task.getProfileVersion() != null
                     && !profile.currentVersion().equals(task.getProfileVersion())) {
-                reportObservationBestEffort(task, runId, "LOGIN_REQUIRED", 0);
-                finisher.markWaitingConfig(runId, task.getProfileVersion(), "profile-version-changed");
+                finisher.markWaitingConfig(runId, task.getProfileVersion(), "profile-version-conflict");
+                return;
+            }
+            if (!"VALID".equals(profile.status())) {
+                handleProfileConflict(task, runId, "EXPIRED".equals(profile.status())
+                        ? "profile-login-required" : "profile-not-verified");
                 return;
             }
             profileRef = profile.profileRef();
+            profileSite = profile.site();
         }
 
         // 2) 创建会话（429 worker-capacity-exhausted：退避重试直到拿到额度或 deadline）
@@ -296,6 +297,16 @@ public class RunExecutor {
                     return;
                 }
                 continue;
+            }
+            // 不把登录表单送给模型。只有成功抢到终态的线程才上报，避免用户停止后误改 Profile。
+            if (LoginWallDetector.detected(profileSite, obs)) {
+                if (handle.isCancelled()) return;
+                if (registry.isTakeoverPending(runId)) continue;
+                screenshots.capture(steps);
+                if (finisher.finishFailed(runId, RunFailReason.LOGIN_REQUIRED, "页面要求重新登录，请验证 Profile 后重新发起任务")) {
+                    reportObservationBestEffort(task, runId, "LOGIN_REQUIRED", steps);
+                }
+                return;
             }
             ScreenshotInfo shot = obs.screenshot();
             String tempKey = shot == null ? null : shot.key();
@@ -603,8 +614,7 @@ public class RunExecutor {
                         return null;
                     }
                     if (status == 409 || status == 400 || status == 422) {
-                        reportObservationBestEffort(task, runId, "LOGIN_REQUIRED", 0);
-                        finisher.markWaitingConfig(runId, task.getProfileVersion(), "profile-login-required");
+                        handleProfileConflict(task, runId, code);
                         return null;
                     }
                 }
@@ -781,21 +791,35 @@ public class RunExecutor {
         String capture(int steps) {
             int step = Math.max(1, steps);
             if (step <= lastStep || handle.isCancelled()) return null;
-            if (lastStep > 0) {
-                long elapsedMs = (System.nanoTime() - lastAttemptNanos) / 1_000_000L;
-                if (elapsedMs < 300 && !sleepInterruptibly(handle, 300 - elapsedMs)) return null;
-            }
             lastStep = step;
-            lastAttemptNanos = System.nanoTime();
-            try {
-                var snapshot = sessionClient.createSnapshot(sessionId, projectId, token, "step", step);
-                if (snapshot != null && !handle.isCancelled()) {
-                    return finisher.saveScreenshotIfRunning(handle.runId(), step, snapshot);
+            // 导航期间 M2 可能暂时没有帧。只重试取帧，不重试结果不确定的数据库提交。
+            for (int attempt = 1; attempt <= 2; attempt++) {
+                if (lastAttemptNanos != 0) {
+                    long elapsedMs = (System.nanoTime() - lastAttemptNanos) / 1_000_000L;
+                    if (elapsedMs < 300 && !sleepInterruptibly(handle, 300 - elapsedMs)) return null;
                 }
-            } catch (RuntimeException ex) {
-                // 存证失败不改变任务终态，不把签名 URL 或访问令牌写入日志。
-                log.warn("m3 screenshot skipped runId={} step={} error={}",
-                        handle.runId(), step, ex.getClass().getSimpleName());
+                if (handle.isCancelled()) return null;
+                lastAttemptNanos = System.nanoTime();
+                String phase = "snapshot";
+                try {
+                    var snapshot = sessionClient.createSnapshot(sessionId, projectId, token, "step", step);
+                    if (snapshot == null) throw new IllegalStateException("empty snapshot");
+                    phase = "persist";
+                    String key = finisher.saveScreenshotIfRunning(handle.runId(), step, snapshot);
+                    if (key == null) {
+                        log.info("m3 screenshot discarded runId={} step={} reason=not-running", handle.runId(), step);
+                    }
+                    return key;
+                } catch (RuntimeException ex) {
+                    int status = ex instanceof M3ClientException client ? client.status() : -1;
+                    boolean retry = attempt == 1 && phase.equals("snapshot")
+                            && (status == 0 || status == 429 || status >= 500)
+                            && !handle.isCancelled() && !registry.isTakeoverPending(handle.runId());
+                    log.warn("m3 screenshot {} runId={} step={} phase={} attempt={} status={} error={}",
+                            retry ? "retry" : "skipped", handle.runId(), step, phase, attempt,
+                            status, ex.getClass().getSimpleName());
+                    if (!retry) return null;
+                }
             }
             return null;
         }
@@ -812,6 +836,13 @@ public class RunExecutor {
                 .orElse(fallback);
     }
 
+    private void handleProfileConflict(AgentTaskEntity task, String runId, String code) {
+        if (finisher.markWaitingConfig(runId, task.getProfileVersion(), code)
+                && "profile-login-required".equals(code)) {
+            reportObservationBestEffort(task, runId, "LOGIN_REQUIRED", 0);
+        }
+    }
+
     private void reportObservationBestEffort(AgentTaskEntity task, String runId, String result, int stepIndex) {
         if (observationReporter == null || task == null || task.getProfileId() == null || task.getProfileId().isBlank()) {
             return;
@@ -820,7 +851,7 @@ public class RunExecutor {
             observationReporter.report(task.getProfileId(), task.getProfileVersion(), result, runId, stepIndex,
                     System.currentTimeMillis());
         } catch (RuntimeException ex) {
-            log.warn("m3 report observation failed runId={}: {}", runId, ex.toString());
+            log.warn("m3 report observation failed runId={} step={} error={}", runId, stepIndex, ex.getClass().getSimpleName());
         }
     }
 

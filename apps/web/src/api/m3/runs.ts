@@ -72,7 +72,11 @@ export function stopRun(runId: string, body: StopRunRequest = { reason: 'user' }
   })
 }
 
-/** 人工接管：POST /api/runs/{runId}/takeover（无 body；RUNNING → WAITING_HUMAN，返回新的 controlVersion）。 */
+/**
+ * 人工接管：POST /api/runs/{runId}/takeover（无 body）。
+ * RUNNING → WAITING_HUMAN 时返回新的 controlVersion；确认门 WAITING_CONFIRM → WAITING_HUMAN 时
+ * 控制锁已在 HUMAN，返回沿用 ask_human 已镜像的 controlVersion（不递增）。
+ */
 export function takeoverRun(runId: string): Promise<TakeoverResponse> {
   return request<TakeoverResponse>(`/runs/${encodeURIComponent(runId)}/takeover`, { method: 'POST' })
 }

@@ -56,6 +56,7 @@ class M3RunEvidenceTest {
     @MockBean ModelClient model;
     @MockBean MediaClient media;
     @MockBean ProfileClient profiles;
+    @MockBean ObservationReporter reporter;
 
     @BeforeEach
     void startBrowser() {
@@ -345,6 +346,121 @@ class M3RunEvidenceTest {
         assertThat(frames(id)).hasSize(1);
         assertThat(events(id)).filteredOn(e -> e.type() == RunEventType.ARTIFACT_SCREENSHOT).hasSize(1);
         assertThat(queries.getRun(PROJECT, TOKEN, id).status()).isEqualTo(RunStatus.SUCCEEDED);
+    }
+
+    private ProfileInfo profile(int version, String status) {
+        return new ProfileInfo("prof_case01", "prf_prof_case01@v" + version, "Example", URL,
+                status, version, version, 1, null, null, null, null, null);
+    }
+
+    private RunTaskRequest boundTask() {
+        return new RunTaskRequest("读取标题", URL, null, null, "prof_case01", 3,
+                null, null, null, TaskSource.MANUAL);
+    }
+
+    private ObservationInfo page(String url, String title, String role) {
+        return new ObservationInfo("obs", "AGENT", 1, url, title, null, null,
+                List.of(new NodeInfo(0, role, "Sign in", null, "input", null, true, false, true)),
+                1, false, null, System.currentTimeMillis());
+    }
+
+    @Test
+    void loginBeforeFirstActionStopsWithoutSendingLoginPageToModel() {
+        when(profiles.getProfile(PROJECT, TOKEN, "prof_case01")).thenReturn(profile(3, "VALID"));
+        when(sessions.observe(SESSION, PROJECT, TOKEN)).thenReturn(page(URL + "login", "Sign in", "password"));
+        when(model.chat(anyList())).thenReturn(FINISH);
+        String id = submit(boundTask());
+        await().untilAsserted(() -> verify(reporter).report(eq("prof_case01"), eq(3), eq("LOGIN_REQUIRED"),
+                eq(id), eq(0), anyLong()));
+        assertThat(queries.getRun(PROJECT, TOKEN, id).errorCode()).isEqualTo("LOGIN_REQUIRED");
+        verifyNoInteractions(model);
+    }
+
+    @Test
+    void logoutAfterTwoActionsUsesCompletedStepsEvenWhenReportingFails() {
+        when(profiles.getProfile(PROJECT, TOKEN, "prof_case01")).thenReturn(profile(3, "VALID"));
+        when(sessions.observe(SESSION, PROJECT, TOKEN)).thenReturn(
+                page(URL, "Welcome", "link"), page(URL + "account", "Account", "link"),
+                page(URL + "signin", "登录", "password"));
+        when(model.chat(anyList())).thenReturn(EXTRACT, EXTRACT, FINISH);
+        when(reporter.report(any(), any(), any(), any(), anyInt(), anyLong()))
+                .thenThrow(new M3ClientException(403, "project-mismatch", "fixture"));
+        String id = submit(boundTask());
+        assertThat(queries.getRun(PROJECT, TOKEN, id).errorCode()).isEqualTo("LOGIN_REQUIRED");
+        await().untilAsserted(() -> verify(reporter).report(eq("prof_case01"), eq(3), eq("LOGIN_REQUIRED"),
+                eq(id), eq(2), anyLong()));
+        verify(model, times(2)).chat(anyList());
+    }
+
+    @Test
+    void publicLoginLinkAndUnrelatedOriginDoNotExpireProfile() {
+        when(profiles.getProfile(PROJECT, TOKEN, "prof_case01")).thenReturn(profile(3, "VALID"));
+        when(sessions.observe(SESSION, PROJECT, TOKEN)).thenReturn(
+                page(URL + "?next=/login", "Home", "link"),
+                page("https://other.example/login", "Sign in", "password"));
+        when(model.chat(anyList())).thenReturn(EXTRACT, FINISH);
+        String id = submit(boundTask());
+        assertThat(queries.getRun(PROJECT, TOKEN, id).status()).isEqualTo(RunStatus.SUCCEEDED);
+        verifyNoInteractions(reporter);
+    }
+
+    @Test
+    void changedVersionDoesNotReportALoginFailure() {
+        when(profiles.getProfile(PROJECT, TOKEN, "prof_case01")).thenReturn(profile(3, "VALID"), profile(4, "EXPIRED"));
+        String id = tasks.create(PROJECT, TOKEN, "user", boundTask()).runId();
+        await().untilAsserted(() -> assertThat(events(id)).last().extracting(TaskEvent::type)
+                .isEqualTo(RunEventType.RUN_FINISHED));
+        assertThat(events(id)).anyMatch(e -> "profile-version-conflict".equals(e.errorCode()));
+        verifyNoInteractions(reporter);
+    }
+
+    @Test
+    void expiredQueuedProfileReportsOnceAndClosesForReconfiguration() {
+        when(profiles.getProfile(PROJECT, TOKEN, "prof_case01")).thenReturn(profile(3, "VALID"), profile(3, "EXPIRED"));
+        String id = tasks.create(PROJECT, TOKEN, "user", boundTask()).runId();
+        await().untilAsserted(() -> verify(reporter).report(eq("prof_case01"), eq(3), eq("LOGIN_REQUIRED"),
+                eq(id), eq(0), anyLong()));
+        assertThat(queries.getRun(PROJECT, TOKEN, id).status()).isEqualTo(RunStatus.STOPPED);
+        assertThat(events(id)).anyMatch(e -> "profile-login-required".equals(e.errorCode()));
+        verifyNoInteractions(model);
+    }
+
+    @Test
+    void sessionVersionConflictIsNotALoginWall() {
+        when(profiles.getProfile(PROJECT, TOKEN, "prof_case01")).thenReturn(profile(3, "VALID"));
+        when(sessions.createSession(eq(PROJECT), eq(TOKEN), any()))
+                .thenThrow(new M3ClientException(409, "profile-version-conflict", "fixture"));
+        String id = tasks.create(PROJECT, TOKEN, "user", boundTask()).runId();
+        await().untilAsserted(() -> assertThat(events(id)).last().extracting(TaskEvent::type)
+                .isEqualTo(RunEventType.RUN_FINISHED));
+        assertThat(events(id)).anyMatch(e -> "profile-version-conflict".equals(e.errorCode()));
+        verifyNoInteractions(reporter);
+    }
+
+    @Test
+    void forbiddenSnapshotDoesNotRetry() {
+        when(model.chat(anyList())).thenReturn(EXTRACT, FINISH);
+        when(sessions.createSnapshot(eq(SESSION), eq(PROJECT), eq(TOKEN), any(), anyInt()))
+                .thenThrow(new M3ClientException(403, "project-mismatch", "fixture"));
+        String id = submitManual();
+        verify(sessions).createSnapshot(eq(SESSION), eq(PROJECT), eq(TOKEN), any(), eq(1));
+        assertThat(frames(id)).isEmpty();
+    }
+
+    @Test
+    void transientSnapshotFailureRetriesOnceWithoutDuplicatingEitherRow() {
+        when(model.chat(anyList())).thenReturn(EXTRACT, FINISH);
+        when(sessions.createSnapshot(eq(SESSION), eq(PROJECT), eq(TOKEN), any(), eq(1)))
+                .thenThrow(new M3ClientException(503, "worker-unavailable", "fixture"))
+                .thenReturn(new SnapshotRefInfo("snap-recovered.jpg", "/short", System.currentTimeMillis()));
+        String id = submitManual();
+        verify(sessions, times(2)).createSnapshot(eq(SESSION), eq(PROJECT), eq(TOKEN), any(), eq(1));
+        assertThat(frames(id)).hasSize(1);
+        assertThat(events(id)).filteredOn(e -> e.type() == RunEventType.ARTIFACT_SCREENSHOT)
+                .singleElement().satisfies(e -> {
+                    assertThat(e.seq()).isEqualTo(frames(id).get(0).seq());
+                    assertThat(e.screenshotKey()).isEqualTo("snap-recovered.jpg");
+                });
     }
 
     private String submitManual() {

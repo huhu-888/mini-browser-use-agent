@@ -228,7 +228,13 @@
             <p class="decision-desc">
               接管浏览器后 Agent 会暂停操作，本次确认不再等待批准或驳回。你可以到任务详情页查看实时画面并手动处理，完成后归还控制权。
             </p>
-            <el-button class="decision-btn" :loading="pending.takeover" :disabled="busy" @click="onTakeover">
+            <el-button
+              class="decision-btn"
+              data-testid="approval-takeover-awaiting"
+              :loading="pending.takeover"
+              :disabled="busy"
+              @click="onTakeover"
+            >
               我来操作
             </el-button>
           </div>
@@ -268,6 +274,17 @@
           </div>
         </template>
         <div class="state-actions">
+          <!-- 回退态（事件流失败/未找到 confirm.request/lastResolved 滞后）也允许直接接管：只依赖 run 仍为 WAITING_CONFIRM -->
+          <el-button
+            v-if="runStatus === 'WAITING_CONFIRM'"
+            type="primary"
+            data-testid="approval-takeover-fallback"
+            :loading="pending.takeover"
+            :disabled="busy"
+            @click="onTakeover"
+          >
+            我来操作
+          </el-button>
           <el-button type="primary" plain @click="goDetail">返回任务详情</el-button>
           <el-button :loading="refreshing" @click="manualRefresh">刷新</el-button>
         </div>
@@ -784,11 +801,21 @@ async function onReject(): Promise<void> {
 
 async function onTakeover(): Promise<void> {
   if (busy.value) return
-  const ctx = currentActionContext()
-  if (!ctx) return
+  // 确认页的「我来操作」不依赖 confirm.request 事件：后端允许 WAITING_CONFIRM 直接转人工接管，
+  // 只要页面上的 run 仍处于等待确认状态即可发起；并发冲突（如已被批准/停止）由后端 409 兜底。
+  const r = run.value
+  if (!r) {
+    actionError.value = '尚未获取到运行信息，请稍后重试。'
+    return
+  }
+  if (r.status !== 'WAITING_CONFIRM') {
+    actionError.value = '当前没有等待你处理的确认请求（可能已被处理或状态已变化），已为你刷新最新状态。'
+    void fetchTask(true)
+    return
+  }
   actionError.value = ''
   try {
-    await actions.takeover(ctx.run.runId)
+    await actions.takeover(r.runId)
     ElMessage.success('已接管浏览器，正在前往任务详情…')
   } catch (err) {
     handleActionError(err, '接管失败')

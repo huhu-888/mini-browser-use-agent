@@ -1,0 +1,44 @@
+build.log
+[INFO] Tests run: 23, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.072 s -- in com.minibrowser.server.m3.agent.ObservationFormatterVisibleTextTest
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.026 s -- in com.minibrowser.server.m3.agent.PromptBuilderVisibleTextTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.227 s -- in com.minibrowser.server.m3.client.ActionHttpRegressionTest
+[INFO] Tests run: 11, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.079 s -- in com.minibrowser.server.m3.client.HttpMediaClientTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.036 s -- in com.minibrowser.server.m3.client.HttpObservationReporterTest
+[INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.034 s -- in com.minibrowser.server.m3.client.HttpProfileClientTest
+[INFO] Tests run: 24, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.118 s -- in com.minibrowser.server.m3.client.HttpSessionClientTest
+[INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.038 s -- in com.minibrowser.server.m3.client.VisibleTextMappingTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.796 s -- in com.minibrowser.server.m3.run.ConfirmGateTakeoverFlowTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.146 s -- in com.minibrowser.server.m3.run.DeadlineScannerTest
+[INFO] Tests run: 16, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.244 s -- in com.minibrowser.server.m3.run.ExtractTextBehaviorTest
+[INFO] Tests run: 22, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 19.86 s -- in com.minibrowser.server.m3.run.M3RunEvidenceTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.034 s -- in com.minibrowser.server.m3.run.RejectCountMigrationTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.699 s -- in com.minibrowser.server.m3.run.VisibleTextRunFlowTest
+[INFO] Tests run: 31, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.862 s -- in com.minibrowser.server.m3.service.ControlServiceTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.572 s -- in com.minibrowser.server.m3.web.RunControllerArtifactLocationTest
+[INFO] Tests run: 388, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Tests run: 26, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+m3-fix-1226-local.log
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.694 s -- in com.minibrowser.server.m3.client.HttpObservationReporterTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 20.07 s -- in com.minibrowser.server.m3.run.ConfirmGateTakeoverFlowTest
+[INFO] Tests run: 22, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 10.82 s -- in com.minibrowser.server.m3.run.M3RunEvidenceTest
+[INFO] Tests run: 31, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 7.438 s -- in com.minibrowser.server.m3.service.ControlServiceTest
+[INFO] Tests run: 60, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+m3-fix-1226-web2.log
+[contracts] OK — 6 条契约，54 个操作，95 个 schema，34 个错误码（均已写明客户端动作），TaskEvent.errorCode 覆盖 21 个事件码
+✓ built in 18.21s
+
+> @minibrowser/web@0.1.0 test:errors
+> node scripts/error-messages.test.mjs
+
+ok 1 - 409 未停在安全点：展示服务端 detail 并触发刷新
+ok 2 - 409 controlVersion 过期：确认页展示具体原因并触发刷新
+ok 3 - 409 缺少 detail：回退静态码表，仍触发刷新
+ok 4 - internal 等非受控码不展示服务端技术 detail
+ok 5 - 409 未知码、无码或 internal：不展示服务端技术 detail，仍触发刷新
+ok 6 - invalid-argument 保持原行为：优先使用服务端 detail
+ok 7 - 404 保持原行为：静态码表优先并触发刷新
+ok 8 - 非 404/409 不触发刷新
+
+8 error-message checks passed.

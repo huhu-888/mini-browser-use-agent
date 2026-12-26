@@ -34,6 +34,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * M2 控制权转移是唯一事实来源；每次成功转移后把 M2 返回的新版本写入 agent_run.control_version 镜像。
  * M2 失败不改本地状态（takeover 需回滚 WAITING_HUMAN→RUNNING），M2 报 409 统一映射为 HTTP 409
  * {@code session-version-conflict}（confirm 在 WAITING_CONFIRM 前置校验失败为 {@code session-state-conflict}）。
+ * 例外：WAITING_CONFIRM 下 ask_human 已把 M2 控制锁转给 HUMAN（agent_handover）并镜像了新版本，
+ * 确认门页的人工接管只需本地 CAS WAITING_CONFIRM→WAITING_HUMAN，不再调用 M2、controlVersion 保持不变。
  */
 @Service
 public class ControlService {
@@ -90,11 +92,17 @@ public class ControlService {
 
     // ------------------------------------------------------------------ takeover
 
-    /** 接管请求先预约安全点，动作和截图完成后才允许转移控制权。 */
+    /**
+     * 人工接管：RUNNING 先预约安全点，动作和截图完成后才允许转移控制权；
+     * WAITING_CONFIRM 下控制锁已在 HUMAN，只需本地 CAS 迁移状态。
+     */
     public TakeoverResponse takeover(String projectId, String bearer, String runId) {
         AgentRunEntity run = requireRun(projectId, runId);
+        if (RunStatus.WAITING_CONFIRM.name().equals(run.getStatus())) {
+            return takeoverFromConfirm(projectId, runId);
+        }
         if (!RunStatus.RUNNING.name().equals(run.getStatus())) {
-            throw M3ApiException.conflict("session-state-conflict", "只有 RUNNING 的运行可以接管");
+            throw M3ApiException.conflict("session-state-conflict", "只有 RUNNING 或 WAITING_CONFIRM 的运行可以接管");
         }
         String sessionId = run.getSessionId();
         if (sessionId == null || sessionId.isBlank()) {
@@ -106,10 +114,48 @@ public class ControlService {
         }
         try {
             synchronized (lockFor(runId)) {
-                return transferToHuman(projectId, bearer, runId, sessionId, cv(run));
+                // 锁内重读，避免把等待安全点期间已变化的 stale 状态/版本写进去。
+                AgentRunEntity fresh = requireRun(projectId, runId);
+                if (!RunStatus.RUNNING.name().equals(fresh.getStatus())) {
+                    throw M3ApiException.conflict("session-state-conflict", "运行状态已变化，请刷新后重试");
+                }
+                String freshSessionId = fresh.getSessionId();
+                if (freshSessionId == null || freshSessionId.isBlank()) {
+                    throw M3ApiException.conflict("session-state-conflict", "运行尚未建立浏览器会话，不能接管");
+                }
+                return transferToHuman(projectId, bearer, runId, freshSessionId, cv(fresh));
             }
         } finally {
             registry.releaseTakeover(runId);
+        }
+    }
+
+    /**
+     * 确认门直接接管：ask_human 已把 M2 控制锁转给 HUMAN（agent_handover）并镜像了新版本，
+     * 这里只做本地 WAITING_CONFIRM→WAITING_HUMAN 迁移，不调用 M2 transferControl，controlVersion 不递增。
+     * 锁顺序与 confirm/return 一致：lockFor → stateLock。
+     */
+    private TakeoverResponse takeoverFromConfirm(String projectId, String runId) {
+        synchronized (lockFor(runId)) {
+            AgentRunEntity run = requireRun(projectId, runId);
+            if (!RunStatus.WAITING_CONFIRM.name().equals(run.getStatus())) {
+                throw M3ApiException.conflict("session-state-conflict", "运行状态已变化，请刷新后重试");
+            }
+            String sessionId = run.getSessionId();
+            if (sessionId == null || sessionId.isBlank()) {
+                throw M3ApiException.conflict("session-state-conflict", "运行尚未建立浏览器会话，不能接管");
+            }
+            int mirror = cv(run);
+            synchronized (registry.stateLock(runId)) {
+                if (runRepo.casControl(runId, RunStatus.WAITING_CONFIRM.name(), RunStatus.WAITING_HUMAN.name(),
+                        mirror, mirror) == 0) {
+                    throw M3ApiException.conflict("session-state-conflict", "运行状态已变化，请刷新后重试");
+                }
+                writer.append(runId, RunEventType.HUMAN_TAKEOVER, Actor.HUMAN, null, null, RunStatus.WAITING_HUMAN,
+                        null, null, null, EventPayloads.payload("holder", "HUMAN", "controlVersion", mirror));
+            }
+            return new TakeoverResponse(runId, RunStatus.WAITING_HUMAN, mirror, sessionId,
+                    "/ws/sessions/" + sessionId + "/frames");
         }
     }
 
