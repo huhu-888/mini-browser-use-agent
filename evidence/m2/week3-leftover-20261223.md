@@ -2,7 +2,8 @@
 
 - 日期：2026-12-23 初稿；2026-12-24 补入 M3 当日汇报与采信结论、L5 表注释，并完成 L3 实跑（5/5 通过）；
   **2026-12-26 补入 C2 在 `901e977` 上的复跑、C3 根因的代码级定位、C5 假通过对照实验，新增 L12 / L13，并撤回误判的 L10**；
-  **同日 `fe6698e` 修掉 L12 并做真机端到端验证（正例 + 反例），L12 由「待拍板」变为「已完成」**
+  **同日 `fe6698e` 修掉 L12 并做真机端到端验证（正例 + 反例），L12 由「待拍板」变为「已完成」**；
+  **19:28 收到 C4 对时结论，第 5 条改判 PASS（据 C4 自测）；同时更正 L2 里「代码没有写入路径」这一**错判**——写入路径一直存在，是我按变量名 grep 漏了**
 - 口径：以飞书契约文档 rev 24 为准，Week 3 = 12.21–12.27
 - 范围：本清单只对 M2 负责的部分下结论；他人模块的结论一律写「未收到」，不代填
 
@@ -16,9 +17,9 @@
 | 2 | 接管切换 ≤2s | M3 于 12-24 报单次 448ms；此前一批 24 次实测为 18 次成功、P50 696ms / P95 1335ms / 最大 1547ms，其中 6 次等满 `PARK_TIMEOUT_MS=3000` 被杀 | **未达标（待重跑）** | 单值不能代表一批。按 ≤2s 口径，那 6 次属「没做到」不是「超时」。见 L1 |
 | 3 | 控制权冲突 0 次 | 已实测，两个入口都覆盖；**12-26 在 `901e977` 上原样复跑，仍 PASS** | **PASS** | ① `/control` 入口：16 并发 × 20 轮 = 320 请求，冲突轮次 0，见 `control-conflict-20261223.md`；② `/act` 入口：12-24 补测 5/5 通过，被抢控制权/旧版本/过期帧三类在途请求全部 409 且页面未被操作，见 L3；③ 12-26 换基线复跑（`c2-c3-c5-复测-20261226.md`）：320 次请求、200×149 / 409×171、版本增量 ≥2 的轮次 **0**、无赢家 0、版本序列 0→20 无跳号，说明后续合并没把 CAS 语义改坏 |
 | 4 | Profile 复用成功 | 未收到 M6 的联调结论。但**已知的假通过已修掉**：`fe6698e` 把 `judge()` 兜底改成 `UNKNOWN`，12-26 真机复验通过（公开页判 `UNKNOWN`、状态与 `lastVerifiedAt` 均未被改；真登录页仍判 `LOGIN_REQUIRED`） | **待汇总（假通过已修，复用仍未联调）** | C5（`M6 → M2/M3`，Profile 只传引用）由 M6 提供。修的是「判定」这一层，不是「复用」这一层——**两者别混**：前者是「这个 Profile 到底登没登录」，后者是「同一个 Profile 能不能被第二次会话接着用」。见 L12 |
-| 5 | 回放时间轴误差 ≤1s | 未收到结论；M3 于 12-24 报「落帧及回放正常」，但**代码里查不到任何帧的写入路径** | **无法判定** | 受 L2 阻塞，且阻塞原因已从「待 M3 明确」升级为「已定位」：全仓库 `artifactRepo` 只有构造注入与两处 `find`，**无一处 `save`**；`createSnapshot` 有实现但业务代码从未调用。详见 `c2-c3-c5-复测-20261226.md` §2 |
+| 5 | 回放时间轴误差 ≤1s | **12-26 19:28 收到 C4（刘双根）结论：已对齐，实测最大偏差 534ms（页面回放 426ms），满足 ≤1s**。机制是他给的三段：M2 `Recording.startedAt` 取 `browser_session.ready_at` 的服务器 UTC 毫秒 → 关键帧 `offsetMs` 相对 `startedAt` 算 → M3 事件 `ts` 也是服务器 UTC 毫秒 → M4 按 `event.ts - recording.startedAt` 取前一帧 | **PASS（据 C4 自测，M2 未独立复核）** | 两点必须分开看，别混成一条：**① 录像回放这条链路**（M2 录像帧 → M4 回放）C4 说 534ms，成立；**② 永久证据帧这条链路**（`agent_run_artifact`）仍是 0 行，见 L2。C4 自己也把这两条点开了，原话是「`agent_run_artifact=0` 是 C3 永久证据帧登记问题，和 M2 录像时间轴对齐是两条链路」 | M2 可在 Week 4 用一次录像回放抽验；证据帧链路归 M3 |
 
-一句话结论：**5 条里 1 条 PASS（第 3 条，且 12-26 换基线复跑仍 PASS）、2 条待汇总（第 1、4 条）、2 条未达标或无法判定（第 2、5 条）**。本周内 M2 能独立判定的只有第 3 条。第 4 条的**假通过**已于 12-26 修掉并真机验证，但它要的「复用成功」还得 M6 的联调结论，所以仍记「待汇总」。
+一句话结论：**5 条里 2 条可判 PASS（第 3 条 M2 自己实测，第 5 条据 C4 自测 534ms、M2 未独立复核）、1 条待汇总（第 1 条）、1 条半通（第 4 条的假通过已修，复用仍待 M6 联调）、1 条未达标（第 2 条）**。本周内 M2 能独立判定的只有第 3 条。
 
 > **12-26 补一句**：第 3 条这次是**换基线重跑的**，不是把 12-23 的结论再抄一遍。
 > 12-23 之后 main 上又合了 #65 #67 #69 #70，`transferControl` / `casControl` 属于全项目最热的一段代码，
@@ -34,7 +35,7 @@
 | L5 死表结论 | 全仓 grep 确认 `browser_session_event` 只有 DDL、0 条 Java 引用，判定为死表；**本周不动 `schema.sql`**（曾加注释后又撤回，见 L5 行）。撤回后该文件与 `origin/main` 逐字节一致 |
 | 联调分工表 | 已写入飞书文档，含总表 + 按人速查 |
 | **12-26 C2 复跑（换基线）** | `evidence/m2/c2-c3-c5-复测-20261226.md` + `scripts/_m2_control_conflict-20261226-132012.json`。原样用 12-23 的脚本在 `901e977` 上重跑，仍 PASS |
-| **12-26 C3 根因定位** | 同上文档 §2。库内 `agent_run_artifact` 0 行 / `agent_run_event` 600 行；代码侧 `artifactRepo` 无任何 `save`，`createSnapshot` 业务代码从未调用 |
+| **12-26 C3 根因定位** | 同上文档 §2。库内 `agent_run_artifact` 0 行 / `agent_run_event` 600 行。~~代码侧 `artifactRepo` 无任何 `save`，`createSnapshot` 业务代码从未调用~~ → **这两句 19:28 后已撤回，是错的**：写入路径 `RunExecutor:791 → RunFinisher:82 → RunEventWriter:65/89` 一直存在（`fa95d6b`，12-22 14:28 入库），我按变量名 `artifactRepo` 去 grep，`RunEventWriter` 里那个变量叫 `artifacts`、方法叫 `saveAndFlush`，于是整条路径被漏掉。0 行的原因仍未定，见 L2 |
 | **12-26 C5 假通过对照实验** | 同上文档 §3。同一套 `judge()` 判 `example.com` → `LOGGED_IN`（错），判 `passport.bilibili.com/login` → `LOGIN_REQUIRED`（对） |
 | **12-26 撤回 L10** | 全历史核查确认「明文口令入库」是误判，详见 L10 行 |
 
@@ -43,7 +44,7 @@
 | 编号 | 问题 | 影响 | 根因 | 补齐动作 | 认领 | 计划 |
 |---|---|---|---|---|---|---|
 | L1 | 接管切换 ≤2s 未达标 | 出门条件第 2 条无法判 PASS | ① 需人机同场：Agent 正在 act、同时人点接管，M2 侧只能造单侧请求；② M3 12-24 报的 448ms 是单值，未附全样本分布 | 约 M3 起一个可控 Run，两边掐表重跑，给出全样本 P50/P95/最大/失败数 | M2 + M3 | Week 4 |
-| L2 | 回放白板：产物清单为空 | 出门条件第 5 条无法判定 | **12-26 已从库与代码两头确认，不再是「待明确」**：① 库内 `agent_run_artifact` **0 行**、`agent_run_event` **600 行 / 56 个 run / 8 种事件类型**，即事件一直在写，缺的只是产物登记；② 代码侧全仓搜索 `artifactRepo` 只有 3 处：`RunFinisher:70,74` 与 `QueryService:78,85` 构造注入、`RunFinisher:491` 的 `findByRunIdAndIsEvidenceTrueOrderBySeqAsc`（**读**），**无任何 `save`**，也没有 `INSERT INTO agent_run_artifact`；③ `SessionClient` / `HttpSessionClient` 里 `createSnapshot` 实现完整，但 `m3/run/` 与 `m3/service/` 业务代码**从未调用** | M2 侧 `POST /sessions/{id}/snapshots` 是通的（有用例覆盖），缺的是 M3 在每步 `act` 之后去调它并把返回的 `snap-` key 落成 `agent_run_artifact` 行 | M3（朱涛） | Week 4 前 |
+| L2 | 回放白板：产物清单为空 | 出门条件第 5 条的「证据帧」一半无法判定 | **12-26 晚更正：库内 0 行是事实，但我先前写的「代码里没有写入路径」是错的，已撤回。** ① 库内 `agent_run_artifact` **0 行**、`agent_run_event` **600 行 / 56 个 run / 8 种事件类型、无一条 `ARTIFACT_SCREENSHOT`**，即事件一直在写，产物登记一条都没有；② ~~全仓 `artifactRepo` 无任何 `save`~~ → **错**：写入路径是存在的，`RunExecutor:791 sessionClient.createSnapshot(...)` → `RunFinisher:82 saveScreenshotIfRunning` → `RunEventWriter:65 appendScreenshot` → **`RunEventWriter:89 artifacts.saveAndFlush(frame)`**。我 12-26 下午按变量名 `artifactRepo` 去 grep，而这里的变量叫 `artifacts`、方法叫 `saveAndFlush`，于是整条路径被漏掉；③ ~~`createSnapshot` 业务代码从未调用~~ → **错**，`RunExecutor` 里有 8 处 `screenshots.capture(...)` 调用点（333/351/365/388/415/506/555/712） | **0 行的原因仍未定，但已排除「代码没写」**：写入路径 `fa95d6b`（12-22 14:28）就已进 main，早于库里最后一次 run（12-23 01:44）。另一条可能的拦截也排除了——`appendScreenshot` 要求 key 以 `snap-` 开头且不含 `/`，而 M2 返回的 `snap/<sessionId>/<label>` 会经 `LocalFileObjectStore.normalizePrefix:310` 把 `/` 换成 `-`，变成 `snap-…-<uuid>.jpg`，三项校验都过。剩下两种可能：**那次 run 部署的镜像早于 `fa95d6b`**，或 **`createSnapshot` 运行时抛异常被 `RunExecutor:796` 的 catch 吞成一条 `m3 screenshot skipped` warn**（日志已随容器重建丢失，查不到了）。**要定论只能跑一次新 run 并盯这条 warn** | 需要 M3 跑一次新 run 复现；M2 侧 `POST /sessions/{id}/snapshots` 本身是用例覆盖过的通路径 | M3（朱涛） | Week 4 前 |
 | L3 | `act` 带版本被 control 打断时是否 409 | C2「冲突直接拒」的两个入口现在都验过了 | ~~未测~~ → **12-24 实测 5/5 通过**，三道路闸均在 `worker.act` 之前拦住，被拒时页面与 `control.version` 都没变 | 无（脚本 `scripts/_m2_act_version_conflict.py` 可复跑） | M2 | **已完成** |
 | L4 | 多副本部署下 CAS 未测 | 当前只有单实例 `docker compose` | CAS 靠数据库行锁（`control_version = control_version + 1`），多副本理论成立但未实测 | 起两副本复跑一次冲突脚本 | M2 | Week 4 |
 | L5 | `browser_session_event` 表 0 行，全仓无写入方、无读取方 | 无功能影响 | M2 早期设计残留，回放与审计已统一走 M3 的 `agent_run_event` | **决定：不补数据，也不此时改注释**。原本在 `schema.sql` 表头加过废弃声明（已实测 18 表 58 索引可正常建出），**已于 12-24 撤回**，理由：`schema.sql` 是六人共写且每次启动都执行的文件，本周剩余三天收益（防人误用一张空表）小于风险；Week 4 还要为 M3 补产物登记表、M6 可能加字段，那时一并改，冲突成本最低。撤回后该文件与 `origin/main` 逐字节一致 | M2 | **撤回，改到 Week 4** |
