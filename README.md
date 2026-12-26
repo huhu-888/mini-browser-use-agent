@@ -69,6 +69,28 @@ java -jar apps/server/target/server-0.1.0-SNAPSHOT.jar
 起完整基础设施（PostgreSQL + Redis + MinIO）：`npm run dev:infra`
 （在仓库根目录执行；首次会拉镜像，需联网且 Docker 已启动）。
 
+## 前端 E2E（M5 工作流）
+
+```bash
+./mvnw -q -DskipTests package   # E2E 的 webServer 要起这个 jar
+npm ci                          # 仓库根：装 @playwright/test
+npm --prefix apps/web ci
+npx playwright install chromium
+npm run test:e2e
+```
+
+用例从真实页面点一遍「登录 → 建项目 → 建模板 → 运行 → 换参数再运行 → 历史两条」。后端由
+`playwright.config.ts` 以 `M5_M3_MODE=mock` 拉起：**不花模型 tokens、不需要 Key 和 browser-worker**，
+只把「调 M3」那一跳换掉，登录、鉴权、参数渲染、历史落库都是真逻辑。CI 的 `m5-e2e` job 跑的就是它；
+真链路的回归见 `evidence/m5/scripts/m5-demo.ps1`。
+
+`e2e/m5-profile-and-jump-real.spec.ts` 是两条只有真链路能验的用例（Profile 版本失效的引导文案、
+「去 M3 查看」跳转），默认跳过。本地先起真实后端与 worker，再：
+
+```bash
+M5_E2E_REAL=1 npx playwright test e2e/m5-profile-and-jump-real.spec.ts   # Windows: $env:M5_E2E_REAL='1'
+```
+
 ## 协作规则
 
 **动手前先读 `COLLABORATION.md`**——那里写清了每个模块的自留地在哪、哪些文件绝对不要改、契约怎么改、撞车了怎么处理。
