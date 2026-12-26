@@ -108,16 +108,6 @@
           class="notice"
         />
 
-        <div v-if="hasSession && !stageReady" v-loading="true" class="waiting">
-          正在启动浏览器会话…
-        </div>
-        <SessionStage
-          v-if="hasSession && stageReady"
-          :session-id="sessionId"
-          :project-id="projectId"
-          :auto-connect="true"
-        />
-
         <el-divider />
 
         <el-form label-width="120px" class="login-form" @submit.prevent>
@@ -158,6 +148,16 @@
             </span>
           </el-form-item>
         </el-form>
+
+        <div v-if="hasSession && !stageReady" v-loading="true" class="waiting">
+          正在启动浏览器会话…
+        </div>
+        <SessionStage
+          v-if="hasSession && stageReady"
+          :session-id="sessionId"
+          :project-id="projectId"
+          :auto-connect="true"
+        />
 
         <el-alert
           v-if="verifyResult"
@@ -486,7 +486,9 @@ async function startLoginSession() {
         created = await createSession(buildCreateRequest(target, target.profileRef, purpose))
         loginModeNote.value =
           target.status === 'UNVERIFIED'
-            ? '已使用当前 Profile 的登录态创建登录会话。'
+            // 不能用「已使用登录态」：UNVERIFIED 的 Profile 从未验证过，存储态可能是空的，
+            // 说成已登录会让人以为进去就是登录后的页面，实际打开仍是登录页。只陈述"加载了存储态"这个事实。
+            ? '已加载当前 Profile 的存储态（该 Profile 尚未验证，可能仍需要重新登录）。'
             : '当前 Profile 为有效状态，登录会话已加载现有登录态；保存后会生成新版本。'
       } catch (err) {
         if (
