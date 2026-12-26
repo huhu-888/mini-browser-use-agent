@@ -1,0 +1,40 @@
+{
+  "verdict": "DONE",
+  "note": "judge() 是 M2ProfileProbe.judge 的逐行复刻（词表与分支顺序照抄 main@278f752），不是调用本体",
+  "expectNote": "example.com 从没登录过，正确答案是 UNKNOWN 或 LOGIN_REQUIRED，不可能是 LOGGED_IN",
+  "baseline": "main@278f752（含 PR #65）",
+  "at": "2026-12-26T05:39:05.592075+00:00",
+  "rows": [
+    {
+      "site": "example.com",
+      "actual": "纯展示页，从未登录过任何账号",
+      "expect": [
+        "UNKNOWN",
+        "LOGIN_REQUIRED"
+      ],
+      "verdict": "LOGGED_IN",
+      "why": "兜底 meaningful=True",
+      "pass": false,
+      "url": "https://example.com/",
+      "title": "Example Domain",
+      "nodeCount": 1,
+      "visibleTextLength": 911,
+      "visibleTextHead": "This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it "
+    },
+    {
+      "site": "passport.bilibili.com/login",
+      "actual": "真实登录页",
+      "expect": [
+        "LOGIN_REQUIRED"
+      ],
+      "verdict": "LOGIN_REQUIRED",
+      "why": "login_url=True login_title=True pwd=True",
+      "pass": true,
+      "url": "https://passport.bilibili.com/login",
+      "title": "账号登录",
+      "nodeCount": 41,
+      "visibleTextLength": 803,
+      "visibleTextHead": "使用手机 哔哩哔哩客户端 扫码登录 或扫码立即下载 密码登录 短信登录 账号 密码 忘记密码？ 没有账号立即注册 登录 其他方式登录 微信登录 微博登录 QQ登录 未注册过哔哩哔哩的手机号，我们将自动帮你注册账号 登录即代表你同意 用户协议"
+    }
+  ]
+}
