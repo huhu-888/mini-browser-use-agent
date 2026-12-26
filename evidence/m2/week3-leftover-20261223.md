@@ -1,7 +1,8 @@
 # Week 3 联调结果与遗留问题清单（M2 侧）
 
 - 日期：2026-12-23 初稿；2026-12-24 补入 M3 当日汇报与采信结论、L5 表注释，并完成 L3 实跑（5/5 通过）；
-  **2026-12-26 补入 C2 在 `901e977` 上的复跑、C3 根因的代码级定位、C5 假通过对照实验，新增 L12 / L13，并撤回误判的 L10**
+  **2026-12-26 补入 C2 在 `901e977` 上的复跑、C3 根因的代码级定位、C5 假通过对照实验，新增 L12 / L13，并撤回误判的 L10**；
+  **同日 `fe6698e` 修掉 L12 并做真机端到端验证（正例 + 反例），L12 由「待拍板」变为「已完成」**
 - 口径：以飞书契约文档 rev 24 为准，Week 3 = 12.21–12.27
 - 范围：本清单只对 M2 负责的部分下结论；他人模块的结论一律写「未收到」，不代填
 
@@ -14,10 +15,10 @@
 | 1 | 主链 3 步首次跑通 | 各模块自测报告已出，尚无一份统一的「3 步连贯跑通」结论 | **待汇总** | 需组长收各模块结论后统一判定 |
 | 2 | 接管切换 ≤2s | M3 于 12-24 报单次 448ms；此前一批 24 次实测为 18 次成功、P50 696ms / P95 1335ms / 最大 1547ms，其中 6 次等满 `PARK_TIMEOUT_MS=3000` 被杀 | **未达标（待重跑）** | 单值不能代表一批。按 ≤2s 口径，那 6 次属「没做到」不是「超时」。见 L1 |
 | 3 | 控制权冲突 0 次 | 已实测，两个入口都覆盖；**12-26 在 `901e977` 上原样复跑，仍 PASS** | **PASS** | ① `/control` 入口：16 并发 × 20 轮 = 320 请求，冲突轮次 0，见 `control-conflict-20261223.md`；② `/act` 入口：12-24 补测 5/5 通过，被抢控制权/旧版本/过期帧三类在途请求全部 409 且页面未被操作，见 L3；③ 12-26 换基线复跑（`c2-c3-c5-复测-20261226.md`）：320 次请求、200×149 / 409×171、版本增量 ≥2 的轮次 **0**、无赢家 0、版本序列 0→20 无跳号，说明后续合并没把 CAS 语义改坏 |
-| 4 | Profile 复用成功 | 未收到 M6 结论。**M2 侧另做了一次判定逻辑的对照实验：`example.com`（从未登录）被判成 `LOGGED_IN`，即「这个 Profile 真的登录着」这一层当前不成立** | **待汇总（且已知有假通过）** | C5（`M6 → M2/M3`，Profile 只传引用）由 M6 提供，M2 侧未收到联调结果。对照实验见 L12 |
+| 4 | Profile 复用成功 | 未收到 M6 的联调结论。但**已知的假通过已修掉**：`fe6698e` 把 `judge()` 兜底改成 `UNKNOWN`，12-26 真机复验通过（公开页判 `UNKNOWN`、状态与 `lastVerifiedAt` 均未被改；真登录页仍判 `LOGIN_REQUIRED`） | **待汇总（假通过已修，复用仍未联调）** | C5（`M6 → M2/M3`，Profile 只传引用）由 M6 提供。修的是「判定」这一层，不是「复用」这一层——**两者别混**：前者是「这个 Profile 到底登没登录」，后者是「同一个 Profile 能不能被第二次会话接着用」。见 L12 |
 | 5 | 回放时间轴误差 ≤1s | 未收到结论；M3 于 12-24 报「落帧及回放正常」，但**代码里查不到任何帧的写入路径** | **无法判定** | 受 L2 阻塞，且阻塞原因已从「待 M3 明确」升级为「已定位」：全仓库 `artifactRepo` 只有构造注入与两处 `find`，**无一处 `save`**；`createSnapshot` 有实现但业务代码从未调用。详见 `c2-c3-c5-复测-20261226.md` §2 |
 
-一句话结论：**5 条里 1 条 PASS（第 3 条，且 12-26 换基线复跑仍 PASS）、2 条待汇总（第 1、4 条）、2 条未达标或无法判定（第 2、5 条）**。本周内 M2 能独立判定的只有第 3 条。
+一句话结论：**5 条里 1 条 PASS（第 3 条，且 12-26 换基线复跑仍 PASS）、2 条待汇总（第 1、4 条）、2 条未达标或无法判定（第 2、5 条）**。本周内 M2 能独立判定的只有第 3 条。第 4 条的**假通过**已于 12-26 修掉并真机验证，但它要的「复用成功」还得 M6 的联调结论，所以仍记「待汇总」。
 
 > **12-26 补一句**：第 3 条这次是**换基线重跑的**，不是把 12-23 的结论再抄一遍。
 > 12-23 之后 main 上又合了 #65 #67 #69 #70，`transferControl` / `casControl` 属于全项目最热的一段代码，
@@ -52,8 +53,25 @@
 | L9 | 契约文档两版并存 | 已导致一次实质错误：分工表把 C5 写成 `M5 → M2/M3`（旧稿口径），实际 C5 是 `M6 → M2/M3` | 本地 `01-调研与方案/` 下的方案 md 是**旧稿**（M5 含 Profile、C5 归 M5、Week 3 区间 12.19–12.25），飞书 rev 24 是新稿（M5 只含工作流、C5 归 M6、区间 12.21–12.27），两份都标 v0.6 | 本地旧稿加「已废弃」抬头并指向飞书 rev 24；后续只认飞书 | M2（组长） | 本周 |
 | L10 | ~~`evidence/m3/m3-e2e-rerun-main-20261220.md` 含明文密码~~ | — | **12-26 核查后撤回本条：这是误判。** 全历史核查结果：① `git log --all -- evidence/m3/m3-e2e-rerun-main-20261220.md` 无任何提交，该文件**从未入库**；② `git grep 'humei@test.local'` 扫全部提交，**0 命中**；③ 全历史里 `Passw0rd!` 只出现在 5 个 Java 单测的 fixture 常量（`Passw0rd!2026` / 早期 `Passw0rd!123`），那是测试固定值，不是可用凭据。当时是在 `code` worktree 里 `sed` 到这个文件，而它在该 worktree 的 `git status` 里是 `??`（未跟踪），被当成仓库内容了 | **撤回，不需要修任何文件。** 教训：判定「仓库里有明文口令」必须先 `git log --all -- <path>` 确认入库，光看工作区文件存在不算 | M2 | **已撤回** |
 | L11 | M4 回放、M6 Profile 的联调结论尚未汇总归档 | 组长要交的「独立模块自测结论」缺两块 | 各模块自测完未交结论 | 各模块交一份结论，组长汇总 | 各模块负责人 | 本周内 |
-| L12 | **C5 假通过：`example.com` 这类不需要登录的公开页，被判成 `LOGGED_IN`** | 出门条件第 4 条「Profile 复用成功」当前**不成立**——`M2ProfileProbe.judge()` 会把「看不到登录痕迹」当成「登录着」 | `judge()` 第 4 条兜底是 `title 非空 / nodes 非空 / 正文非空 → LOGGED_IN`，方向反了。对照实验：`example.com`（从未登录任何账号，`title=Example Domain`、1 个节点、正文 911 字）→ `LOGGED_IN`；`passport.bilibili.com/login`（真登录页）→ `LOGIN_REQUIRED`。**PR #65 没修这条**，它只把第 2、3 条的文本源扩到 `visibleText`，反而把 `meaningful` 的命中面加宽了。复现脚本 `scripts/_m2_profile_judge_contrast.py`（`judge()` 的逐行复刻，词表与分支顺序照抄 `main@278f752`，因为原方法是 `private static` 调不到；**引用时要写明是复刻**）与结果 `scripts/_m2_profile_judge_contrast-20261226-133905.json` 已入库 | 第 4 条兜底改落 `UNKNOWN`。代价是「登录后页面既无注销词也无登录词」会落 `UNKNOWN`，**需 M6 先定 `UNKNOWN` 的落库语义**（当前实现是「不改状态、不刷新 `lastVerifiedAt`」），这是产品口径不是纯技术问题 | M6（胡轩齐）定性 + 拍板，M2 复核 | Week 4 前 |
+| L12 | **C5 假通过：`example.com` 这类不需要登录的公开页，被判成 `LOGGED_IN`** | 出门条件第 4 条「Profile 复用成功」的**前提**——「这个 Profile 真的登着」——原先不成立：`M2ProfileProbe.judge()` 把「看不到登录痕迹」当成「登录着」。**12-26 已修复并真机验证**（见右栏） | `judge()` 第 4 条兜底原本是 `title 非空 / nodes 非空 / 正文非空 → LOGGED_IN`，方向反了。对照实验：`example.com`（从未登录任何账号，`title=Example Domain`、1 个节点、正文 911 字）→ `LOGGED_IN`；`passport.bilibili.com/login`（真登录页）→ `LOGIN_REQUIRED`。**PR #65 没修这条**，它只把第 2、3 条的文本源扩到 `visibleText`，反而把 `meaningful` 的命中面加宽了。复现脚本 `scripts/_m2_profile_judge_contrast.py`（`judge()` 的逐行复刻，词表与分支顺序照抄 `main@278f752`，因为原方法是 `private static` 调不到；**引用时要写明是复刻**）与结果 `scripts/_m2_profile_judge_contrast-20261226-133905.json` 已入库 | **已修：`fe6698e`**（直接推 main，未走 PR）。M6 定 `UNKNOWN` 落库口径为「不改状态、不刷新 `lastVerifiedAt`」——这本来就是 `ProfileStorageService.applyVerifyResult` 的现状，所以落库逻辑一个字没动，只改了兜底那一行的返回值。另改 2 个单测：原 `loggedInPageReturnsLoggedInAndStopsSession` / `nullVisibleTextFallsBackToTitleAndNodes` 断言的正是假通过，已改名并改断言为 `UNKNOWN` | M6（胡轩齐）定性 + 拍板，M2 复核 | **12-26 已完成** |
 | L13 | 幂等短路的 `/control` 返回「读时刻」的 control 快照，并发下可能已过期 | 调用方被告诉「你还持有控制权 v」而库里已经是别人的 `v+1`。**不影响一票否决项**：版本仍只 +1、仍只有一个赢家，且下一次 `act` 会拿到 409，不会静默改坏页面 | `transferControl` 在 `req.holder() == e.getControlHolder()` 时直接 `return controlOf(e)`，`e` 来自方法开头那一次 `load()`，不重读。**但这不是幂等分支独有的问题**：CAS 赢家路径里 `fresh = load()` 之后同样有窗口，任何「读后即返回」的端点都有。12-26 复现 12 轮：**11 轮 stale**（第 1 轮幂等请求自己落了 409，属正常时序）。复现脚本 `scripts/_m2_control_idem_stale.py` 与结果 `scripts/_m2_control_idem_stale-20261226-133511.json` 已入库，可复跑。窗口成因是幂等路径最快、必然先读到 | **12-26 判断：不改代码，记为已知窗口。** 理由：① 加一次重读只能收窄窗口、关不掉（真正的原子确认只能靠 CAS）；② 幂等分支存在的意义就是「重复请求不递增版本」，改成 CAS 会推翻这个语义；③ 收益小于在联调尾声动最热代码的风险。Week 4 若要收，做法是新增一条 `set control_version = control_version where id=? and control_version=? and control_holder=?` 的确认语句，返回 0 则改返 409 | M2 | Week 4 评估 |
+
+### L12 修复的真机验证（2026-12-26，`main@fe6698e`）
+
+单测里 `observation` 是 mock 的，证明不了端到端。这里补的是真机：密文用 `PROFILE_KEY_V1` 真加密，worker 真解密、真注入 `storageState`、真打开页面。
+
+| 用例 | Profile / 站点 | 返回 | 复查 | 结论 |
+|---|---|---|---|---|
+| 公开页兜底 | `prof_3d6b1d49…` / `https://example.com` | `result=UNKNOWN`、`profileStatus=UNVERIFIED`、2940ms | `status` 仍 `UNVERIFIED`、`lastVerifiedAt` 仍 `null` | **PASS** |
+| 真登录页强信号 | `prof_730a9a07…` / `https://passport.bilibili.com/login` | `result=LOGIN_REQUIRED`、`profileStatus=EXPIRED`、2817ms | —（这条写库属预期） | **PASS** |
+
+- 走了哪些代码：`POST /profiles/{id}/verify` → `ProfileVerifier.verify`（快照，`cipherPresent=true` 且状态非 `EXPIRED`/`LOGGED_OUT` 才继续）→ `M2ProfileProbe.probe`（`sessions.create` → `observe` → `act navigate` → 轮询到稳 → `judge`）→ `applyVerifyResult`（`UNKNOWN` 不写库）。
+- worker 侧对得上：`11:58:24.733 已启动会话 33e39a9e…（已注入登录态）` → `11:58:26.905 已关闭`，2.17s，与 HTTP 的 2.96s 吻合。
+- 脚本 `scripts/_m2_c5_live_verify.py`、`scripts/_m2_c5_negative_control.py`、`scripts/_m2_make_cipher.js`（造密文，密钥从 argv 读、不打印），结果 `scripts/_m2_c5_live_verify-20261226-115826.json`。
+
+**这里有个差点记错的坑，写在前面**：第一次验证时塞的是随手 base64 的垃圾字节，worker 解不开 → `sessions.create` 抛 `WorkerUnavailableException` → `probe` 在 catch 里直接 `return UNKNOWN`。那次返回的 `UNKNOWN` 是「探测失败」，**根本没进 `judge()`**，耗时只有 0.82s。同样是「看到 `UNKNOWN` 就记 PASS」，和 L12 本身是同一类错误。判据改成三条：耗时 > 1s、worker 日志有会话、日志无「探测失败」。另注意：**无密文的 Profile 在 `ProfileVerifier` 第一步就 `return UNKNOWN`**，也走不到 `judge()`，要验判定必须先 `PUT /storage-ref` 塞真密文。
+
+
 
 ### L3 实测结果（`scripts/_m2_act_version_conflict.py`，2026-12-24 已跑）
 
@@ -98,10 +116,10 @@ M3 当日口头汇报「飞书安排的 M3 六项联调任务已经逐项完成�
 
 补充事实（已核实）：M3 最后一次推送为 **12-19 17:51 `23ec308`**（`feature/v0.1/zhutao-m3-integration`），该提交**已合入 `main`**，故 M3 已推代码对 M4 可见、不构成阻塞。12-19 18:00 之后无任何 M3 提交，其本地是否存在未推改动，需 M3 说明。
 
-## 五、需要协调的三件事
+## 五、需要协调的事（原「三件事」，第 2 件 12-26 已完成）
 
 1. **和 M3 对齐 L2 的说法**。要讲准：不是「事件没写」（`agent_run_event` 有 600 行），是「产物清单没登记」（`agent_run_artifact` 0 行，且仓库里没有写它的代码）。说错了他会回「我事件一直在写」，问题就推不动。
-2. **和 M6 对齐 C5 的判定口径（12-26 新增，优先级最高）**。要讲准：不是「Profile 复用链路不通」（链路是通的，8/8），是「`verify` 把看不出登录痕迹的页面判成了已登录」。现成的对照实验可以直接拿给他看：`example.com` 一个从未登录过的页面被判成 `LOGGED_IN`。要请他拍的是「兜底分支落 `UNKNOWN` 之后，`UNKNOWN` 在库里怎么落」——当前实现是「不改状态、不刷新 `lastVerifiedAt`」，如果就这么落，所有判不准的 Profile 会一直停在旧状态，需要他定。
+2. ~~和 M6 对齐 C5 的判定口径~~ → **12-26 已完成，不用再协调**。胡轩齐选了「`UNKNOWN` 不写库」这条口径，而这本来就是 `applyVerifyResult` 的现状，所以落库逻辑没动，只改了 `judge()` 兜底那一个 `return`，`fe6698e` 直接推 main 并已真机验证（见上面「L12 修复的真机验证」）。**留给他的只剩一条副作用要知会**：拿 `example.com` 做演示会卡住——新 Profile 是 `UNVERIFIED`，判 `UNKNOWN` 后状态不变，M3 `RunExecutor:169` 只认 `VALID`，会 `markWaitingConfig("profile-login-required")`。这是正确行为，但演示必须换真登录的站点。
 3. **Week 4 演示前约一次人机真抢**。它不在 Week 3 出门条件里，但 Week 4 三项独立演示中的人工接管要真演，得留出排练时间。
 
 ## 六、本清单不覆盖什么

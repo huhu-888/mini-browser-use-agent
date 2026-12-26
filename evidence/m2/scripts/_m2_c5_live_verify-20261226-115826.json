@@ -1,0 +1,56 @@
+{
+  "_说明": "C5 修复（fe6698e）的真机端到端验证。不是 mock：密文由 _make_cipher.js 用 PROFILE_KEY_V1 真加密，worker 真解密并注入 storageState，页面真打开。",
+  "时间": "2026-12-26T11:58:26Z",
+  "基线": "main@fe6698e",
+  "环境": {
+    "server": "m2-humei-server:latest（fe6698e 重建）",
+    "worker": "m2-humei-browser-worker",
+    "profile_key": "PROFILE_KEY_V1，keyVersion=1"
+  },
+  "用例": [
+    {
+      "名称": "公开页兜底（正例）",
+      "profileId": "prof_3d6b1d49a70b47e7aec1c602f0f1513a",
+      "site": "https://example.com",
+      "建时状态": "UNVERIFIED",
+      "有密文": true,
+      "返回": {
+        "result": "UNKNOWN",
+        "profileStatus": "UNVERIFIED",
+        "latencyMs": 2940
+      },
+      "复查": {
+        "status": "UNVERIFIED",
+        "lastVerifiedAt": null
+      },
+      "期望": "result=UNKNOWN、状态不变、lastVerifiedAt 不被刷新",
+      "结论": "PASS",
+      "证明": "同一份页面在修复前落 LOGGED_IN（见 _m2_profile_judge_contrast-20261226-133905.json）、修复后落 UNKNOWN"
+    },
+    {
+      "名称": "真登录页强信号（反例，证明没伤到强信号分支）",
+      "profileId": "prof_730a9a0712f24edfa72f4729f1e55f3a",
+      "site": "https://passport.bilibili.com/login",
+      "建时状态": "UNVERIFIED",
+      "有密文": true,
+      "返回": {
+        "result": "LOGIN_REQUIRED",
+        "profileStatus": "EXPIRED",
+        "latencyMs": 2817
+      },
+      "期望": "result=LOGIN_REQUIRED、状态变 EXPIRED（这条会写库，属预期）",
+      "结论": "PASS",
+      "证明": "只改了兜底，loginUrl / loginTitle / passwordField 三个强信号分支照常命中"
+    }
+  ],
+  "走了哪些代码": "POST /profiles/{id}/verify -> ProfileVerifier.verify（快照，cipherPresent=true 且 status 非 EXPIRED/LOGGED_OUT 才继续）-> M2ProfileProbe.probe（sessions.create -> observe -> act navigate -> 轮询到稳 -> judge）-> ProfileStorageService.applyVerifyResult（UNKNOWN 不写库）",
+  "worker 侧证据": [
+    "2026-12-26T11:58:24.733Z worker 已启动会话 33e39a9e-17a1-4480-9322-06d596e77f32 (1280x720)（已注入登录态）",
+    "2026-12-26T11:58:26.905Z worker 已关闭会话 33e39a9e-17a1-4480-9322-06d596e77f32"
+  ],
+  "踩过的坑（不要重犯）": [
+    "第一次验证塞的是垃圾字节密文，worker 解不开 -> sessions.create 抛 WorkerUnavailableException -> probe 在 catch 里直接 return UNKNOWN。那次返回的 UNKNOWN 是「探测失败」，根本没进 judge()，耗时只有 0.82s。看到 UNKNOWN 别急着记 PASS，先确认耗时 > 1s 且 worker 日志有会话。",
+    "verify 对无密文的 Profile 会在 ProfileVerifier 第一步就 return UNKNOWN，同样走不到 judge()。要验 judge() 必须先 PUT /storage-ref 塞一份真密文。",
+    "密文必须用 _make_cipher.js 加真密钥生成（nonce(12)||ciphertext||tag(16)），随手 base64 一段字节是解不开的。"
+  ]
+}
