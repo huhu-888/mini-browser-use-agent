@@ -56,8 +56,20 @@
         <el-table-column label="任务集 / 子集" min-width="150" show-overflow-tooltip>
           <template #default="{ row }">{{ row.tasksetVersion }} / {{ row.subsetId }}</template>
         </el-table-column>
-        <el-table-column label="模型 / 提示词" min-width="150" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.modelVersion }} / {{ row.promptVersion }}</template>
+        <!-- 标签必须留在可视区内：列宽不够时让模型名去省略，不能让「模拟数据」被裁掉 -->
+        <el-table-column label="模型 / 提示词" min-width="170" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="model-line">
+              <span class="model-text">{{ row.modelVersion }} / {{ row.promptVersion }}</span>
+              <el-tag
+                v-if="isMockModel(row.modelVersion)"
+                type="warning"
+                size="small"
+                effect="plain"
+                class="mock-tag"
+              >模拟数据</el-tag>
+            </span>
+          </template>
         </el-table-column>
         <el-table-column label="进度" width="110">
           <template #default="{ row }">
@@ -147,6 +159,15 @@
         </el-form-item>
         <el-form-item label="模型版本" required>
           <el-input id="eval-modelVersion" v-model="createForm.modelVersion" placeholder="例如 mock-v1" />
+          <el-alert
+            v-if="isMockModel(createForm.modelVersion)"
+            type="warning"
+            :closable="false"
+            show-icon
+            style="margin-top: 6px"
+            title="mock 是模拟模型：不调用真实模型、不打开网页"
+            description="跑出来的成功率只用于链路联调，不能当真实成绩使用。要出真数请填写真实模型版本。"
+          />
         </el-form-item>
         <el-form-item label="提示词版本" required>
           <el-input id="eval-promptVersion" v-model="createForm.promptVersion" placeholder="例如 prompt-v1" />
@@ -313,6 +334,15 @@
               class="notice"
             />
             <template v-if="detailReport">
+              <el-alert
+                v-if="detailIsMock"
+                type="warning"
+                :closable="false"
+                show-icon
+                class="notice"
+                title="本批次使用模拟模型（mock），未调用真实模型、未打开网页"
+                description="下面的成功率由造数逻辑算出，只用于验证评测链路，不代表产品真实能力，不能作为成绩引用。"
+              />
               <div class="report-grid">
                 <div class="stat">
                   <div class="stat-label">成功数 / 有效任务</div>
@@ -475,6 +505,19 @@ function isActive(status: EvalRun['status']): boolean {
 function isTerminal(status: EvalRun['status']): boolean {
   return status === 'SUCCEEDED' || status === 'FAILED' || status === 'CANCELLED'
 }
+
+/**
+ * 是否为模拟模型（mock-v1 一类）。
+ *
+ * <p>mock 走的是 EvalWorker 的确定性造数：不建浏览器会话、不调真实模型、不打开网页，
+ * 只用来把列表/报告/取消/成本口径联调通。它的「成功率」是 hashCode 取模算出来的，
+ * 与真实能力无关。界面上必须标出来，否则会被当成真实成绩引用。
+ */
+function isMockModel(modelVersion: string | null | undefined): boolean {
+  return /mock/i.test(modelVersion ?? '')
+}
+
+const detailIsMock = computed(() => isMockModel(detailRun.value?.modelVersion))
 
 function statusInfo(status: string) {
   return RUN_STATUS_META[status as EvalRun['status']] ?? { label: status, type: 'info' as const }
@@ -826,6 +869,27 @@ const compact = useCompactTable(1480)
 
 .notice {
   margin-bottom: 12px;
+}
+
+/* mock 标识：贴在模型版本号后面，不能抢正文的视觉重量；
+   列宽不够时由模型名省略，标签本身不参与收缩 */
+.mock-tag {
+  flex: none;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
+.model-line {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.model-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dialog-tip {
