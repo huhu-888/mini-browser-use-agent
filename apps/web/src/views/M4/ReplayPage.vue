@@ -116,10 +116,13 @@
             :frame-count="manifest?.frames.length ?? 0"
             :can-previous="canPreviousFrame"
             :can-next="canNextFrame"
+            :can-download="Boolean(currentFrame?.url)"
+            :downloading="frameDownloading"
             :empty-text="frameEmptyText"
             :loading="framesLoading"
             @previous="selectPreviousFrame"
             @next="selectNextFrame"
+            @download="downloadCurrentFrame"
             @frame-error="retryCurrentFrame"
           />
         </div>
@@ -137,6 +140,15 @@
           <EventDetail :event="selectedEvent" :artifact="selectedArtifact" :frame-offset="selectedFrameOffset" />
         </div>
       </div>
+      <EvidenceList
+        :artifacts="sortedArtifacts"
+        :selected-key="selectedArtifact?.artifactKey ?? null"
+        :downloading-key="downloadingArtifactKey || null"
+        :started-at="timelineStartedAt"
+        :empty-text="artifactEmptyText"
+        @select="locateArtifact"
+        @download="downloadArtifactFile"
+      />
       <details class="ids">
         <summary>任务与运行编号</summary>
         <p>任务　{{ taskId }}</p>
@@ -149,12 +161,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import type {
   ReplaySummary,
   RunArtifact,
   TaskEvent,
 } from '@contracts/types'
 import {
+  downloadArtifact,
+  downloadFrameUrl,
   getAllArtifacts,
   getAllEvents,
   getArtifactsPage,
@@ -168,6 +183,7 @@ import {
 import {
   artifactForEvent,
   eventAnchorOffsetMs,
+  eventForArtifact,
   initialReplayEvent,
   nearestPrecedingIndex,
   RecordingManifestLoader,
@@ -176,6 +192,7 @@ import {
 import { RecordingFrameUrlStore } from './frameUrls'
 import { SerialPoller } from './polling'
 import EventDetail from './components/EventDetail.vue'
+import EvidenceList from './components/EvidenceList.vue'
 import EventTimeline from './components/EventTimeline.vue'
 import FrameViewer from './components/FrameViewer.vue'
 
@@ -205,6 +222,8 @@ const events = ref<TaskEvent[]>([])
 const artifacts = ref<RunArtifact[]>([])
 const frameUrls = ref<Record<string, string>>({})
 const framesLoading = ref(false)
+const frameDownloading = ref(false)
+const downloadingArtifactKey = ref('')
 const selectedSeq = ref<number | null>(null)
 const selectedFrameIndex = ref(-1)
 const manifestLoader = new RecordingManifestLoader()
@@ -245,6 +264,16 @@ const selectedArtifact = computed(() => {
   // artifact.screenshot 事件，按 seq 直接匹配会找不到）。
   return artifactForEvent(selectedEvent.value, artifacts.value)
 })
+
+const sortedArtifacts = computed(() =>
+  [...artifacts.value].sort((left, right) => left.seq - right.seq),
+)
+
+const artifactEmptyText = computed(() =>
+  summary.value?.replayStatus === 'RECORDING'
+    ? '运行仍在进行，证据截图产生后会显示在这里'
+    : '本次运行暂无可查看的证据截图',
+)
 
 const currentFrame = computed(() => {
   const frame = manifest.value?.frames[selectedFrameIndex.value]
@@ -299,6 +328,8 @@ async function load(): Promise<void> {
   events.value = []
   artifacts.value = []
   frameUrls.value = {}
+  frameDownloading.value = false
+  downloadingArtifactKey.value = ''
   frameRefreshAttempts.clear()
   selectedSeq.value = null
   selectedFrameIndex.value = -1
@@ -476,6 +507,42 @@ async function selectEvent(event: TaskEvent): Promise<void> {
   const index = nearestPrecedingIndex(manifest.value.frames, offsetMs)
   selectedFrameIndex.value = index >= 0 ? index : 0
   await ensureFramesAround(selectedFrameIndex.value)
+}
+
+async function locateArtifact(artifact: RunArtifact): Promise<void> {
+  const target = eventForArtifact(artifact, events.value)
+  if (target) {
+    await selectEvent(target)
+  }
+}
+
+async function downloadArtifactFile(artifact: RunArtifact): Promise<void> {
+  if (downloadingArtifactKey.value) {
+    return
+  }
+  downloadingArtifactKey.value = artifact.artifactKey
+  try {
+    await downloadArtifact(artifact)
+  } catch (reason) {
+    ElMessage.error(readableError(reason))
+  } finally {
+    downloadingArtifactKey.value = ''
+  }
+}
+
+async function downloadCurrentFrame(): Promise<void> {
+  const frame = currentFrame.value
+  if (!frame?.url || frameDownloading.value) {
+    return
+  }
+  frameDownloading.value = true
+  try {
+    await downloadFrameUrl(frame.url, `frame-${String(frame.offsetMs).padStart(9, '0')}.jpg`)
+  } catch (reason) {
+    ElMessage.error(readableError(reason))
+  } finally {
+    frameDownloading.value = false
+  }
 }
 
 function selectPreviousFrame(): void {
