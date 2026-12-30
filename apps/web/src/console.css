@@ -1,4 +1,5 @@
-/* V7「Quiet Light」：中性基底、克制系统蓝、柔和材质。根节点同时覆盖挂在 body 的 Element Plus 浮层。 */
+/* 版式与组件层沿用 V7 整改；配色回退到一期四色玻璃（蓝/紫/青/粉）与 #0672e5 强调蓝。
+   改配色只动本文件两个主题块里的变量，不牵涉布局与交互。根节点同时覆盖挂在 body 的 Element Plus 浮层。 */
 html:root {
   color-scheme: light;
   --ink: #1d1d1f;
@@ -10,14 +11,14 @@ html:root {
   --canvas: #f5f5f7;
   --soft: #f5f5f7;
   --alt: #fbfbfd;
-  --picked: rgba(0, 113, 227, 0.09);
+  --picked: #e7f1ff;
   --hover: rgba(0, 0, 0, 0.045);
-  --action: #0066cc;
-  --action-text: #005dbd;
-  --action-fill: #0066cc;
-  --action-fill-hover: #005dbd;
-  --action-fill-active: #0066cc;
-  --action-soft: rgba(0, 113, 227, 0.09);
+  --action: #0672e5;
+  --action-text: #0672e5;
+  --action-fill: #0672e5;
+  --action-fill-hover: #0563cc;
+  --action-fill-active: #04539f;
+  --action-soft: rgba(6, 114, 229, 0.1);
   --action-hover: var(--action-fill-hover);
   --action-active: var(--action-fill-active);
   --on-action: #ffffff;
@@ -32,16 +33,17 @@ html:root {
   --danger-bg: #fdecea;
   --danger-fill: #b4232d;
   --on-danger: #ffffff;
-  --glass: rgba(251, 251, 253, 0.78);
-  --sidebar-bg: rgba(250, 250, 252, 0.82);
+  --glass: rgba(248, 250, 255, 0.68);
+  --sidebar-bg: rgba(243, 248, 255, 0.86);
   --nav-active-bg: #ffffff;
   --popover: rgba(255, 255, 255, 0.94);
   --raised: #ffffff;
   --scrim: rgba(16, 24, 40, 0.32);
-  --side-a: #f5f5f7;
-  --side-b: #fbfbfd;
-  --side-c: #f5f5f7;
-  --side-d: #f0f0f3;
+  /* 侧栏渐变四色：桌面侧栏现由 --sidebar-bg 单层接管，这组变量仅在恢复渐变叠色时生效。 */
+  --side-a: #c2d7f5;
+  --side-b: #e4e2f8;
+  --side-c: #c3e3ee;
+  --side-d: #fcf1f4;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 24px 60px rgba(0, 0, 0, 0.14);
   --rim: 0 0 0 1px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.03), 0 12px 32px rgba(0, 0, 0, 0.04);
   --rim-hover: 0 0 0 1px rgba(0, 0, 0, 0.09), 0 2px 4px rgba(0, 0, 0, 0.035), 0 18px 40px rgba(0, 0, 0, 0.07);
@@ -78,7 +80,7 @@ html:root {
   --motion-slow: 320ms;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --focus-ring: 0 0 0 4px rgba(0, 113, 227, 0.24);
-  --avatar-bg: linear-gradient(145deg, #3a3a3c, #1d1d1f);
+  --avatar-bg: linear-gradient(145deg, #6fb4ff, #0a63d6);
   --avatar-ink: #ffffff;
   --el-color-primary: #0066cc;
   --el-color-success: #1f7634;
@@ -106,13 +108,13 @@ html:root.dark {
   --canvas: #111318;
   --soft: #2c2c2e;
   --alt: #242426;
-  --picked: rgba(41, 151, 255, 0.16);
+  --picked: #1f3c60;
   --hover: rgba(255, 255, 255, 0.07);
-  --action: #0066cc;
+  --action: #006bdf;
   --action-text: #74b9ff;
-  --action-fill: #0066cc;
-  --action-fill-hover: #005dbd;
-  --action-fill-active: #0066cc;
+  --action-fill: #006bdf;
+  --action-fill-hover: #0059bf;
+  --action-fill-active: #004b9f;
   --action-soft: rgba(41, 151, 255, 0.16);
   --action-hover: var(--action-fill-hover);
   --action-active: var(--action-fill-active);
@@ -128,24 +130,24 @@ html:root.dark {
   --danger-bg: rgba(255, 140, 133, 0.15);
   --danger-fill: #c60012;
   --on-danger: #ffffff;
-  --glass: rgba(22, 22, 24, 0.76);
-  --sidebar-bg: rgba(22, 22, 24, 0.82);
+  --glass: rgba(27, 30, 42, 0.75);
+  --sidebar-bg: rgba(23, 30, 44, 0.86);
   --raised: #1f2128;
   --nav-active-bg: #2c2c2e;
   --popover: rgba(28, 28, 30, 0.94);
   --scrim: rgba(0, 0, 0, 0.56);
-  --side-a: #1c1c1e;
-  --side-b: #202022;
-  --side-c: #1c1c1e;
-  --side-d: #18181a;
+  --side-a: #234565;
+  --side-b: #372c5e;
+  --side-c: #164456;
+  --side-d: #362f48;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 24px 60px rgba(0, 0, 0, 0.6);
   --rim: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 16px 40px rgba(0, 0, 0, 0.45);
   --rim-hover: 0 0 0 1px rgba(255, 255, 255, 0.15), 0 20px 48px rgba(0, 0, 0, 0.55);
   --shadow-raised: 0 18px 56px rgba(0, 0, 0, 0.42), inset 0 0 0 1px var(--line);
   --shadow-overlay: 0 24px 80px rgba(0, 0, 0, 0.55);
   --focus-ring: 0 0 0 4px rgba(41, 151, 255, 0.34);
-  --avatar-bg: linear-gradient(145deg, #f5f5f7, #d2d2d7);
-  --avatar-ink: #1d1d1f;
+  --avatar-bg: linear-gradient(145deg, #4a97f0, #0b4ea2);
+  --avatar-ink: #ffffff;
   --el-color-primary: #74b9ff;
   --el-color-success: #30d158;
   --el-color-warning: #ffc167;
@@ -743,9 +745,17 @@ a {
 a:focus-visible,
 button:focus-visible,
 summary:focus-visible,
-[tabindex]:not(.el-input__inner, .el-textarea__inner):focus-visible {
+/* tabindex="-1" 是脚本聚焦的落点容器（路由标题、页面根节点等）：它们用 Tab 到不了，
+   可见焦点环只会在切换路由时闪一下，因此不画。Tab 能到的元素（tabindex="0"、按钮、链接、
+   输入框）焦点环保持不变。 */
+[tabindex]:not([tabindex='-1'], .el-input__inner, .el-textarea__inner):focus-visible {
   outline: 3px solid color-mix(in srgb, var(--el-color-primary) 64%, transparent);
   outline-offset: 2px;
+}
+/* 上一行把 tabindex="-1" 排除了，若不再显式置 none，浏览器的默认焦点环会接管
+   （Windows 上表现为一圈系统强调色描边）。脚本聚焦的落点一律不画环。 */
+[tabindex='-1']:focus-visible {
+  outline: none;
 }
 .console h1,
 .console-heading h1 {

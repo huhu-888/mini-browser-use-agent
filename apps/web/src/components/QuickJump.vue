@@ -133,9 +133,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   min-height: 36px;
   margin-top: 18px;
   gap: 8px;
-  background: color-mix(in srgb, var(--muted) 10%, transparent);
+  background: color-mix(in srgb, var(--paper) 78%, transparent);
   font-size: 13px;
-  box-shadow: none;
+  box-shadow: inset 0 0 0 1px var(--line);
   border-radius: 10px;
   padding: 0 10px;
   transition:
@@ -143,8 +143,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     color 0.16s ease;
 }
 .quick-launch:hover {
-  background: var(--hover);
-  color: var(--ink);
+  background: var(--paper);
+  color: #2c3a4d;
 }
 .quick-launch svg {
   width: 16px;
@@ -155,8 +155,8 @@ kbd {
   margin-left: auto;
   padding: 1px 6px;
   border-radius: 6px;
-  background: var(--paper);
-  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--action-fill) 8%, transparent);
+  border: 1px solid transparent;
   color: var(--muted);
   letter-spacing: 0.02em;
 }
