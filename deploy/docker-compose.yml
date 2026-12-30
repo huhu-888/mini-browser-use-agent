@@ -83,6 +83,11 @@ services:
       # M2_MAX_SESSIONS=10 起，别改代码——这是容量参数，不是业务规则。
       # 注意 worker 那边也要能开出这么多 Chromium，10 台大约要 4~5GB 内存。
       M2_MAX_SESSIONS: ${M2_MAX_SESSIONS:-4}
+      # 同时观看连接上限（WsConnectionRegistry）。默认 8 只够演示。
+      # 必须在这里显式透传：application.yml:87 读的是 M2_WS_MAX_CONNECTIONS，但本文件
+      # 此前没传这个变量，所以".env 里改它"并不会进容器（2026-12-30 用 printenv 实测确认），
+      # 压测 10 路观看会撞在默认 8 上。别只改 .env 就以为生效了。
+      M2_WS_MAX_CONNECTIONS: ${M2_WS_MAX_CONNECTIONS:-8}
       # 下面四个只有切到 MinIO 实现时才读，一期用本地文件 ObjectStore 时是死配置，
       # 留着是为了 `--profile minio` 一开就能用，不必再回来改这个文件。
       MINIO_ENDPOINT: http://minio:9000
