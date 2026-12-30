@@ -12,6 +12,9 @@ export default defineConfig({
     },
   },
   server: {
+    // 通过内网穿透/反向代理访问时，Vite 会校验 Host 头并 403。
+    // 这里放开仅用于本地演示与可用性测试；只影响 dev server，不影响 build 产物。
+    allowedHosts: true,
     proxy: {
       '/api': {
         target: process.env.VITE_API_TARGET || 'http://localhost:8080',
