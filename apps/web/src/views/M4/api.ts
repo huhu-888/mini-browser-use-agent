@@ -116,19 +116,28 @@ export async function downloadArtifact(artifact: RunArtifact): Promise<void> {
   saveBlob(blob, artifact.fileName || fallbackName)
 }
 
-/** 下载当前录像帧：同源预签名地址先取 Blob，跨源地址退回普通下载链接。 */
+/**
+ * 下载当前录像帧：预签名地址先取 Blob 再触发保存。
+ *
+ * <p>开发期前端在 :5173、媒体在 :8080，但 M2 的 /api/media/** 已放行跨源读取，
+ * 所以不能只对同源地址 fetch——否则跨源时退回普通链接，download 属性不生效，
+ * 容易变成新标签页打开而不是保存文件。CORS 不可用或网络失败时再退回普通链接。
+ */
 export async function downloadFrameUrl(url: string, fileName: string): Promise<void> {
   try {
     const parsed = new URL(url, window.location.origin)
-    if (parsed.origin === window.location.origin) {
-      const response = await fetch(parsed.toString(), { cache: 'no-store' })
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      const response = await fetch(parsed.toString(), {
+        cache: 'no-store',
+        credentials: 'omit',
+      })
       if (response.ok) {
         saveBlob(await response.blob(), fileName)
         return
       }
     }
   } catch {
-    // 预签名地址跨源或网络失败时，交给浏览器按链接下载/打开。
+    // 预签名地址 CORS 不可用或网络失败时，交给浏览器按链接下载/打开。
   }
   if (typeof document === 'undefined') {
     return

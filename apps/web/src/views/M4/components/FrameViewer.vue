@@ -50,11 +50,24 @@
         {{ frame ? formatOffset(frame.offsetMs) : '--:--.-' }}
       </span>
       <el-button :disabled="!canNext" @click="$emit('next')">下一帧</el-button>
+      <el-button
+        v-if="canDownload"
+        class="download-frame"
+        plain
+        type="primary"
+        :loading="downloading"
+        :disabled="!frame?.url"
+        @click="$emit('download')"
+      >
+        <el-icon v-if="!downloading"><Download /></el-icon>
+        <span>下载当前帧</span>
+      </el-button>
     </div>
   </el-card>
 </template>
 
 <script setup lang="ts">
+import { Download } from '@element-plus/icons-vue'
 import { formatOffset } from '../api'
 
 interface DisplayFrame {
@@ -69,6 +82,8 @@ defineProps<{
   frameCount: number
   canPrevious: boolean
   canNext: boolean
+  canDownload?: boolean
+  downloading?: boolean
   emptyText: string
   loading?: boolean
 }>()
@@ -76,6 +91,7 @@ defineProps<{
 defineEmits<{
   previous: []
   next: []
+  download: []
   'frame-error': []
 }>()
 </script>
@@ -226,12 +242,22 @@ defineEmits<{
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
   margin-top: 14px;
 }
 
 .frame-controls :deep(.el-button) {
   min-width: 76px;
+}
+
+.frame-controls .download-frame {
+  flex: none;
+  margin-left: 0;
+}
+
+.frame-controls .download-frame :deep(.el-icon) {
+  margin-right: 4px;
 }
 
 .offset {
@@ -284,6 +310,10 @@ defineEmits<{
 
   .frame-controls {
     gap: 10px;
+  }
+
+  .frame-controls .download-frame {
+    flex: 1 0 100%;
   }
 
   .frame-image,

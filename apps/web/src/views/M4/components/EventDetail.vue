@@ -57,7 +57,21 @@
         </div>
       </dl>
 
-      <div class="evidence-title">证据截图</div>
+      <div class="evidence-head">
+        <div class="evidence-title">证据截图</div>
+        <el-button
+          v-if="artifact"
+          class="download-evidence"
+          size="small"
+          text
+          type="primary"
+          :loading="downloading"
+          @click="downloadEvidence"
+        >
+          <el-icon v-if="!downloading"><Download /></el-icon>
+          <span>下载截图</span>
+        </el-button>
+      </div>
       <div class="evidence-preview">
         <el-skeleton v-if="artifactLoading" animated :rows="3" class="evidence-skeleton" />
         <el-image
@@ -120,9 +134,11 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { Download } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
 import type { RunArtifact, TaskEvent } from '@contracts/types'
 import { actionLabel, eventTypeLabel } from '../../M3/presentation'
-import { formatOffset, getArtifactBlob, readableError } from '../api'
+import { downloadArtifact, formatOffset, getArtifactBlob, readableError } from '../api'
 
 const props = defineProps<{
   event: TaskEvent | null
@@ -176,6 +192,7 @@ const actorLabel = computed(() => {
 const artifactUrl = ref<string | null>(null)
 const artifactLoading = ref(false)
 const artifactError = ref('')
+const downloading = ref(false)
 let loadSerial = 0
 
 const evidenceText = computed(() => {
@@ -217,6 +234,21 @@ async function loadArtifact(): Promise<void> {
     if (serial === loadSerial) {
       artifactLoading.value = false
     }
+  }
+}
+
+async function downloadEvidence(): Promise<void> {
+  const artifact = props.artifact
+  if (!artifact || downloading.value) {
+    return
+  }
+  downloading.value = true
+  try {
+    await downloadArtifact(artifact)
+  } catch (reason) {
+    ElMessage.error(readableError(reason))
+  } finally {
+    downloading.value = false
   }
 }
 
@@ -355,13 +387,31 @@ onBeforeUnmount(() => {
   color: var(--el-color-danger);
 }
 
-.evidence-title {
+.evidence-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   margin: 18px 0 8px;
+}
+
+.evidence-title {
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;
   line-height: 1.5;
   letter-spacing: 0;
+}
+
+.download-evidence {
+  flex: none;
+  min-height: 28px;
+  padding-inline: 4px;
+  font-weight: 600;
+}
+
+.download-evidence :deep(.el-icon) {
+  margin-right: 4px;
 }
 
 .evidence-preview {
@@ -573,6 +623,10 @@ onBeforeUnmount(() => {
   .evidence-preview {
     padding: 6px;
     border-radius: 14px;
+  }
+
+  .download-evidence {
+    min-height: 44px;
   }
 
   .evidence-image {
