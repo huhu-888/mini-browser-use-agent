@@ -11,7 +11,19 @@ const server = await createServer({
   server: { middlewareMode: true, hmr: false },
 })
 after(() => server.close())
-const { resultLayout, resultBlocks } = await server.ssrLoadModule('/src/views/M3/resultLayout.ts')
+const { resultLayout, resultBlocks, resultFile } = await server.ssrLoadModule('/src/views/M3/resultLayout.ts')
+
+test('导出保留原始键名、空字符串、嵌套值与第 101 条数据，拒绝截断和空结果', async () => {
+  const result = { title: '中文 "标题"\n', heading: '', items: Array.from({ length: 101 }, (_, id) => ({ id, ok: false, x: null })) }
+  const file = resultFile(result)
+  assert.match(file.type, /^application\/json/)
+  assert.deepEqual(JSON.parse(await file.text()), result)
+  assert.equal(resultBlocks('heading', '')[0].text, '未提取到内容')
+  for (const value of [null, {}, [], { truncated: true, preview: 'a', originalLength: 4099 }]) {
+    assert.equal(resultFile(value), null)
+  }
+  assert.equal(resultFile(result, true), null)
+})
 
 test('a single answer is never squeezed into table cells', () => {
   const code = 'def sum(a, b):\n    return a + b\n'

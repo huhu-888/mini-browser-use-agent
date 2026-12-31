@@ -79,7 +79,7 @@ const props = defineProps<{
 }>()
 const expanded = ref('')
 const steps = computed(() => {
-  const entries = stepHistory(props.events, props.shots)
+  const entries = stepHistory(props.events, props.shots, props.status)
   const visible = props.limit ? entries.slice(-props.limit) : entries
   return visible.map((item, index) => {
     const { start, observation } = item
