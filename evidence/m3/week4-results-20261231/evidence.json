@@ -1,0 +1,317 @@
+{
+  "startedAt": "2026-12-31T08:19:03.595Z",
+  "runs": [
+    {
+      "name": "case",
+      "states": [
+        "QUEUED",
+        "RUNNING",
+        "SUCCEEDED"
+      ],
+      "goal": "打开起始网址，提取正文主标题和最终页面地址。",
+      "runId": "0383332f-76e9-486f-bd54-38669e2ce2e0",
+      "live": "实时",
+      "status": "SUCCEEDED",
+      "code": null,
+      "steps": 1,
+      "durationMs": 4295,
+      "tokens": 2779,
+      "screenshots": 1,
+      "events": [
+        {
+          "seq": 1,
+          "type": "run.created",
+          "step": null,
+          "action": null,
+          "status": null
+        },
+        {
+          "seq": 2,
+          "type": "run.step.start",
+          "step": 1,
+          "action": null,
+          "status": "RUNNING"
+        },
+        {
+          "seq": 3,
+          "type": "agent.action",
+          "step": 1,
+          "action": "navigate",
+          "status": "RUNNING"
+        },
+        {
+          "seq": 4,
+          "type": "agent.observe",
+          "step": 1,
+          "action": "navigate",
+          "status": "RUNNING"
+        },
+        {
+          "seq": 5,
+          "type": "artifact.screenshot",
+          "step": 1,
+          "action": null,
+          "status": null
+        },
+        {
+          "seq": 6,
+          "type": "run.step.start",
+          "step": 2,
+          "action": null,
+          "status": "RUNNING"
+        },
+        {
+          "seq": 7,
+          "type": "run.finished",
+          "step": null,
+          "action": null,
+          "status": "SUCCEEDED"
+        }
+      ],
+      "timeline": [
+        "打开网址"
+      ],
+      "displayed": {
+        "mainHeading": "",
+        "url": "https://example.com/"
+      },
+      "exportName": "result-0383332f-76e9-486f-bd54-38669e2ce2e0.json",
+      "exportBytes": 56,
+      "exported": {
+        "mainHeading": "",
+        "url": "https://example.com/"
+      },
+      "exportMatches": true,
+      "loaded": 1,
+      "jpeg": true,
+      "mobileExportVisible": true,
+      "replay": "READY",
+      "frames": 5,
+      "replayOpened": true
+    },
+    {
+      "name": "fields",
+      "states": [
+        "QUEUED",
+        "RUNNING",
+        "SUCCEEDED"
+      ],
+      "goal": "打开 https://example.com/ 并读取页面，最终结果只返回三个顶层字符串字段，键名严格为 docLabel（页面标题）、headingText（正文主标题）、landingAddress（浏览器最终完整网址），不得增加或改名。",
+      "runId": "5d512ea7-1b08-455f-9904-be7d5eac45a2",
+      "live": "实时",
+      "status": "SUCCEEDED",
+      "code": null,
+      "steps": 1,
+      "durationMs": 3844,
+      "tokens": 2818,
+      "screenshots": 1,
+      "events": [
+        {
+          "seq": 1,
+          "type": "run.created",
+          "step": null,
+          "action": null,
+          "status": null
+        },
+        {
+          "seq": 2,
+          "type": "run.step.start",
+          "step": 1,
+          "action": null,
+          "status": "RUNNING"
+        },
+        {
+          "seq": 3,
+          "type": "agent.action",
+          "step": 1,
+          "action": "navigate",
+          "status": "RUNNING"
+        },
+        {
+          "seq": 4,
+          "type": "agent.observe",
+          "step": 1,
+          "action": "navigate",
+          "status": "RUNNING"
+        },
+        {
+          "seq": 5,
+          "type": "artifact.screenshot",
+          "step": 1,
+          "action": null,
+          "status": null
+        },
+        {
+          "seq": 6,
+          "type": "run.step.start",
+          "step": 2,
+          "action": null,
+          "status": "RUNNING"
+        },
+        {
+          "seq": 7,
+          "type": "run.finished",
+          "step": null,
+          "action": null,
+          "status": "SUCCEEDED"
+        }
+      ],
+      "timeline": [
+        "打开网址"
+      ],
+      "displayed": {
+        "docLabel": "Example Domain",
+        "headingText": "",
+        "landingAddress": "https://example.com/"
+      },
+      "exportName": "result-5d512ea7-1b08-455f-9904-be7d5eac45a2.json",
+      "exportBytes": 99,
+      "exported": {
+        "docLabel": "Example Domain",
+        "headingText": "",
+        "landingAddress": "https://example.com/"
+      },
+      "exportMatches": true,
+      "loaded": 1,
+      "jpeg": true,
+      "mobileExportVisible": true,
+      "replay": "READY",
+      "frames": 5,
+      "replayOpened": true
+    },
+    {
+      "name": "heading",
+      "states": [
+        "QUEUED",
+        "RUNNING",
+        "SUCCEEDED"
+      ],
+      "goal": "打开 http://host.docker.internal:23947/ 并读取页面，最终结果只返回三个顶层字符串字段，键名严格为 docLabel（页面标题）、headingText（正文主标题）、landingAddress（浏览器最终完整网址），不得增加或改名。",
+      "runId": "fdc9c446-1565-4562-87eb-bbd3dfaa3557",
+      "live": "实时",
+      "status": "SUCCEEDED",
+      "code": null,
+      "steps": 2,
+      "durationMs": 3835,
+      "tokens": 4280,
+      "screenshots": 2,
+      "events": [
+        {
+          "seq": 1,
+          "type": "run.created",
+          "step": null,
+          "action": null,
+          "status": null
+        },
+        {
+          "seq": 2,
+          "type": "run.step.start",
+          "step": 1,
+          "action": null,
+          "status": "RUNNING"
+        },
+        {
+          "seq": 3,
+          "type": "agent.action",
+          "step": 1,
+          "action": "navigate",
+          "status": "RUNNING"
+        },
+        {
+          "seq": 4,
+          "type": "agent.observe",
+          "step": 1,
+          "action": "navigate",
+          "status": "RUNNING"
+        },
+        {
+          "seq": 5,
+          "type": "artifact.screenshot",
+          "step": 1,
+          "action": null,
+          "status": null
+        },
+        {
+          "seq": 6,
+          "type": "run.step.start",
+          "step": 2,
+          "action": null,
+          "status": "RUNNING"
+        },
+        {
+          "seq": 7,
+          "type": "agent.action",
+          "step": 2,
+          "action": "extract",
+          "status": "RUNNING"
+        },
+        {
+          "seq": 8,
+          "type": "agent.observe",
+          "step": 2,
+          "action": "extract",
+          "status": "RUNNING"
+        },
+        {
+          "seq": 9,
+          "type": "artifact.screenshot",
+          "step": 2,
+          "action": null,
+          "status": null
+        },
+        {
+          "seq": 10,
+          "type": "run.step.start",
+          "step": 3,
+          "action": null,
+          "status": "RUNNING"
+        },
+        {
+          "seq": 11,
+          "type": "run.finished",
+          "step": null,
+          "action": null,
+          "status": "SUCCEEDED"
+        }
+      ],
+      "timeline": [
+        "打开网址",
+        "提取内容"
+      ],
+      "displayed": {
+        "docLabel": "Garden Guide",
+        "headingText": "Spring Calendar",
+        "landingAddress": "http://host.docker.internal:23947/"
+      },
+      "exportName": "result-fdc9c446-1565-4562-87eb-bbd3dfaa3557.json",
+      "exportBytes": 126,
+      "exported": {
+        "docLabel": "Garden Guide",
+        "headingText": "Spring Calendar",
+        "landingAddress": "http://host.docker.internal:23947/"
+      },
+      "exportMatches": true,
+      "loaded": 2,
+      "jpeg": true,
+      "mobileExportVisible": true,
+      "replay": "READY",
+      "frames": 6,
+      "replayOpened": true
+    }
+  ],
+  "observations": {
+    "missing": {
+      "docLabel": "Example Domain",
+      "headingText": "",
+      "landingAddress": "https://example.com/"
+    },
+    "present": {
+      "docLabel": "Garden Guide",
+      "headingText": "Spring Calendar",
+      "landingAddress": "http://host.docker.internal:23947/"
+    }
+  },
+  "firstPanelMs": 6383,
+  "passed": true,
+  "finishedAt": "2026-12-31T08:19:26.141Z"
+}

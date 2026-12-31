@@ -96,6 +96,12 @@ public class ObservationFormatter {
         sb.append("节点总数: ").append(totalNodes)
                 .append(Boolean.TRUE.equals(obs.truncated()) ? "（上游已截断）" : "").append('\n');
 
+        if (obs.mainHeading() != null) {
+            sb.append("正文主标题 (mainHeading): ")
+                    .append(obs.mainHeading().isBlank() ? "（没有可见一级标题）"
+                            : escapeBoundaryTags(TextUtils.truncate(obs.mainHeading(), 500), PAGE_TEXT_TAG))
+                    .append('\n');
+        }
         appendVisibleText(sb, obs, Math.max(0, maxVisibleTextChars));
 
         sb.append("可交互节点（格式 [ref] role \"name\" value=\"...\" tag bounds=flags）:\n");

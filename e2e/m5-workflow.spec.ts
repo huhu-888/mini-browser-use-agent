@@ -37,7 +37,7 @@ test('M5：登录 → 建模板 → 运行 → 换参数再跑 → 历史两条'
   await page.getByRole('button', { name: '新建模板' }).click()
   await expect(page).toHaveURL(/\/workflows\/new$/)
 
-  await page.getByPlaceholder('例如：招聘站投递简历').fill('E2E 演示模板')
+  await page.getByPlaceholder('例如，整理图书价格').fill('E2E 演示模板')
   await page.getByPlaceholder('在 {site} 搜索 {keyword}，把前 3 条结果记下来').fill('打开 {site}，记录页面标题')
   await page.getByPlaceholder('https://example.com/search?q={keyword}').fill('https://{site}')
 
@@ -58,7 +58,7 @@ test('M5：登录 → 建模板 → 运行 → 换参数再跑 → 历史两条'
     .locator('input')
   await expect(siteInput).toHaveValue('example.com')
 
-  const runButton = page.getByRole('button', { name: '运行' })
+  const runButton = page.getByRole('button', { name: '运行', exact: true })
   await runButton.click()
   await expect(page.getByText(/已提交：taskId/)).toBeVisible()
 

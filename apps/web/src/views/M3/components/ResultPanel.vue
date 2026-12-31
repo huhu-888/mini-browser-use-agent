@@ -21,7 +21,16 @@
 
       <!-- 成功或有结果 -->
       <div v-if="saved.present || saved.partial" class="result-block">
-        <h2>{{ saved.partial ? saved.summary : '任务结果' }}</h2>
+        <div class="evidence-head">
+          <h2>{{ saved.partial ? saved.summary : '任务结果' }}</h2>
+          <el-button
+            v-if="terminal && saved.present && !saved.partial"
+            type="primary"
+            text
+            :icon="Download"
+            @click="exportResult"
+          >导出 JSON</el-button>
+        </div>
         <div v-if="saved.partial" class="answer">
           <p>结果保存时已截断<span v-if="saved.length">，原始长度为 {{ saved.length.toLocaleString() }} 个字符</span>。</p>
           <ResultValue v-if="saved.preview" name="已保存预览" :value="saved.preview" />
@@ -157,8 +166,10 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { Download } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
 import type { RunArtifact, RunDetail } from '@contracts/types'
-import { resultLayout, savedResult } from '../resultLayout'
+import { resultFile, resultLayout, savedResult } from '../resultLayout'
 import ResultValue from './ResultValue.vue'
 import EvidenceScreenshot from './EvidenceScreenshot.vue'
 import {
@@ -189,6 +200,26 @@ const terminal = computed(() => isTerminalStatus(props.run?.status))
 const saved = computed(() => savedResult(props.run?.result, props.run?.resultTruncated))
 
 const layout = computed(() => resultLayout(props.run?.result))
+
+function exportResult() {
+  const run = props.run
+  if (!run || !terminal.value) return
+  try {
+    const file = resultFile(run.result, run.resultTruncated)
+    if (!file) return
+    const link = document.createElement('a')
+    link.download = `result-${run.runId}.json`
+    link.href = URL.createObjectURL(file)
+    try {
+      link.click()
+    } finally {
+      // 浏览器可能在 click 返回后才开始读取文件。
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    }
+  } catch {
+    ElMessage.error('结果导出失败，请重试或展开已保存数据查看。')
+  }
+}
 
 const screenshots = computed(() => {
   const list = Array.isArray(props.artifacts) ? props.artifacts : []

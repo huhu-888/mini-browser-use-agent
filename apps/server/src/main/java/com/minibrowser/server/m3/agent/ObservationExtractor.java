@@ -14,7 +14,7 @@ public final class ObservationExtractor {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> KEYS = Set.of("type", "properties", "required", "additionalProperties");
     private static final Map<String, String> TYPES = Map.of(
-            "url", "string", "title", "string", "text", "string",
+            "url", "string", "title", "string", "mainHeading", "string", "text", "string",
             "ref", "integer", "role", "string", "name", "string", "htmlTag", "string",
             "enabled", "boolean", "inViewport", "boolean");
 
@@ -37,6 +37,7 @@ public final class ObservationExtractor {
         if (ref == null) {
             source.put("url", obs.url());
             source.put("title", obs.title());
+            source.put("mainHeading", obs.mainHeading());
             source.put("text", obs.visibleText());
             if (fields.containsKey("text") && Boolean.TRUE.equals(obs.visibleTextTruncated())) {
                 throw invalid("页面正文被截断，请改用节点或普通文本抽取");

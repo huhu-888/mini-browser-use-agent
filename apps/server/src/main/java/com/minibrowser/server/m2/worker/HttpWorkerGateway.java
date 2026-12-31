@@ -157,7 +157,7 @@ public class HttpWorkerGateway implements WorkerGateway {
         List<Node> nodes = res.nodes() == null ? List.of() : res.nodes();
         return new Capture(res.url(), res.title(), vw, vh, nodes,
                 res.nodeTotal(), res.truncated(),
-                res.visibleText(), res.textTruncated(), res.textLength(),
+                res.visibleText(), res.textTruncated(), res.textLength(), res.mainHeading(),
                 jpeg, shotW, shotH);
     }
 
@@ -277,7 +277,7 @@ public class HttpWorkerGateway implements WorkerGateway {
     record WorkerObservationResponse(String url, String title, Viewport viewport,
                                      int nodeTotal, boolean truncated,
                                      List<Node> nodes,
-                                     String visibleText, boolean textTruncated, int textLength,
+                                     String visibleText, boolean textTruncated, int textLength, String mainHeading,
                                      Shot screenshot) {
         record Viewport(int width, int height) {
         }

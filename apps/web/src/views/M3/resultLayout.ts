@@ -38,6 +38,7 @@ export const codeField = /^(?:(?:python|javascript|typescript|java|cpp|sql|html|
 
 // Split fenced blocks as plain text. Results may include untrusted page content.
 export function resultBlocks(key: string, value: unknown): Block[] {
+  if (value === '') return [{ type: 'text', text: '未提取到内容' }]
   if (value != null && typeof value === 'object') {
     return [{ type: 'code', language: 'JSON', text: JSON.stringify(value, null, 2) }]
   }
@@ -72,4 +73,11 @@ export function savedResult(value: unknown, truncated?: boolean) {
   const hasNote = typeof row.note === 'string' && row.note.trim().length > 0
   const summary = partial ? '仅保留部分结果' : !present ? '未返回结果' : hasNote ? '查看执行说明' : '已返回结果'
   return { partial, present, summary, length, preview }
+}
+
+/** 导出原始键名与所有记录，避免把预览截断、显示标签或表格行数限制写进文件。 */
+export function resultFile(value: unknown, truncated?: boolean): Blob | null {
+  const saved = savedResult(value, truncated)
+  if (!saved.present || saved.partial) return null
+  return new Blob([JSON.stringify(value, null, 2)], { type: 'application/json;charset=utf-8' })
 }

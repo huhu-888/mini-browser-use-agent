@@ -41,7 +41,7 @@
       </div>
       <div class="shot-actions">
         <el-button v-if="objectUrl" size="small" text type="primary" @click="openPreview">新窗口查看</el-button>
-        <a v-if="objectUrl" class="shot-download" :href="objectUrl" :download="downloadName">下载</a>
+        <a v-if="objectUrl" class="shot-download" :href="objectUrl" :download="downloadName">下载截图</a>
         <el-button v-if="errorText" size="small" text type="primary" @click="load">重新加载</el-button>
       </div>
     </div>

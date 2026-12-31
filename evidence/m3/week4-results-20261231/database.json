@@ -1,0 +1,43 @@
+[
+  {
+    "runId": "0383332f-76e9-486f-bd54-38669e2ce2e0",
+    "status": "SUCCEEDED",
+    "steps": 1,
+    "tokens": 2779,
+    "events": 7,
+    "shots": 1,
+    "truncated": false,
+    "result": {
+      "mainHeading": "",
+      "url": "https://example.com/"
+    }
+  },
+  {
+    "runId": "5d512ea7-1b08-455f-9904-be7d5eac45a2",
+    "status": "SUCCEEDED",
+    "steps": 1,
+    "tokens": 2818,
+    "events": 7,
+    "shots": 1,
+    "truncated": false,
+    "result": {
+      "docLabel": "Example Domain",
+      "headingText": "",
+      "landingAddress": "https://example.com/"
+    }
+  },
+  {
+    "runId": "fdc9c446-1565-4562-87eb-bbd3dfaa3557",
+    "status": "SUCCEEDED",
+    "steps": 2,
+    "tokens": 4280,
+    "events": 11,
+    "shots": 2,
+    "truncated": false,
+    "result": {
+      "docLabel": "Garden Guide",
+      "headingText": "Spring Calendar",
+      "landingAddress": "http://host.docker.internal:23947/"
+    }
+  }
+]

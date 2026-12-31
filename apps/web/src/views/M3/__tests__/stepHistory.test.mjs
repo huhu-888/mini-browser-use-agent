@@ -14,6 +14,26 @@ after(() => server.close())
 const { stepHistory } = await server.ssrLoadModule('/src/views/M3/stepHistory.ts')
 const event = (seq, type, step = 1) => ({ seq, type, step, runId: 'run-a', ts: seq * 1000 })
 const picture = (seq, step = 1) => ({ seq, step, kind: 'SCREENSHOT' })
+test('成功后移除没有实际动作的末轮决策，兼容事件乱序与重复 start', () => {
+  const events = [event(1, 'agent.action'), event(2, 'agent.observe'), event(4, 'run.step.start', 2),
+    event(3, 'run.step.start', 2)]
+  const finished = { ...event(5, 'run.finished', null), status: 'SUCCEEDED' }
+  assert.deepEqual(stepHistory([finished, ...events]).map(s => s.step), [1])
+  assert.equal(stepHistory(events, [], 'SUCCEEDED').length, 1)
+  assert.equal(stepHistory([event(1, 'run.step.start'), finished]).length, 0)
+  assert.equal(events.length, 4)
+})
+test('等待中、失败、停止、其他运行及真实动作不被末轮过滤误删', () => {
+  const pending = event(1, 'run.step.start')
+  for (const status of ['RUNNING', 'WAITING_CONFIRM', 'FAILED', 'STOPPED']) {
+    assert.equal(stepHistory([pending], [], status).length, 1)
+  }
+  assert.equal(stepHistory([pending, { ...event(2, 'run.finished', null), runId: 'b', status: 'SUCCEEDED' }]).length, 1)
+  for (const type of ['agent.observe', 'agent.action', 'confirm.request']) {
+    assert.equal(stepHistory([pending, event(2, type)], [], 'SUCCEEDED').length, 1)
+  }
+  assert.equal(stepHistory([pending], [picture(2)], 'SUCCEEDED').length, 1)
+})
 test('按动作顺序展示，过滤无步号事件和其他运行，不把后续事件当作成功', () => {
   const history = stepHistory([
     event(1, 'run.created', null),

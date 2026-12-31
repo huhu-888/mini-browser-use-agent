@@ -3457,6 +3457,11 @@
           },
           "nodeTotal": { "type": "integer", "description": "截断前的节点总数；与 nodes.length 不等说明被体积保护截断" },
           "truncated": { "type": "boolean", "description": "true 表示因体积保护被截断，不是业务筛选" },
+          "mainHeading": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "当前帧可见的首个一级标题（h1 或 role=heading 且 aria-level=1），优先正文 main 区域。空串表示无可见一级标题，省略表示不可用、过长或旧版本未提供。独立于网页 title。"
+          },
           "visibleText": {
             "type": "string",
             "nullable": true,

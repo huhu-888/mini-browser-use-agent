@@ -138,7 +138,7 @@ public interface WorkerGateway {
      */
     record Capture(String url, String title, int viewportWidth, int viewportHeight,
                    List<Node> nodes, int nodeTotal, boolean truncated,
-                   String visibleText, boolean textTruncated, int textLength,
+                   String visibleText, boolean textTruncated, int textLength, String mainHeading,
                    byte[] jpeg, int shotWidth, int shotHeight) {
     }
 

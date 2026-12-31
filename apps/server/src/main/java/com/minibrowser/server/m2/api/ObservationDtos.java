@@ -37,6 +37,7 @@ public final class ObservationDtos {
             String visibleText,
             Boolean visibleTextTruncated,
             Integer visibleTextLength,
+            String mainHeading,
             DialogInfo dialog,
             long capturedAt) {
     }

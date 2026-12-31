@@ -364,7 +364,7 @@ class M2ProfileProbeTest {
                 visibleText, visibleTextTruncated,
                 visibleText == null ? null
                         : (visibleTextTruncated ? visibleText.length() + 1000 : visibleText.length()),
-                null, 1L);
+                null, null, 1L);
     }
 
     private static ObservationDtos.Node node(String role, String name, String value, String tag) {

@@ -1,4 +1,4 @@
-import type { TaskEvent, RunArtifact } from '@contracts/types'
+import type { TaskEvent, RunArtifact, RunStatus } from '@contracts/types'
 
 export interface StepEntry {
   step: number
@@ -16,7 +16,7 @@ function preferEvent(next: TaskEvent, previous: TaskEvent) {
 }
 
 /** 输入来自同一次运行。重试动作时排除旧动作的观测和截图。 */
-export function stepHistory(events: TaskEvent[], shots: RunArtifact[] = []): StepEntry[] {
+export function stepHistory(events: TaskEvent[], shots: RunArtifact[] = [], status?: RunStatus | null): StepEntry[] {
   const runId = events[0]?.runId
   const entries = new Map<number, StepEntry>()
   for (const event of events) {
@@ -37,5 +37,13 @@ export function stepHistory(events: TaskEvent[], shots: RunArtifact[] = []): Ste
     if (!entry || (entry.start.type === 'agent.action' && shot.seq < entry.start.seq)) continue
     if (!entry.shot || shot.seq > entry.shot.seq) entry.shot = shot
   }
-  return [...entries.values()].sort((a, b) => a.start.seq - b.start.seq)
+  const steps = [...entries.values()].sort((a, b) => a.start.seq - b.start.seq)
+  // finish 前会先记录一轮决策开始，但没有执行新动作。原始事件仍保留在诊断页。
+  const last = steps.at(-1)
+  const succeeded = status === 'SUCCEEDED' || events.some(e =>
+    e.runId === runId && e.type === 'run.finished' && e.status === 'SUCCEEDED')
+  if (succeeded && last?.start.type === 'run.step.start' && !last.observation && !last.shot) {
+    steps.pop()
+  }
+  return steps
 }
