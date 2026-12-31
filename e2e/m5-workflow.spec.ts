@@ -58,7 +58,7 @@ test('M5：登录 → 建模板 → 运行 → 换参数再跑 → 历史两条'
     .locator('input')
   await expect(siteInput).toHaveValue('example.com')
 
-  const runButton = page.getByRole('button', { name: '运行' })
+  const runButton = page.getByRole('button', { name: '运行', exact: true })
   await runButton.click()
   await expect(page.getByText(/已提交：taskId/)).toBeVisible()
 
