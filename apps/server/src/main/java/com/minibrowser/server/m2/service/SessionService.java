@@ -411,6 +411,7 @@ public class SessionService {
                 cap.visibleText(),
                 cap.textTruncated() ? Boolean.TRUE : Boolean.FALSE,
                 cap.textLength(),
+                cap.mainHeading(),
                 null,   // dialog：一期不接，见 ObservationDtos.DialogInfo 的注释
                 capturedAt);
     }

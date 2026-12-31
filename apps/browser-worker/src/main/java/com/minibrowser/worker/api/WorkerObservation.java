@@ -25,6 +25,7 @@ public record WorkerObservation(String url,
                                 String visibleText,
                                 boolean textTruncated,
                                 int textLength,
+                                String mainHeading,
                                 Shot screenshot) {
 
     public record Viewport(int width, int height) {
@@ -55,6 +56,6 @@ public record WorkerObservation(String url,
         return new WorkerObservation(p.url(), p.title(),
                 new Viewport(p.viewportWidth(), p.viewportHeight()),
                 p.nodeTotal(), p.truncated(), nodes,
-                p.visibleText(), p.textTruncated(), p.textLength(), shot);
+                p.visibleText(), p.textTruncated(), p.textLength(), p.mainHeading(), shot);
     }
 }

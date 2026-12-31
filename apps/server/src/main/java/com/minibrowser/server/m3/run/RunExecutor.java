@@ -7,6 +7,7 @@ import com.minibrowser.server.m3.agent.SensitiveAction;
 import com.minibrowser.server.m3.agent.ChatMessage;
 import com.minibrowser.server.m3.client.ObservationImage;
 import com.minibrowser.server.m3.agent.ObservationExtractor;
+import com.minibrowser.server.m3.agent.ResultFields;
 import com.minibrowser.server.m3.agent.ModelCallException;
 import com.minibrowser.server.m3.agent.ModelClient;
 import com.minibrowser.server.m3.agent.ModelOutputInvalidException;
@@ -236,6 +237,7 @@ public class RunExecutor {
         int controlVersion = session.controlVersion();
         StepScreenshots screenshots = new StepScreenshots(handle, sessionId, projectId, token);
         String lastUrl = task.getStartUrl();
+        ResultFields resultFields = new ResultFields(task.getGoal());
         UsageAccumulator usage = new UsageAccumulator();
         List<String> history = new ArrayList<>();
         String correctionNote = null;
@@ -422,12 +424,15 @@ public class RunExecutor {
 
             // ---- 解析决策（非法输出给模型一次纠正机会）
             AgentAction action;
+            Map<String, Object> verifiedResult = null;
             String structured = null;
             String content = response == null ? null : response.content();
             try {
                 action = actionParser.parse(content);
                 if ("extract".equals(action.action()) && action.args().containsKey("schema")) {
                     structured = ObservationExtractor.extract(obs, action);
+                } else if ("finish".equals(action.action())) {
+                    verifiedResult = resultFields.verify(action.result() != null ? action.result() : action.args(), obs);
                 }
             } catch (ModelOutputInvalidException ex) {
                 invalidOutputs++;
@@ -438,7 +443,8 @@ public class RunExecutor {
                             safeMessage("模型输出连续不合法: " + ex.getMessage()));
                     return;
                 }
-                correctionNote = ex.getMessage() != null && ex.getMessage().startsWith("extract.schema ")
+                correctionNote = ex.getMessage() != null && (ex.getMessage().startsWith("extract.schema ")
+                        || ex.getMessage().startsWith("finish.result "))
                         ? ex.getMessage() : "无法解析为合法 JSON，请只输出一个合法 JSON 对象。";
                 if (content != null) {
                     history.add("Step " + stepNo + " (格式错误，已省略原始输出)");
@@ -460,11 +466,13 @@ public class RunExecutor {
             // ---- g: 分派
             if ("finish".equals(name)) {
                 persistProgress(runId, steps, usage, startedAt);
-                Map<String, Object> result = action.result() != null ? action.result() : action.args();
                 String summary = action.rationale() != null && !action.rationale().isBlank()
                         ? action.rationale() : "任务完成";
+                if (!verifiedResult.equals(action.result() != null ? action.result() : action.args())) {
+                    summary = "已根据浏览器观测核对正文主标题，无法提取时保留空值。";
+                }
                 screenshots.captureTerminal(steps, TerminalEvidence.FINISH);
-                if (finisher.finishSucceeded(runId, result == null ? new LinkedHashMap<>() : result, summary)) return;
+                if (finisher.finishSucceeded(runId, verifiedResult, summary)) return;
                 // 可能已有接管或停止，交给循环顶部读取实际状态。
                 continue;
             }

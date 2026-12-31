@@ -70,10 +70,11 @@ public final class PageProbe {
      *                      取不到时为 null，不是空串——"这页没字"和"这一刻读不到"要能区分
      * @param textTruncated true 表示超过 {@link #MAX_TEXT_CHARS} 被硬截断
      * @param textLength    截断**前**的完整长度，用于判断"还差多少字没给我"
+     * @param mainHeading   可见一级标题，空串表示未找到，null 表示无法观测
      */
     public record Probe(String url, String title, int viewportWidth, int viewportHeight,
                         List<Node> nodes, int nodeTotal, boolean truncated,
-                        String visibleText, boolean textTruncated, int textLength) {
+                        String visibleText, boolean textTruncated, int textLength, String mainHeading) {
     }
 
     /**
@@ -95,6 +96,7 @@ public final class PageProbe {
 
         List<?> rawNodes;
         String visibleText = null;
+        String mainHeading = null;
         boolean textTruncated = false;
         int textLength = 0;
         try {
@@ -111,6 +113,7 @@ public final class PageProbe {
             if (raw instanceof Map<?, ?> m) {
                 rawNodes = m.get("nodes") instanceof List<?> l ? l : List.of();
                 visibleText = m.get("visibleText") == null ? null : m.get("visibleText").toString();
+                if (m.get("mainHeading") instanceof String heading) mainHeading = heading;
                 textTruncated = bool(m.get("textTruncated"));
                 textLength = num(m.get("textLength"));
             } else {
@@ -120,7 +123,7 @@ public final class PageProbe {
             // 页面正在导航时 evaluate 会抛 "Execution context was destroyed"。
             // 这不是"页面坏了"，是"这一刻读不到"——交回空表比抛 500 更有用，
             // 调用方重新观察一次就好。
-            return new Probe(url, title, vw, vh, List.of(), 0, false, null, false, 0);
+            return new Probe(url, title, vw, vh, List.of(), 0, false, null, false, 0, null);
         }
 
         List<Node> all = new ArrayList<>(rawNodes == null ? 0 : rawNodes.size());
@@ -144,7 +147,7 @@ public final class PageProbe {
         boolean truncated = total > maxNodes;
         List<Node> nodes = truncated ? all.subList(0, maxNodes) : all;
         return new Probe(url, title, vw, vh, nodes, total, truncated,
-                visibleText, textTruncated, textLength);
+                visibleText, textTruncated, textLength, mainHeading);
     }
 
     private static String safeTitle(Page page) {
@@ -320,9 +323,29 @@ public final class PageProbe {
               }
               // 文本采集放在节点遍历之后：innerText 会强制一次重排，先拿到坐标再触发重排，
               // 顺序反了的话节点 bounds 可能落在重排前后两个不同状态上。
+              // 与正文在同一次 evaluate 中读取，独立于交互节点表，不为标题分配动作 ref。
+              const collectHeading = () => {
+                if (!document.body) return null;
+                let fallback = '';
+                for (const el of document.body.querySelectorAll('h1, [role="heading"][aria-level="1"]')) {
+                  if (el.closest('[hidden], [aria-hidden="true"]') ||
+                      !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) continue;
+                  const text = (el.innerText || '').replace(/\\s+/g, ' ').trim();
+                  if (!text) continue;
+                  if (el.closest('main, [role="main"]')) return text;
+                  if (!fallback) fallback = text;
+                }
+                return fallback;
+              };
               const t = collectText();
+              let mainHeading = null;
+              try {
+                const heading = collectHeading();
+                if (heading != null && heading.length <= 500) mainHeading = heading;
+              } catch (e) { /* 标题不可用时仍保留正文和节点 */ }
               return {
                 nodes: out,
+                mainHeading,
                 visibleText: t.visibleText,
                 textTruncated: t.textTruncated,
                 textLength: t.textLength

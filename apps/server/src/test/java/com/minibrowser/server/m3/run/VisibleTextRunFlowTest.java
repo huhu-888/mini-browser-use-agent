@@ -206,8 +206,26 @@ class VisibleTextRunFlowTest {
                 visibleText, visibleTextTruncated, visibleTextLength);
     }
 
+    @Test
+    void wrongFinishKeysAreRetriedAndMissingHeadingCannotBeInvented() {
+        var page = new ObservationInfo("obs", "AGENT", 1, URL, "Example", null, null,
+                List.of(), 0, false, null, 1L, "Body", false, 4, "");
+        when(sessions.observe(SESSION, PROJECT, TOKEN)).thenReturn(page);
+        when(model.chat(anyList())).thenReturn(FINISH, decision(
+                "{\"action\":\"finish\",\"result\":{\"title\":\"Example\",\"lead\":\"Example\"}}"));
+        String id = submitManual("返回两个字符串字段，键名严格为 title（页面标题）、lead（正文主标题）。");
+        var run = queries.getRun(PROJECT, TOKEN, id);
+        assertThat(run.status()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(run.result()).containsOnlyKeys("title", "lead").containsEntry("lead", "");
+        assertThat(userPrompt(captureModelCalls(2).get(1))).contains("finish.result", "没有可见一级标题");
+    }
+
     private String submitManual() {
-        RunTaskRequest request = new RunTaskRequest("读取页面正文并总结", URL, null, null, null, null,
+        return submitManual("读取页面正文并总结");
+    }
+
+    private String submitManual(String goal) {
+        RunTaskRequest request = new RunTaskRequest(goal, URL, null, null, null, null,
                 null, null, null, TaskSource.MANUAL);
         String id = tasks.create(PROJECT, TOKEN, "user", request).runId();
         await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> verify(sessions).stopSession(SESSION, PROJECT, TOKEN));

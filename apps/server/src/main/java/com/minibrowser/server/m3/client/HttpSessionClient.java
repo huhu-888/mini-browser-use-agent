@@ -128,7 +128,7 @@ public class HttpSessionClient implements SessionClient {
                 wire.capturedAt(),
                 wire.visibleText(),
                 wire.visibleTextTruncated(),
-                wire.visibleTextLength());
+                wire.visibleTextLength(), wire.mainHeading());
     }
 
     @Override
@@ -364,7 +364,8 @@ public class HttpSessionClient implements SessionClient {
             Long capturedAt,
             String visibleText,
             Boolean visibleTextTruncated,
-            Integer visibleTextLength
+            Integer visibleTextLength,
+            String mainHeading
     ) {
     }
 
