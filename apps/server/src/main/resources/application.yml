@@ -172,6 +172,10 @@ app:
   # 默认值仍是 mock：没有 M3（或不想花模型 tokens）时也能把「建模板 → 换参数运行 →
   # 历史完整」这条链路跑起来——渲染、留痕、历史查询都是真的，只有最后那一跳是假的。
   m5:
+    # 每次打开「工作流」列表时，按名称补齐 3 个示例模板：缺哪条补哪条，
+    # 所以不管项目里有没有自己的模板，这 3 个都始终可见可用（各项目各自一份副本）。
+    # 想关掉：M5_SEED_STARTER=false（测试里已关，否则断言 total=0 的用例会红）。
+    seed-starter: ${M5_SEED_STARTER:true}
     m3:
       mode: ${M5_M3_MODE:mock}
       base-url: ${M3_BASE_URL:http://localhost:8080}

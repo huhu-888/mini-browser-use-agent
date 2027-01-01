@@ -10,6 +10,7 @@ import com.minibrowser.server.m5.domain.WorkflowRunEntity;
 import com.minibrowser.server.m5.domain.WorkflowRunRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -53,15 +54,18 @@ public class WorkflowService {
     private final WorkflowRunRepository runs;
     private final RunTaskGateway runTaskGateway;
     private final ObjectMapper json;
+    private final boolean seedStarter;
 
     public WorkflowService(WorkflowRepository workflows,
                            WorkflowRunRepository runs,
                            RunTaskGateway runTaskGateway,
-                           ObjectMapper json) {
+                           ObjectMapper json,
+                           @Value("${app.m5.seed-starter:true}") boolean seedStarter) {
         this.workflows = workflows;
         this.runs = runs;
         this.runTaskGateway = runTaskGateway;
         this.json = json;
+        this.seedStarter = seedStarter;
     }
 
     public WorkflowDtos.WorkflowView create(String projectId, WorkflowDtos.UpsertRequest req) {
@@ -78,6 +82,9 @@ public class WorkflowService {
     }
 
     public WorkflowDtos.ListPage list(String projectId, int page, int size) {
+        if (seedStarter) {
+            ensureStarterTemplates(projectId);
+        }
         int safePage = Math.max(0, page);
         int safeSize = Math.min(Math.max(1, size), 100);
         Page<WorkflowEntity> result = workflows.findByProjectIdOrderByCreatedAtDesc(
@@ -89,6 +96,76 @@ public class WorkflowService {
                         w.getCreatedAt().toEpochMilli(), epochOrNull(w.getUpdatedAt())))
                 .toList();
         return new WorkflowDtos.ListPage(items, safePage, safeSize, result.getTotalElements());
+    }
+
+    /**
+     * 保证每个项目的列表里始终有这 3 个示例模板：按「名称」判重，缺哪条补哪条。
+     *
+     * <p>不再是「项目为空才补」：那样一旦用户建了自己的模板，示例就再也看不到了。
+     * 现在的口径是——每位用户在自己的项目下都有一份独立的 3 条（id 各不相同），
+     * 已有的模板不受影响，也不会被示例覆盖。
+     *
+     * <p>为什么放在读路径上：{@code workflow} 按 project_id 隔离，种子写不成静态 SQL
+     * （项目 id 是运行时生成的），而「建项目」的钩子在 M1，M5 不该去改别人模块。
+     * 判重 + synchronized 保证幂等，连点两次不会种出 6 条。
+     *
+     * <p>已知代价：把示例删掉后，下次打开列表会重新出现（这是「人人都有」的必然结果）。
+     * 不想要这个行为就把 {@code M5_SEED_STARTER} 设成 false。
+     */
+    private synchronized void ensureStarterTemplates(String projectId) {
+        Set<String> existing = new HashSet<>();
+        workflows.findByProjectIdOrderByCreatedAtDesc(projectId, PageRequest.of(0, 100))
+                .getContent()
+                .forEach(e -> existing.add(e.getName()));
+
+        List<StarterTemplate> starters = List.of(
+                // 三个都刻意选静态页（example.com/.org/.net 同一套）：无登录墙、无弹窗、
+                // 无搜索框，一步就能收；第三个用完整 URL 参数，演示「参数不一定非是域名」。
+                new StarterTemplate("示例：打开站点并记录标题",
+                        "最容易跑通的一个：静态页、无登录，一步就能拿到标题",
+                        "打开 {site}，记录页面标题和正文第一句", "https://{site}",
+                        "[{\"name\":\"site\",\"type\":\"string\",\"required\":true,\"default\":\"example.com\"}]"),
+                new StarterTemplate("示例：只记录正文第一句",
+                        "同一个站点换一种目标表述，用来看同一模板多次运行的历史",
+                        "打开 {site}，只记录正文第一句", "https://{site}",
+                        "[{\"name\":\"site\",\"type\":\"string\",\"required\":true,\"default\":\"example.org\"}]"),
+                new StarterTemplate("示例：按完整网址打开",
+                        "参数直接给完整 URL，起始网址不必是同一个站点",
+                        "打开 {url}，记录页面标题", "{url}",
+                        "[{\"name\":\"url\",\"type\":\"string\",\"required\":true,\"default\":\"https://example.net\"}]"));
+
+        int added = 0;
+        for (StarterTemplate starter : starters) {
+            if (existing.contains(starter.name())) {
+                continue;
+            }
+            seed(projectId, starter);
+            added++;
+        }
+        if (added > 0) {
+            log.info("M5 已为项目 {} 补齐 {} 个示例模板（M5_SEED_STARTER=false 可关闭）", projectId, added);
+        }
+    }
+
+    /** 一个示例模板的定义，只在补齐时用一次。 */
+    private record StarterTemplate(String name, String description,
+                                   String goalTemplate, String startUrlTemplate, String inputParams) {
+    }
+
+    private void seed(String projectId, StarterTemplate starter) {
+        WorkflowEntity e = new WorkflowEntity();
+        e.setId(UUID.randomUUID().toString());
+        e.setProjectId(projectId);
+        e.setName(starter.name());
+        e.setDescription(starter.description());
+        e.setGoalTemplate(starter.goalTemplate());
+        e.setStartUrlTemplate(starter.startUrlTemplate());
+        e.setInputParams(starter.inputParams());
+        e.setMaxSteps(DEFAULT_MAX_STEPS);
+        e.setDeadlineSeconds(DEFAULT_DEADLINE_SECONDS);
+        e.setBudgetTokens(DEFAULT_BUDGET_TOKENS);
+        e.setCreatedAt(Instant.now());
+        workflows.save(e);
     }
 
     public WorkflowDtos.WorkflowView get(String projectId, String workflowId) {
