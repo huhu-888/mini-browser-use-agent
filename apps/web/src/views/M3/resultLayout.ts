@@ -1,21 +1,13 @@
 type Row = Record<string, unknown>
 type Block = { type: 'text' | 'code'; text: string; language?: string }
-
 const labels = new Map(Object.entries({
   note: '说明', problem: '问题', approach: '解题思路', complexity: '复杂度', example: '示例',
   code: '代码', answer: '回答', summary: '摘要', result: '结果', output: '输出', text: '正文',
-  title: '标题', description: '描述', message: '消息', data: '数据', items: '条目',
-}))
-
-export function fieldLabel(key: string) {
-  return labels.get(key) ?? key
-}
-
+  title: '标题', description: '描述', message: '消息', data: '数据', items: '条目' }))
+export function fieldLabel(key: string) { return labels.get(key) ?? key }
 function isRow(value: unknown): value is Row {
   return !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0
 }
-
-// Only comparable rows belong in a table. A single answer reads top to bottom.
 export function resultLayout(value: unknown) {
   const root: Row = isRow(value) ? value : {}
   const key = ['items', 'list', 'data', 'extracted'].find(k => Array.isArray(root[k]) && root[k].length)
@@ -33,9 +25,7 @@ export function resultLayout(value: unknown) {
     }))
   return { fields, rows, columns: compact ? columns : [], total: Array.isArray(items) ? items.length : 0 }
 }
-
 export const codeField = /^(?:(?:python|javascript|typescript|java|cpp|sql|html|css)(?:[_-]?code)?|code|source[_-]?code|代码)$/i
-
 // Split fenced blocks as plain text. Results may include untrusted page content.
 export function resultBlocks(key: string, value: unknown): Block[] {
   if (value === '') return [{ type: 'text', text: '未提取到内容' }]
@@ -59,7 +49,6 @@ export function resultBlocks(key: string, value: unknown): Block[] {
   if (rest || !blocks.length) blocks.push({ type: 'text', text: rest || '—' })
   return blocks
 }
-
 // 兼容未提供 resultTruncated 的旧版响应，业务自带的同名字段不能单独作为截断凭据。
 export function savedResult(value: unknown, truncated?: boolean) {
   const row = isRow(value) ? value : {}
@@ -74,8 +63,7 @@ export function savedResult(value: unknown, truncated?: boolean) {
   const summary = partial ? '仅保留部分结果' : !present ? '未返回结果' : hasNote ? '查看执行说明' : '已返回结果'
   return { partial, present, summary, length, preview }
 }
-
-/** 导出原始键名与所有记录，避免把预览截断、显示标签或表格行数限制写进文件。 */
+// 导出原始键名与所有记录，避免把预览截断、显示标签或表格行数限制写进文件。
 export function resultFile(value: unknown, truncated?: boolean): Blob | null {
   const saved = savedResult(value, truncated)
   if (!saved.present || saved.partial) return null

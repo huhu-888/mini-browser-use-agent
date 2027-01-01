@@ -2,17 +2,10 @@
   <div class="m3-page approval-page">
     <header class="run-header">
       <div class="run-title">
-        <router-link :to="detailLink" aria-label="返回任务详情">
-          <el-icon><ArrowLeft /></el-icon>
-        </router-link>
+        <router-link :to="detailLink" aria-label="返回任务详情"><el-icon><ArrowLeft /></el-icon></router-link>
         <h1 :title="task?.title">
-          <button
-            v-if="phone && task && task.title.length > 4"
-            type="button"
-            class="expand-title"
-            :aria-expanded="titleExpanded"
-            @click="titleExpanded = !titleExpanded"
-          >
+          <button v-if="phone && task && task.title.length > 4" type="button" class="expand-title"
+            :aria-expanded="titleExpanded" @click="titleExpanded = !titleExpanded">
             {{ task.title }}
           </button>
           <template v-else>{{ task?.title || '人工确认' }}</template>
@@ -20,93 +13,40 @@
         <RunStatusTag v-if="run && !(phone && awaiting)" :status="run.status" />
       </div>
       <div class="console-actions">
-        <el-button
-          :icon="Refresh"
-          text
-          aria-label="刷新"
-          title="刷新"
-          :loading="refreshing"
-          :disabled="loading"
-          @click="manualRefresh"
-        />
-        <el-button
-          v-if="awaiting"
-          type="danger"
-          plain
-          class="approval-stop"
-          :loading="pending.stop"
-          :disabled="busy"
-          @click="onStop"
-        >
+        <el-button :icon="Refresh" text aria-label="刷新" title="刷新" :loading="refreshing" :disabled="loading" @click="manualRefresh" />
+        <el-button v-if="awaiting" type="danger" plain class="approval-stop" :loading="pending.stop" :disabled="busy" @click="onStop">
           停止
         </el-button>
       </div>
     </header>
     <div id="mobile-decisions"></div>
     <div class="approval-scroll">
-      <!-- 首次加载 -->
-      <div v-if="loading && !task" class="skeleton-panel">
-        <el-skeleton :rows="6" animated />
-      </div>
-
-      <!-- 404 / 不存在 -->
+      <div v-if="loading && !task" class="skeleton-panel"><el-skeleton :rows="6" animated /></div>
       <div v-else-if="notFound" class="empty-panel">
         <div class="empty-title">任务不存在</div>
         <div class="empty-desc">{{ loadError || '该任务可能已被删除，或者你当前所在项目无权访问它。' }}</div>
         <el-button type="primary" plain @click="goList">返回任务列表</el-button>
       </div>
-
-      <!-- 首次加载失败 -->
-      <el-alert
-        v-else-if="loadError && !task"
-        type="error"
-        :closable="false"
-        show-icon
-        :title="`任务详情加载失败：${loadError}`"
-        class="approval-alert"
-      >
+      <el-alert v-else-if="loadError && !task" type="error" :closable="false" show-icon
+        :title="`任务详情加载失败：${loadError}`" class="approval-alert">
         <template #default>
           <div class="alert-actions">
             <el-button size="small" @click="manualRefresh">重试</el-button>
             <el-button size="small" text type="primary" @click="goList">返回任务列表</el-button>
-          </div>
-        </template>
+          </div></template>
       </el-alert>
-
       <template v-else-if="task">
-        <!-- 后台静默刷新失败 -->
-        <el-alert
-          v-if="loadError"
-          type="warning"
-          :closable="false"
-          show-icon
-          :title="`状态刷新失败，正在自动重试：${loadError}`"
-          class="approval-alert"
-        />
-
-        <!-- 操作错误（含 409 / 404 刷新提示） -->
-        <el-alert
-          v-if="actionError"
-          type="error"
-          show-icon
-          :title="actionError"
-          class="approval-alert"
-          @close="actionError = ''"
-        />
-
-        <!-- 尚无 run -->
+        <el-alert v-if="loadError" type="warning" :closable="false" show-icon :title="`状态刷新失败，正在自动重试：${loadError}`"
+          class="approval-alert" />
+        <el-alert v-if="actionError" type="error" show-icon :title="actionError" class="approval-alert" @close="actionError = ''" />
         <div v-if="!run" class="empty-panel state-panel">
           <div class="empty-title">该任务尚未开始运行</div>
-          <div class="empty-desc">
-            当前没有需要确认的操作。运行开始后若 Agent 请求人工确认，本页会自动显示确认请求。
-          </div>
+          <div class="empty-desc"> 当前没有需要确认的操作。运行开始后若 Agent 请求人工确认，本页会自动显示确认请求。 </div>
           <div class="state-actions">
             <el-button type="primary" plain @click="goDetail">返回任务详情</el-button>
             <el-button @click="manualRefresh">刷新</el-button>
           </div>
         </div>
-
-        <!-- WAITING_CONFIG：准终态，不可自恢复；文案只能是「重选后重新发起 run」 -->
         <div v-else-if="runStatus === 'WAITING_CONFIG'" class="state-card state-card--warning">
           <div class="state-title">登录态 / Profile 配置不可用，本次运行无法继续</div>
           <p class="state-text">
@@ -119,49 +59,26 @@
             <el-button text type="primary" @click="goDetail">返回任务详情</el-button>
           </div>
         </div>
-
-        <!-- 终态 -->
         <div v-else-if="runStatus && isTerminalStatus(runStatus)" class="empty-panel state-panel">
           <div class="empty-title">{{ terminalTitle }}</div>
           <div class="empty-desc">{{ terminalDesc }}</div>
           <el-button type="primary" plain @click="goDetail">返回任务详情查看结果与证据</el-button>
         </div>
-
-        <!-- 人工接管中 -->
         <div v-else-if="runStatus === 'WAITING_HUMAN'" class="empty-panel state-panel">
           <div class="empty-title">你已接管浏览器，当前没有等待确认的操作</div>
-          <div class="empty-desc">
-            Agent
-            正在等待你归还控制权，本次确认不再等待批准或驳回。请到任务详情页查看实时画面手动处理，完成后点击「归还控制」。
-          </div>
+          <div class="empty-desc"> Agent 正在等待你归还控制权，本次确认不再等待批准或驳回。请到任务详情页查看实时画面手动处理，完成后点击「归还控制」。 </div>
           <el-button type="primary" plain @click="goDetail">去任务详情</el-button>
         </div>
-
-        <!-- 有等待处理的确认请求 -->
         <section v-else-if="awaiting" class="confirm-grid">
           <div class="panel confirm-main">
             <div class="shot-block">
               <div v-if="!confirmShot" class="block-label">确认时的页面截图</div>
-              <EvidenceScreenshot
-                v-if="confirmShot"
-                :run-id="activeRunId"
-                :seq="confirmShot.seq"
-                :content-path="confirmShot.contentPath"
-                :label="confirmShot.label"
-                :file-name="confirmShot.fileName"
-                :size-bytes="confirmShot.sizeBytes"
-                :width="confirmShot.width"
-                :height="confirmShot.height"
-                :ts="confirmShot.ts"
-              />
+              <EvidenceScreenshot v-if="confirmShot" :run-id="runId ?? ''" :seq="confirmShot.seq"
+                :content-path="confirmShot.contentPath" :label="confirmShot.label"
+                :file-name="confirmShot.fileName" :size-bytes="confirmShot.sizeBytes" :width="confirmShot.width"
+                :height="confirmShot.height" :ts="confirmShot.ts" />
               <div v-else-if="shotKey && shotLoading" class="shot-empty">正在定位确认截图…</div>
-              <div v-else class="shot-empty">
-                {{
-                  shotKey
-                    ? '截图信息暂时无法获取，请稍后刷新或到任务详情页查看全部证据截图。'
-                    : '本次确认事件未附带证据截图。'
-                }}
-              </div>
+              <div v-else class="shot-empty">{{ shotKey ? '截图信息暂时无法获取，请稍后刷新或到任务详情页查看全部证据截图。' : '本次确认事件未附带证据截图。' }}</div>
             </div>
           </div>
           <aside class="panel confirm-side surface">
@@ -179,69 +96,34 @@
             <ul v-if="confirmOptions.length" class="confirm-options">
               <li v-for="(option, index) in confirmOptions" :key="index">{{ option }}</li>
             </ul>
-            <el-alert
-              v-if="manualOnly"
-              type="warning"
-              :closable="false"
-              title="完成操作后，点击「归还控制」继续任务。"
-            />
+            <el-alert v-if="manualOnly" type="warning" :closable="false" title="完成操作后，点击「归还控制」继续任务。" />
             <div v-if="!ready" class="sync-notice" role="status">
               {{ projectChanged ? '项目已切换，请返回任务列表' : '正在核对最新请求' }}
               <el-button v-if="!projectChanged" link type="primary" :loading="refreshing" @click="manualRefresh">重试</el-button>
             </div>
             <Teleport to="#mobile-decisions" :disabled="!phone">
               <div class="decisions">
-                <el-button
-                  type="primary"
-                  v-if="!rejectOpen && !manualOnly"
-                  class="decision-btn decision-approve"
-                  :loading="pending.confirm"
-                  :disabled="busy || !ready"
-                  @click="openDecision(false)"
-                >
+                <el-button type="primary" v-if="!rejectOpen && !manualOnly" class="decision-btn decision-approve"
+                  :loading="pending.confirm" :disabled="busy || !ready" @click="openDecision(false)">
                   批准并继续
                 </el-button>
-                <el-button
-                  v-if="!rejectOpen"
-                  class="decision-btn decision-reject"
-                  :disabled="busy || !ready"
-                  @click="openDecision(true)"
-                >
+                <el-button v-if="!rejectOpen" class="decision-btn decision-reject" :disabled="busy || !ready" @click="openDecision(true)">
                   驳回并说明理由
                 </el-button>
                 <template v-else>
                   <div class="reject-editor">
-                    <el-input
-                      v-model="rejectNote"
-                      aria-label="驳回理由"
-                      type="textarea"
-                      :rows="3"
-                      maxlength="500"
-                      show-word-limit
-                      placeholder="请输入驳回理由，将反馈给执行程序"
-                      :disabled="busy"
-                      @input="rejectError = ''"
-                    />
+                    <el-input v-model="rejectNote" aria-label="驳回理由" type="textarea" :rows="3" maxlength="500"
+                      show-word-limit placeholder="请输入驳回理由，将反馈给执行程序" :disabled="busy" @input="rejectError = ''" />
                     <div v-if="rejectError" class="field-error" role="alert">{{ rejectError }}</div>
                     <small>累计驳回超过上限时，本次运行会结束。</small>
                     <div class="reject-actions">
                       <el-button :disabled="busy" @click="dismissDecision">取消</el-button>
-                      <el-button type="danger" plain :loading="pending.confirm" :disabled="busy" @click="onReject">
-                        确认驳回
-                      </el-button>
+                      <el-button type="danger" plain :loading="pending.confirm" :disabled="busy" @click="onReject"> 确认驳回 </el-button>
                     </div>
-                  </div>
-                </template>
-                <el-button
-                  v-if="!rejectOpen"
-                  class="decision-btn"
-                  :class="{ 'decision-takeover': !manualOnly }"
-                  :type="manualOnly ? 'primary' : 'default'"
-                  data-testid="approval-takeover-awaiting"
-                  :loading="pending.takeover"
-                  :disabled="busy"
-                  @click="onTakeover"
-                >
+                  </div></template>
+                <el-button v-if="!rejectOpen" class="decision-btn" :class="{ 'decision-takeover': !manualOnly }"
+                  :type="manualOnly ? 'primary' : 'default'" data-testid="approval-takeover-awaiting"
+                  :loading="pending.takeover" :disabled="busy" @click="onTakeover">
                   我来操作
                 </el-button>
               </div>
@@ -256,8 +138,6 @@
             </details>
           </aside>
         </section>
-
-        <!-- WAITING_CONFIRM 但事件流尚未给出可处理的确认请求 -->
         <div v-else class="empty-panel state-panel">
           <template v-if="runStatus === 'WAITING_CONFIRM'">
             <template v-if="lastResolved">
@@ -266,8 +146,7 @@
                 你（或协作者）已选择「{{ resolvedDecisionText }}」
                 <template v-if="resolvedNote">，理由：{{ resolvedNote }}</template>
                 。正在等待运行状态更新，本页会自动刷新；也可以直接前往任务详情查看后续步骤。
-              </div>
-            </template>
+              </div></template>
             <template v-else-if="eventsErrorText">
               <div class="empty-title">确认请求暂时无法获取</div>
               <div class="empty-desc">{{ eventsErrorText }}。事件流会自动重试，你也可以稍后点击「刷新」。</div>
@@ -278,84 +157,48 @@
             </template>
             <template v-else>
               <div class="empty-title">事件流中暂未找到确认请求</div>
-              <div class="empty-desc">
-                运行状态为等待确认，但已拉取的事件里还没有 confirm.request。页面每 1
-                秒增量拉取事件，出现后会自动显示；若长时间如此，请刷新或返回任务详情。
-              </div>
-            </template>
-          </template>
+              <div class="empty-desc"> 运行状态为等待确认，但已拉取的事件里还没有 confirm.request。页面每 1 秒增量拉取事件，出现后会自动显示；若长时间如此，请刷新或返回任务详情。 </div>
+            </template></template>
           <template v-else>
             <div class="empty-title">当前没有等待你确认的操作</div>
-            <div class="empty-desc">
-              Run 状态：{{ statusMeta(runStatus).label }}。若 Agent
-              后续请求人工确认，本页会自动显示；你也可以返回任务详情查看进展。
-            </div>
+            <div class="empty-desc"> Run 状态：{{ statusMeta(runStatus).label }}。若 Agent 后续请求人工确认，本页会自动显示；你也可以返回任务详情查看进展。 </div>
           </template>
           <div class="state-actions">
-            <!-- 回退态（事件流失败/未找到 confirm.request/lastResolved 滞后）也允许直接接管：只依赖 run 仍为 WAITING_CONFIRM -->
-            <el-button
-              v-if="runStatus === 'WAITING_CONFIRM'"
-              type="primary"
-              data-testid="approval-takeover-fallback"
-              :loading="pending.takeover"
-              :disabled="busy"
-              @click="onTakeover"
-            >
+            <el-button v-if="runStatus === 'WAITING_CONFIRM'" type="primary"
+              data-testid="approval-takeover-fallback" :loading="pending.takeover" :disabled="busy"
+              @click="onTakeover">
               我来操作
             </el-button>
             <el-button type="primary" plain @click="goDetail">返回任务详情</el-button>
             <el-button :loading="refreshing" @click="manualRefresh">刷新</el-button>
           </div>
-        </div>
-      </template>
+        </div></template>
     </div>
     <dialog ref="review" class="review" aria-labelledby="review-title" @cancel.prevent="dismissDecision">
       <template v-if="snapshot && !rejectOpen">
-        <header>
-          <h2 id="review-title">确认本次操作</h2>
-          <button type="button" aria-label="关闭" @click="dismissDecision">×</button>
-        </header>
+        <header><h2 id="review-title">确认本次操作</h2><button type="button" aria-label="关闭" @click="dismissDecision">×</button></header>
         <section tabindex="0" aria-label="待确认的操作">
           <strong>{{ snapshot.title }}</strong>
           <p>起始站点 {{ snapshot.site }} · 第 {{ snapshot.step ?? '—' }} 步</p>
           <p class="review-question">{{ snapshot.question }}</p>
-          <ul v-if="snapshot.options.length">
-            <li v-for="(option, index) in snapshot.options" :key="index">{{ option }}</li>
-          </ul>
+          <ul v-if="snapshot.options.length"><li v-for="(option, index) in snapshot.options" :key="index">{{ option }}</li></ul>
           <p>批准后，Agent 将继续执行任务。</p>
           <div v-if="snapshot.evidence" class="review-evidence">
-            <EvidenceScreenshot
-              v-if="reviewShot"
-              :key="reviewShot.seq + ':' + reviewShot.contentPath"
-              :run-id="snapshot.runId"
-              :seq="reviewShot.seq"
-              :content-path="reviewShot.contentPath"
-              :label="reviewShot.label"
-              :file-name="reviewShot.fileName"
-              :size-bytes="reviewShot.sizeBytes"
-              :width="reviewShot.width"
-              :height="reviewShot.height"
-              :ts="reviewShot.ts"
-            />
-            <p v-else class="review-evidence-note">
-              {{
-                shotLoading
-                  ? '正在加载确认截图…'
-                  : '截图信息暂时无法获取，请稍后刷新或返回任务详情查看全部证据截图。'
-              }}
-            </p>
+            <EvidenceScreenshot v-if="reviewShot" :key="reviewShot.seq + ':' + reviewShot.contentPath"
+              :run-id="snapshot.runId" :seq="reviewShot.seq" :content-path="reviewShot.contentPath"
+              :label="reviewShot.label" :file-name="reviewShot.fileName" :size-bytes="reviewShot.sizeBytes"
+              :width="reviewShot.width" :height="reviewShot.height" :ts="reviewShot.ts" />
+            <p v-else class="review-evidence-note">{{ shotLoading ? '正在加载确认截图…' : '截图信息暂时无法获取，请稍后刷新或返回任务详情查看全部证据截图。' }}</p>
           </div>
           <p v-else class="review-evidence-note">本次确认未附带证据截图。</p>
         </section>
         <footer>
           <button type="button" autofocus @click="dismissDecision">再看看</button>
           <el-button v-if="!manualOnly" type="primary" :disabled="busy || !ready" @click="submitDecision('approve')">批准并继续</el-button>
-        </footer>
-      </template>
+        </footer></template>
     </dialog>
   </div>
 </template>
-
 <script setup lang="ts">
 import { getProjectId } from '@/api/session'
 import { approvalIdentity, matchesApproval, requiresTakeover, siteHost } from './approvalContext'
@@ -363,51 +206,24 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { useCompactTable } from '@/composables/useCompactTable'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Refresh } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import type {
-  ConfirmRequest,
-  ConfirmResponse,
-  RunArtifact,
-  RunDetail,
-  RunStatus,
-  TaskDetail,
-  TaskEvent,
-} from '@contracts/types'
-import { asApiError, isAbortError } from '@/api/m3/http'
-import { getTask } from '@/api/m3/tasks'
-import { listRunArtifacts } from '@/api/m3/artifacts'
-import { useRunEvents } from '@/composables/m3/useRunEvents'
+import { ElMessage } from 'element-plus'
+import type { ConfirmRequest, ConfirmResponse, RunArtifact, TaskEvent } from '@contracts/types'
+import { readScreenshots } from '@/api/m3/artifacts'
+import { confirmStop, useTaskMonitor } from './useTaskMonitor'
 import { useRunActions } from '@/composables/m3/useRunActions'
 import RunStatusTag from './components/RunStatusTag.vue'
 import EvidenceScreenshot from './components/EvidenceScreenshot.vue'
-import {
-  formatDateTime,
-  formatMsCountdown,
-  isTerminalStatus,
-  payloadString,
-  payloadStringList,
-  statusMeta,
-} from './presentation'
-import { actionErrorFeedback, apiErrorMessage, runFailMessage } from './errorMessages'
-import { buildRerunQuery, buildTaskCreateLocation } from './createFlow'
-
-const route = useRoute()
-const phone = useCompactTable(700)
-const router = useRouter()
-
+import { formatDateTime, formatMsCountdown, isTerminalStatus, payloadString, payloadStringList, statusMeta } from './presentation'
+import { actionErrorFeedback, runFailMessage } from './errorMessages'
+const route = useRoute(), phone = useCompactTable(700), router = useRouter()
 const taskId = computed<string>(() => String(route.params.id ?? '').trim())
 const detailLink = computed(() => ({ name: 'task-detail', params: { id: taskId.value } }))
 // 移动端标题空间有限：与任务详情一致，点标题可在省略号与完整标题间切换。
 const titleExpanded = ref(false)
-watch(taskId, () => {
-  titleExpanded.value = false
-})
-
-// 运行控制动作（confirm / takeover 的在途标记）
+watch(taskId, () => { titleExpanded.value = false })
 const actions = useRunActions()
 const { pending } = actions
-const project = getProjectId()
-const projectChanged = ref(false)
+const project = getProjectId(), projectChanged = ref(false)
 function syncProject() {
   if (project !== getProjectId()) {
     projectChanged.value = true
@@ -415,321 +231,91 @@ function syncProject() {
     loadError.value = '当前项目已切换，请从任务列表重新进入。'
   }
 }
-const review = ref<HTMLDialogElement>()
-const heading = ref<HTMLElement>()
-const rejectOpen = ref(false)
+const review = ref<HTMLDialogElement>(), heading = ref<HTMLElement>(), rejectOpen = ref(false)
 const checking = ref(false)
 const busy = computed(() => projectChanged.value || checking.value || pending.confirm || pending.takeover || pending.stop)
-
-// ---------------------------------------------------------------------------
 // 任务详情 + 轮询（2s 静默刷新；run 终态后停止）
-// ---------------------------------------------------------------------------
-const task = ref<TaskDetail | null>(null)
-const loading = ref(true)
-const refreshing = ref(false)
-const loadError = ref('')
-const notFound = ref(false)
-const actionError = ref('')
-
-let taskSeq = 0
-let taskController: AbortController | null = null
-let taskTimer: number | null = null
 let unloading = false
-
-const run = computed<RunDetail | null>(() => task.value?.currentRun ?? null)
-const runId = computed<string | null>(() => run.value?.runId ?? null)
-const runStatus = computed<RunStatus | null>(() => run.value?.status ?? null)
-const activeRunId = computed<string>(() => run.value?.runId ?? '')
-
-function clearTaskTimer(): void {
-  if (taskTimer !== null) {
-    window.clearTimeout(taskTimer)
-    taskTimer = null
-  }
-}
-
-async function fetchTask(silent: boolean): Promise<boolean> {
-  syncProject()
-  if (!taskId.value || projectChanged.value) return false
-  const mySeq = ++taskSeq
-  taskController?.abort()
-  const abort = new AbortController()
-  taskController = abort
-  if (silent) {
-    refreshing.value = true
-  } else if (!task.value) {
-    loading.value = true
-  }
-  try {
-    const res = await getTask(taskId.value, null, abort.signal)
-    if (mySeq !== taskSeq) return false
-    if (!res || !res.taskId) {
-      notFound.value = true
-      loadError.value = '服务端返回的任务数据为空'
-      clearTaskTimer()
-      return false
-    }
+const { task, run, runId, runStatus, loading, refreshing, loadError, notFound, actionError,
+  goList, goProfiles, onRerun, fetchTask, manualRefresh, runEvents, eventsErrorText, clearTaskTimer } = useTaskMonitor(taskId, {
+  reset: resetForNewTask, refreshEvents: true, canRead() {
     syncProject()
-    if (projectChanged.value) return false
-    task.value = res
-    notFound.value = false
-    loadError.value = ''
-    return true
-  } catch (err) {
-    if (isAbortError(err) || mySeq !== taskSeq) return false
-    const apiErr = asApiError(err)
-    if (apiErr?.status === 404) {
-      notFound.value = true
-      loadError.value = apiErrorMessage(err, '任务不存在或已被删除')
-      clearTaskTimer()
-      return false
-    }
-    loadError.value = apiErrorMessage(err, '任务详情加载失败，请稍后重试')
-    return false
-  } finally {
-    if (mySeq === taskSeq) {
-      loading.value = false
-      refreshing.value = false
-      scheduleTaskPoll()
-    }
-  }
-}
-
-function scheduleTaskPoll(): void {
-  clearTaskTimer()
-  if (unloading || notFound.value) return
-  // run 已终态：停止任务详情轮询（事件轮询由 useRunEvents 按同一终态判定自行停止）
-  if (task.value && isTerminalStatus(run.value?.status)) return
-  taskTimer = window.setTimeout(() => {
-    taskTimer = null
-    if (unloading || notFound.value || projectChanged.value) return
-    void fetchTask(true)
-  }, 2000)
-}
-
-async function manualRefresh(): Promise<void> {
-  if (loading.value || refreshing.value) return
-  runEvents.refreshNow()
-  await fetchTask(true)
-}
-
-// ---------------------------------------------------------------------------
-// 事件流：1s 增量轮询（useRunEvents 负责去重、hasMore 续拉、终态停轮询）
-// ---------------------------------------------------------------------------
-function handleNewEvents(batch: TaskEvent[]): void {
-  let needRefresh = false
-  for (const ev of batch) {
-    if (!ev || !ev.type) continue
-    if (
-      ev.type === 'confirm.request' ||
-      ev.type === 'confirm.resolved' ||
-      ev.type === 'run.finished' ||
-      ev.type === 'run.waiting_config' ||
-      ev.type === 'human.takeover' ||
-      ev.type === 'human.return'
-    ) {
-      needRefresh = true
-      break
-    }
-  }
-  if (needRefresh) void fetchTask(true)
-}
-
-const runEvents = useRunEvents(runId, {
-  intervalMs: 1000,
-  limit: 200,
-  isTerminal: () => isTerminalStatus(run.value?.status),
-  onNewEvents: handleNewEvents,
-})
+    return !projectChanged.value
+  } })
 const { events, loading: eventsLoading, error: eventsError, deliveredOnce: eventsDeliveredOnce } = runEvents
-
-const eventsErrorText = computed<string>(() =>
-  eventsError.value ? apiErrorMessage(eventsError.value, '事件流拉取失败，正在自动重试') : '',
-)
-
-/** 本次 run 事件中最后一条 confirm.request（按 seq 取最大）。 */
-const lastConfirm = computed<TaskEvent | null>(() => {
-  let found: TaskEvent | null = null
-  for (const ev of events.value) {
-    if (ev && ev.type === 'confirm.request') {
-      if (!found || ev.seq > found.seq) found = ev
-    }
-  }
-  return found
-})
-
-/** 针对最后一条 confirm.request 的 confirm.resolved（seq 必须更大；没有则视为尚未处理）。 */
-const lastResolved = computed<TaskEvent | null>(() => {
-  const req = lastConfirm.value
-  if (!req) return null
-  let found: TaskEvent | null = null
-  for (const ev of events.value) {
-    if (ev && ev.type === 'confirm.resolved' && ev.seq > req.seq) {
-      if (!found || ev.seq > found.seq) found = ev
-    }
-  }
-  return found
-})
-
-const awaiting = computed<boolean>(
-  () => runStatus.value === 'WAITING_CONFIRM' && lastConfirm.value !== null && lastResolved.value === null,
-)
-
-const confirmQuestion = computed<string>(() => {
-  const ev = lastConfirm.value
-  if (!ev) return ''
-  return payloadString(ev, 'question').trim() || 'Agent 请求你确认是否执行当前操作。'
-})
-
-const confirmOptions = computed<string[]>(() => {
-  const ev = lastConfirm.value
-  if (!ev) return []
-  return payloadStringList(ev, 'options')
-})
-
+function latestEvent(type: TaskEvent['type'], after = -Infinity) {
+  return events.value.reduce<TaskEvent | null>((last, ev) => ev?.type === type && ev.seq > (last?.seq ?? after) ? ev : last, null)
+}
+const lastConfirm = computed(() => latestEvent('confirm.request'))
+const lastResolved = computed(() => lastConfirm.value ? latestEvent('confirm.resolved', lastConfirm.value.seq) : null)
+const awaiting = computed(() => runStatus.value === 'WAITING_CONFIRM' && !!lastConfirm.value && !lastResolved.value)
+const confirmQuestion = computed(() => lastConfirm.value
+  ? payloadString(lastConfirm.value, 'question').trim() || 'Agent 请求你确认是否执行当前操作。' : '')
+const confirmOptions = computed(() => lastConfirm.value ? payloadStringList(lastConfirm.value, 'options') : [])
 const manualOnly = computed(() => requiresTakeover(lastConfirm.value))
-
 const shotKey = computed<string>(() => {
   const key = lastConfirm.value?.screenshotKey
   return typeof key === 'string' ? key : ''
 })
-
 const resolvedDecisionText = computed<string>(() => {
   const ev = lastResolved.value
   if (!ev) return ''
   const decision = payloadString(ev, 'decision')
   if (decision === 'approve') return '批准'
-  if (decision === 'reject') return '驳回'
-  return decision || '已处理'
+  return decision === 'reject' ? '驳回' : decision || '已处理'
 })
-
 const resolvedNote = computed<string>(() => (lastResolved.value ? payloadString(lastResolved.value, 'note') : ''))
-
-
-// ---------------------------------------------------------------------------
-// 确认时的证据截图：优先按 screenshotKey 在产物清单里定位（artifactKey 与 screenshotKey 同源同值）；
-// 找不到时回退按确认事件的 seq 直接取内容。清单拉取失败不阻塞确认操作。
-// ---------------------------------------------------------------------------
-interface ConfirmShot {
-  seq: number
-  contentPath: string
-  label: string
-  fileName: string
-  sizeBytes: number
-  width: number
-  height: number
-  ts: number
-}
-
-const screenshotArtifact = ref<RunArtifact | null>(null)
-const shotLoading = ref(false)
-let shotSeq = 0
-let shotController: AbortController | null = null
-
-async function loadShotArtifact(): Promise<void> {
-  const rid = runId.value
-  const key = shotKey.value
-  const my = ++shotSeq
-  shotController?.abort()
-  shotController = null
+// 确认时的证据截图：优先按 screenshotKey 在产物清单里定位（artifactKey 与 screenshotKey 同源同值）；找不到时回退按确认事件的 seq 直接取内容。
+interface ConfirmShot { seq: number; contentPath: string; label: string; fileName: string; sizeBytes: number; width: number;
+  height: number; ts: number }
+const screenshotArtifact = ref<RunArtifact | null>(null), shotLoading = ref(false)
+watch([runId, shotKey], async ([id, key], _, onCleanup) => {
   screenshotArtifact.value = null
-  if (!rid || !key) {
-    shotLoading.value = false
-    return
-  }
-  shotLoading.value = true
+  shotLoading.value = !!(id && key)
+  if (!id || !key) return
   const abort = new AbortController()
-  shotController = abort
+  onCleanup(() => abort.abort())
   try {
-    let afterSeq = 0
-    for (let page = 0; page < 20; page += 1) {
-      const res = await listRunArtifacts(rid, { kind: 'SCREENSHOT', afterSeq, limit: 100 }, abort.signal)
-      if (my !== shotSeq) return
-      const items = Array.isArray(res?.items) ? res.items : []
-      const hit = items.find((item) => item && item.artifactKey === key)
-      if (hit) {
-        if (my === shotSeq) screenshotArtifact.value = hit
-        return
-      }
-      if (!res?.hasMore || items.length === 0) break
-      const lastSeq = items[items.length - 1]?.seq ?? afterSeq
-      const nextSeq = typeof res.nextAfterSeq === 'number' && res.nextAfterSeq > afterSeq ? res.nextAfterSeq : lastSeq
-      if (nextSeq <= afterSeq) break
-      afterSeq = nextSeq
-    }
-  } catch (err) {
-    // 清单拉取失败/被取消：静默回退到按 seq 取内容；真正取图失败由 EvidenceScreenshot 展示并可重试
-    if (isAbortError(err)) return
-  } finally {
-    if (my === shotSeq) shotLoading.value = false
-  }
-}
-
-watch([runId, shotKey], () => {
-  void loadShotArtifact()
+    const [image] = await readScreenshots(id, abort.signal, { key })
+    if (!abort.signal.aborted) screenshotArtifact.value = image ?? null
+  } catch {
+    // 清单不可用时按事件序号取图，取图组件负责提示和重试。
+  } finally { if (!abort.signal.aborted) shotLoading.value = false }
 })
-
 const confirmShot = computed<ConfirmShot | null>(() => {
-  const ev = lastConfirm.value
-  const rid = runId.value
-  const key = shotKey.value
+  const ev = lastConfirm.value, rid = runId.value, key = shotKey.value
   if (!ev || !rid || !key) return null
   // 产物清单尚在加载：先不渲染，避免用错误的 seq 抢先取图
   if (!screenshotArtifact.value && shotLoading.value) return null
   const art = screenshotArtifact.value
   if (art) {
     return {
-      seq: art.seq,
-      contentPath: art.contentPath || '',
-      label: '确认时的页面截图',
-      fileName: art.fileName || '',
-      sizeBytes: art.sizeBytes || 0,
-      width: art.width ?? 0,
-      height: art.height ?? 0,
-      ts: art.ts || ev.ts,
-    }
+      seq: art.seq, contentPath: art.contentPath || '', label: '确认时的页面截图', fileName: art.fileName || '',
+      sizeBytes: art.sizeBytes || 0, width: art.width ?? 0, height: art.height ?? 0, ts: art.ts || ev.ts }
   }
   return {
-    seq: ev.seq,
-    contentPath: `/runs/${encodeURIComponent(rid)}/artifacts/content?seq=${ev.seq}`,
-    label: '确认时的页面截图',
-    fileName: '',
-    sizeBytes: 0,
-    width: 0,
-    height: 0,
-    ts: ev.ts,
-  }
+    seq: ev.seq, contentPath: `/runs/${encodeURIComponent(rid)}/artifacts/content?seq=${ev.seq}`,
+    label: '确认时的页面截图', fileName: '', sizeBytes: 0, width: 0, height: 0, ts: ev.ts }
 })
-
 // 确认框内只展示打开确认框时那份快照对应的截图；证据键变化时 identity 已变，弹窗会被关闭。
 const reviewShot = computed<ConfirmShot | null>(() => {
   const current = snapshot.value
-  if (!current?.evidence || current.evidence !== shotKey.value) return null
-  return confirmShot.value
+  return !current?.evidence || current.evidence !== shotKey.value ? null : confirmShot.value
 })
-
-// ---------------------------------------------------------------------------
 // 300 秒建议确认倒计时：仅展示，不触发任何自动动作
-// ---------------------------------------------------------------------------
-const CONFIRM_WINDOW_MS = 300_000
-const nowMs = ref<number>(Date.now())
+const CONFIRM_WINDOW_MS = 300_000, nowMs = ref<number>(Date.now())
 let clockTimer: number | null = null
-
 function stopClock(): void {
   if (clockTimer !== null) {
     window.clearInterval(clockTimer)
     clockTimer = null
   }
 }
-
 function startClock(): void {
   stopClock()
   nowMs.value = Date.now()
-  clockTimer = window.setInterval(() => {
-    nowMs.value = Date.now()
-  }, 1000)
+  clockTimer = window.setInterval(() => { nowMs.value = Date.now() }, 1000)
 }
-
 const countdown = computed<{ remainingMs: number; overdue: boolean; percent: number }>(() => {
   const ev = lastConfirm.value
   const base = ev && typeof ev.ts === 'number' && Number.isFinite(ev.ts) && ev.ts > 0 ? ev.ts : 0
@@ -737,85 +323,56 @@ const countdown = computed<{ remainingMs: number; overdue: boolean; percent: num
   const remaining = base + CONFIRM_WINDOW_MS - nowMs.value
   if (remaining <= 0) return { remainingMs: 0, overdue: true, percent: 0 }
   return {
-    remainingMs: remaining,
-    overdue: false,
-    percent: Math.max(0, Math.min(100, Math.round((remaining / CONFIRM_WINDOW_MS) * 100))),
-  }
+    remainingMs: remaining, overdue: false,
+    percent: Math.max(0, Math.min(100, Math.round((remaining / CONFIRM_WINDOW_MS) * 100))) }
 })
-
-// ---------------------------------------------------------------------------
 // 终态文案
-// ---------------------------------------------------------------------------
 const terminalTitle = computed<string>(() => {
   switch (runStatus.value) {
-    case 'SUCCEEDED':
-      return '运行已结束，没有需要确认的操作'
-    case 'STOPPED':
-      return '本次运行已停止，没有需要确认的操作'
-    case 'FAILED':
-      return '本次运行已失败，没有需要确认的操作'
-    default:
-      return '本次运行已结束，没有需要确认的操作'
+    case 'SUCCEEDED': return '运行已结束，没有需要确认的操作'
+    case 'STOPPED': return '本次运行已停止，没有需要确认的操作'
+    case 'FAILED': return '本次运行已失败，没有需要确认的操作'
+    default: return '本次运行已结束，没有需要确认的操作'
   }
 })
-
 const terminalDesc = computed<string>(() => {
-  const r = run.value
-  const status = runStatus.value
+  const r = run.value, status = runStatus.value
   if (!r) return ''
   if (status === 'SUCCEEDED') return '运行已结束，可在任务详情页查看结果与证据截图。'
   if (status === 'STOPPED') return '运行已被停止，未处理的确认请求不再生效。'
   if (status === 'FAILED') {
-    const reason = runFailMessage(r.errorCode) || '运行失败'
-    const detail = (r.errorMessage ?? '').trim()
+    const reason = runFailMessage(r.errorCode) || '运行失败', detail = (r.errorMessage ?? '').trim()
     const extra = detail && detail !== reason ? `：${detail}` : ''
     return `${reason}${extra}。可在任务详情页查看失败原因与证据截图。`
   }
   return '可在任务详情页查看结果与证据。'
 })
-
-// ---------------------------------------------------------------------------
-// 决定动作：批准 / 驳回（理由必填）/ 我来操作（接管后跳详情）
-// ---------------------------------------------------------------------------
-const rejectNote = ref('')
-const rejectError = ref('')
-
+const rejectNote = ref(''), rejectError = ref('')
 function handleActionError(err: unknown, fallback: string): void {
-  const feedback = actionErrorFeedback(err, fallback, {
-    notFoundFallback: '任务或运行不存在',
-    refreshHint: '已为你刷新最新状态，请核对最新的确认请求后再操作。',
-  })
+  const feedback = actionErrorFeedback(err, fallback, { notFoundFallback: '任务或运行不存在', refreshHint: '已为你刷新最新状态，请核对最新的确认请求后再操作。' })
   actionError.value = feedback.message
   if (feedback.refresh) void fetchTask(true)
 }
-
 function currentIdentity() {
-  const event = lastConfirm.value
-  const superseded = event && events.value.some(ev => ev.seq > event.seq &&
+  const event = lastConfirm.value, superseded = event && events.value.some(ev => ev.seq > event.seq &&
     ['human.takeover', 'human.return', 'run.finished', 'confirm.resolved'].includes(ev.type))
   return approvalIdentity(project, taskId.value, run.value, event,
     !unloading && !projectChanged.value && !checking.value && !loadError.value && !eventsError.value &&
     task.value?.taskId === taskId.value && runEvents.caughtUp.value && !superseded &&
     !!event && !!payloadString(event, 'question').trim())
 }
-
 const ready = computed(currentIdentity)
 function capture() {
   const identity = currentIdentity()
   if (!identity || identity.projectId !== getProjectId()) return null
-  return Object.freeze({
-    ...identity, title: task.value?.title, site: siteHost(task.value?.startUrl ?? ''),
+  return Object.freeze({...identity, title: task.value?.title, site: siteHost(task.value?.startUrl ?? ''),
     step: lastConfirm.value?.step, question: confirmQuestion.value,
-    options: Object.freeze([...confirmOptions.value]), evidence: shotKey.value,
-  })
+    options: Object.freeze([...confirmOptions.value]), evidence: shotKey.value })
 }
 const snapshot = shallowRef<ReturnType<typeof capture>>(null)
-
 let returnFocus: HTMLElement | null = null
-
 function closeDecision(restoreFocus: boolean) {
-  const wasOpen = Boolean(review.value?.open)
-  const target = returnFocus
+  const wasOpen = Boolean(review.value?.open), target = returnFocus
   review.value?.close()
   snapshot.value = null
   rejectOpen.value = false
@@ -823,35 +380,23 @@ function closeDecision(restoreFocus: boolean) {
   rejectError.value = ''
   returnFocus = null
   if (restoreFocus && wasOpen && target?.isConnected) {
-    void nextTick(() => {
-      if (!snapshot.value && !review.value?.open) target.focus()
-    })
+    void nextTick(() => { if (!snapshot.value && !review.value?.open) target.focus() })
   }
 }
-
-function dismissDecision() {
-  closeDecision(true)
-}
-
+function dismissDecision() { closeDecision(true) }
 function invalidate() {
   closeDecision(false)
   actionError.value = '确认内容已更新，请重新核对。'
   void nextTick(() => heading.value?.focus())
 }
-
-watch(ready, identity => {
-  if (snapshot.value && !matchesApproval(snapshot.value, identity)) invalidate()
-}, { flush: 'sync' })
-
+watch(ready, identity => { if (snapshot.value && !matchesApproval(snapshot.value, identity)) invalidate() }, { flush: 'sync' })
 async function openDecision(reject: boolean) {
   syncProject()
   if (busy.value || snapshot.value || (!reject && manualOnly.value)) return
   const value = capture()
   if (!value) return invalidate()
   actionError.value = ''
-  if (!reject) {
-    returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  }
+  if (!reject) returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
   snapshot.value = value
   rejectOpen.value = reject
   await nextTick()
@@ -859,7 +404,6 @@ async function openDecision(reject: boolean) {
   if (reject) document.querySelector<HTMLTextAreaElement>('.reject-editor textarea')?.focus()
   else review.value?.showModal()
 }
-
 async function submitDecision(decision: 'approve' | 'reject', note?: string): Promise<void> {
   syncProject()
   if (busy.value || !snapshot.value) return
@@ -871,9 +415,7 @@ async function submitDecision(decision: 'approve' | 'reject', note?: string): Pr
   actionError.value = ''
   let res: ConfirmResponse
   try {
-    const body: ConfirmRequest = {
-      decision, controlVersion: original.controlVersion, expectedConfirmSeq: original.seq,
-    }
+    const body: ConfirmRequest = { decision, controlVersion: original.controlVersion, expectedConfirmSeq: original.seq }
     if (decision === 'reject') body.note = note ?? ''
     res = await actions.confirm(original.runId, body)
     if (unloading || original.taskId !== taskId.value || original.projectId !== getProjectId() ||
@@ -881,17 +423,12 @@ async function submitDecision(decision: 'approve' | 'reject', note?: string): Pr
   } catch (err) {
     if (unloading || original.taskId !== taskId.value) return
     actionError.value = actionErrorFeedback(err, '未能确认提交结果，请刷新核对后再操作。', {
-      refreshHint: '请核对最新请求后重新操作。', notFoundFallback: '任务或运行不存在',
-    }).message
+      refreshHint: '请核对最新请求后重新操作。', notFoundFallback: '任务或运行不存在' }).message
     runEvents.refreshNow()
     await fetchTask(true)
     return
-  } finally {
-    checking.value = false
-  }
-  if (decision === 'approve') {
-    ElMessage.success('已批准，Agent 将继续执行')
-  } else if (res && res.status === 'FAILED') {
+  } finally { checking.value = false }
+  if (decision === 'approve') { ElMessage.success('已批准，Agent 将继续执行') } else if (res && res.status === 'FAILED') {
     const times = typeof res.rejectCount === 'number' ? `（累计驳回 ${res.rejectCount} 次）` : ''
     ElMessage.warning(`已驳回${times}；本次运行已结束，请在任务详情查看失败原因`)
   } else {
@@ -901,20 +438,11 @@ async function submitDecision(decision: 'approve' | 'reject', note?: string): Pr
   rejectNote.value = ''
   goDetail()
 }
-
 async function onStop(): Promise<void> {
   const current = run.value
   syncProject()
   if (!current || busy.value || !awaiting.value) return
-  try {
-    await ElMessageBox.confirm('停止后本次运行无法恢复，已有记录会保留。', '停止任务？', {
-      confirmButtonText: '确认停止',
-      confirmButtonType: 'danger',
-      autofocus: false,
-      cancelButtonText: '取消',
-      type: 'warning',
-    })
-  } catch { return }
+  if (!await confirmStop()) return
   syncProject()
   if (busy.value || !awaiting.value || current.runId !== run.value?.runId ||
     current.controlVersion !== run.value?.controlVersion) return
@@ -923,31 +451,19 @@ async function onStop(): Promise<void> {
     await fetchTask(true)
   } catch (err) { handleActionError(err, '停止任务失败') }
 }
-
 async function onReject(): Promise<void> {
   if (busy.value) return
   const note = rejectNote.value.trim()
-  if (!note) {
-    rejectError.value = '驳回时必须填写理由，Agent 会参考该理由调整下一步操作。'
-    return
-  }
-  if (note.length > 500) {
-    rejectError.value = '驳回理由不能超过 500 个字符。'
-    return
-  }
+  if (!note) { rejectError.value = '驳回时必须填写理由，Agent 会参考该理由调整下一步操作。'; return }
+  if (note.length > 500) { rejectError.value = '驳回理由不能超过 500 个字符。'; return }
   await submitDecision('reject', note)
 }
-
 async function onTakeover(): Promise<void> {
   syncProject()
   if (busy.value) return
-  // 确认页的「我来操作」不依赖 confirm.request 事件：后端允许 WAITING_CONFIRM 直接转人工接管，
-  // 只要页面上的 run 仍处于等待确认状态即可发起；并发冲突（如已被批准/停止）由后端 409 兜底。
+  // 确认页的「我来操作」不依赖 confirm.request 事件：后端允许 WAITING_CONFIRM 直接转人工接管，只要页面上的 run 仍处于等待确认状态即可发起；并发冲突（如已被批准/停止）由后端 409 兜底。
   const r = run.value
-  if (!r) {
-    actionError.value = '尚未获取到运行信息，请稍后重试。'
-    return
-  }
+  if (!r) { actionError.value = '尚未获取到运行信息，请稍后重试。'; return }
   if (r.status !== 'WAITING_CONFIRM') {
     actionError.value = '当前没有等待你处理的确认请求（可能已被处理或状态已变化），已为你刷新最新状态。'
     void fetchTask(true)
@@ -963,120 +479,32 @@ async function onTakeover(): Promise<void> {
   }
   goDetail()
 }
-
-// ---------------------------------------------------------------------------
-// 导航
-// ---------------------------------------------------------------------------
-function goList(): void {
-  void router.push({ name: 'tasks' })
+function goDetail() {
+  void router.push(taskId.value ? detailLink.value : { name: 'tasks' })
 }
-
-function goDetail(): void {
-  const id = taskId.value
-  if (!id) {
-    void router.push({ name: 'tasks' })
-    return
-  }
-  void router.push({ name: 'task-detail', params: { id } })
-}
-
-function goProfiles(): void {
-  void router.push({ name: 'profiles' })
-}
-
-function onRerun(): void {
-  const t = task.value
-  if (!t) return
-  // 重新发起 = 新建 task + run：保留 goal/startUrl/title/caseId，并带上原任务使用的 Profile 供创建页预填
-  // （Profile 已失效/版本变化时创建页会回退匿名并提示；匿名任务不带 Profile 参数）。
-  void router.push(buildTaskCreateLocation(buildRerunQuery(t)))
-}
-
-// ---------------------------------------------------------------------------
-// 生命周期与路由参数变化
-// ---------------------------------------------------------------------------
 function resetForNewTask(): void {
-  clearTaskTimer()
-  taskSeq += 1
-  taskController?.abort()
-  taskController = null
-  shotSeq += 1
-  shotController?.abort()
-  shotController = null
-  task.value = null
-  loading.value = true
-  refreshing.value = false
-  loadError.value = ''
-  notFound.value = false
-  actionError.value = ''
   rejectNote.value = ''
   rejectError.value = ''
   screenshotArtifact.value = null
   shotLoading.value = false
 }
-
-watch(taskId, (nextId, prevId) => {
-  if (nextId === prevId) return
-  resetForNewTask()
-  if (nextId) {
-    void fetchTask(false)
-  } else {
-    loading.value = false
-    notFound.value = true
-    loadError.value = '缺少任务 ID'
-  }
-})
-
 onMounted(() => {
-  unloading = false
   window.addEventListener('storage', syncProject)
   startClock()
-  if (!taskId.value) {
-    loading.value = false
-    notFound.value = true
-    loadError.value = '缺少任务 ID'
-    return
-  }
-  void fetchTask(false)
 })
-
 onBeforeUnmount(() => {
   unloading = true
   window.removeEventListener('storage', syncProject)
   dismissDecision()
-  clearTaskTimer()
   stopClock()
-  taskSeq += 1
-  taskController?.abort()
-  taskController = null
-  shotSeq += 1
-  shotController?.abort()
-  shotController = null
 })
 </script>
-
 <style scoped>
-.review {
-  width: min(544px, calc(100vw - 32px));
-  max-width: none;
-  max-height: calc(var(--visible-height, 100dvh) - 32px);
-  margin: auto;
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 20px;
-  background: var(--el-bg-color);
-  color: var(--ink);
-  overflow: hidden;
-}
+.review { width: min(544px, calc(100vw - 32px)); max-width: none; max-height: calc(var(--visible-height, 100dvh) - 32px); margin: auto; padding: 0;
+  border: 1px solid var(--line); border-radius: 20px; background: var(--el-bg-color); color: var(--ink); overflow: hidden; }
 .review[open] { display: flex; flex-direction: column; }
 .review::backdrop { background: rgb(0 0 0 / 48%); }
-.review header, .review footer, .sync-notice {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex: none;
-  padding: 10px 18px;
-}
+.review header, .review footer, .sync-notice { display: flex; align-items: center; justify-content: space-between; flex: none; padding: 10px 18px; }
 .review footer { justify-content: flex-end; gap: 10px; border-top: 1px solid var(--line); flex-wrap: wrap; }
 .review button { min-height: 44px; min-width: 44px; }
 .review button:not(.el-button) { background: transparent; border: 0; color: inherit; font: inherit; cursor: pointer; }
@@ -1085,314 +513,74 @@ onBeforeUnmount(() => {
 .review p { margin: 4px 0; color: var(--muted); }
 .review .review-question { margin: 14px 0; color: var(--ink); white-space: pre-wrap; font-size: 17px; }
 .review-evidence { margin: 12px 0 4px; min-width: 0; }
-.review .review-evidence :deep(.evidence-shot) {
-  background: var(--alt);
-  border-radius: 12px;
-  box-shadow: 0 0 0 1px var(--line);
-}
+.review .review-evidence :deep(.evidence-shot) { background: var(--alt); border-radius: 12px; box-shadow: 0 0 0 1px var(--line); }
 .review .review-evidence :deep(.shot-stage) { max-height: min(38dvh, 340px); }
-.review-evidence-note {
-  margin: 10px 0 4px;
-  padding: 10px 12px;
-  border: 1px dashed var(--line-strong);
-  border-radius: 12px;
-  background: var(--soft);
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1.6;
-}
+.review-evidence-note { margin: 10px 0 4px; padding: 10px 12px; border: 1px dashed var(--line-strong); border-radius: 12px; background: var(--soft);
+  color: var(--muted); font-size: 13px; line-height: 1.6; }
 .sync-notice { padding-inline: 0; color: var(--muted); }
 @media (max-width: 700px) {
   .confirm-grid .confirm-side { order: -1; }
   .review footer { padding: 10px 12px max(10px, env(safe-area-inset-bottom)); }
 }
-.approval-stop {
-  background: transparent;
-  box-shadow: none;
-  color: var(--el-color-danger);
-  font-weight: 500;
-}
-.approval-stop:hover,
-.approval-stop:focus-visible {
-  background: var(--el-color-danger-light-9);
-  color: var(--el-color-danger);
-  filter: none;
-}
-.confirm-grid {
-  grid-template-columns: minmax(0, 1fr) clamp(340px, 31vw, 440px);
-}
-.confirm-main {
-  min-width: 0;
-  padding: 14px;
-  overflow: hidden;
-}
-.shot-block {
-  width: 100%;
-  max-width: none;
-  margin: 0;
-}
-.shot-block :deep(.evidence-shot) {
-  background: var(--alt);
-  border-radius: 16px;
-  box-shadow: 0 0 0 1px var(--line);
-}
-.shot-block :deep(.shot-stage) {
-  max-height: min(64dvh, 620px);
-}
-.shot-block :deep(.shot-meta) {
-  padding: 12px 8px 4px;
-  background: transparent;
-}
-.block-label {
-  margin: 0 0 10px;
-  padding-left: 4px;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-}
-.shot-empty {
-  display: grid;
-  place-items: center;
-  min-height: 240px;
-  padding: 40px 24px;
-  background: var(--soft);
-  border: 1px dashed var(--line-strong);
-  border-radius: 16px;
-  text-align: center;
-  font-size: 14px;
-  line-height: 1.75;
-  color: var(--muted);
-}
-.confirm-side {
-  position: sticky;
-  top: calc(var(--nav-height) + 92px);
-  min-width: 0;
-  padding: clamp(20px, 2.2vw, 28px);
-  overflow-wrap: anywhere;
-}
-.confirm-head {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-h2 {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  margin: 0;
-  font-size: 20px;
-  line-height: 1.35;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-  color: var(--ink);
-}
-h2::before {
-  content: '';
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--el-color-warning);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--el-color-warning) 14%, transparent);
-}
-.advice {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-.advice::before {
-  content: '';
-  flex: none;
-  width: 5px;
-  height: 5px;
-  margin-top: 0.6em;
-  border-radius: 50%;
-  background: var(--dim);
-}
-.question-text {
-  margin: 14px 0 0;
-  padding: 14px 16px;
-  background: var(--soft);
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  font-size: 15px;
-  line-height: 1.75;
-  font-weight: 500;
-  color: var(--ink);
-  white-space: pre-wrap;
-}
-.confirm-options {
-  display: grid;
-  gap: 6px;
-  margin: 12px 0 0;
-  padding: 0;
-  list-style: none;
-  font-size: 14px;
-  line-height: 1.7;
-  color: var(--ink);
-}
-.confirm-options li {
-  position: relative;
-  padding-left: 16px;
-}
-.confirm-options li::before {
-  content: '';
-  position: absolute;
-  left: 3px;
-  top: 0.72em;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--dim);
-}
-.confirm-side :deep(.el-alert) {
-  margin-top: 12px;
-  border-radius: 14px;
-}
-.decisions {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 10px;
-  margin: 18px 0 0;
-}
-.decisions .decision-btn {
-  width: 100%;
-  min-width: 0;
-  height: 46px;
-  margin: 0;
-  padding-inline: 10px;
-  border-radius: 12px;
-  font-size: 14px;
-}
-.decisions .decision-approve {
-  grid-column: 1 / -1;
-  height: 50px;
-  border-radius: 999px;
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-}
-.decisions .decision-approve:hover {
-  filter: brightness(0.95);
-}
-.decisions .decision-reject {
-  color: var(--el-color-danger);
-  background: transparent;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--el-color-danger) 18%, var(--line));
-  font-weight: 500;
-}
-.decisions .decision-reject:hover {
-  color: var(--el-color-danger);
-  background: var(--el-color-danger-light-9);
-  filter: none;
-}
-.decisions .decision-takeover {
-  background: var(--soft);
-  color: var(--ink);
-  box-shadow: none;
-}
-.decisions .decision-takeover:hover {
-  background: var(--hover);
-  filter: none;
-}
-.reject-editor {
-  grid-column: 1 / -1;
-  display: grid;
-  gap: 9px;
-}
-.reject-editor small {
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--muted);
-}
-.reject-actions {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 10px;
-}
-.reject-actions .el-button {
-  width: 100%;
-  height: 44px;
-  margin: 0;
-}
-.field-error {
-  color: var(--el-color-danger);
-  font-size: 13px;
-  line-height: 1.6;
-}
-.context {
-  margin-top: 18px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
-  font-size: 13px;
-  line-height: 1.7;
-  color: var(--muted);
-}
-.context summary {
-  width: fit-content;
-  cursor: pointer;
-  padding: 2px 0;
-  font-weight: 500;
-  color: var(--muted);
-  user-select: none;
-}
-.context summary:hover {
-  color: var(--ink);
-}
-.context p {
-  margin: 8px 0 0;
-}
-.context p:first-of-type {
-  color: var(--ink);
-  font-weight: 500;
-  white-space: pre-wrap;
-}
-.approval-page :is(.state-actions, .alert-actions) .el-button {
-  min-height: 42px;
-}
+.approval-stop { background: transparent; box-shadow: none; color: var(--el-color-danger); font-weight: 500; }
+.approval-stop:hover, .approval-stop:focus-visible { background: var(--el-color-danger-light-9); color: var(--el-color-danger); filter: none; }
+.confirm-grid { grid-template-columns: minmax(0, 1fr) clamp(340px, 31vw, 440px); }
+.confirm-main { min-width: 0; padding: 14px; overflow: hidden; }
+.shot-block { width: 100%; max-width: none; margin: 0; }
+.shot-block :deep(.evidence-shot) { background: var(--alt); border-radius: 16px; box-shadow: 0 0 0 1px var(--line); }
+.shot-block :deep(.shot-stage) { max-height: min(64dvh, 620px); }
+.shot-block :deep(.shot-meta) { padding: 12px 8px 4px; background: transparent; }
+.block-label { margin: 0 0 10px; padding-left: 4px; color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: 0.02em; }
+.shot-empty { display: grid; place-items: center; min-height: 240px; padding: 40px 24px; background: var(--soft); border: 1px dashed var(--line-strong);
+  border-radius: 16px; text-align: center; font-size: 14px; line-height: 1.75; color: var(--muted); }
+.confirm-side { position: sticky; top: calc(var(--nav-height) + 92px); min-width: 0; padding: clamp(20px, 2.2vw, 28px); overflow-wrap: anywhere; }
+.confirm-head { display: flex; flex-direction: column; gap: 8px; }
+h2 { display: flex; align-items: center; gap: 9px; margin: 0; font-size: 20px; line-height: 1.35; font-weight: 650; letter-spacing: -0.01em;
+  color: var(--ink); }
+h2::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--el-color-warning);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--el-color-warning) 14%, transparent); }
+.advice { display: flex; align-items: flex-start; gap: 7px; font-size: 13px; line-height: 1.6; color: var(--muted); font-variant-numeric: tabular-nums; }
+.advice::before { content: ''; flex: none; width: 5px; height: 5px; margin-top: 0.6em; border-radius: 50%; background: var(--dim); }
+.question-text { margin: 14px 0 0; padding: 14px 16px; background: var(--soft); border: 1px solid var(--line); border-radius: 16px; font-size: 15px;
+  line-height: 1.75; font-weight: 500; color: var(--ink); white-space: pre-wrap; }
+.confirm-options { display: grid; gap: 6px; margin: 12px 0 0; padding: 0; list-style: none; font-size: 14px; line-height: 1.7; color: var(--ink); }
+.confirm-options li { position: relative; padding-left: 16px; }
+.confirm-options li::before { content: ''; position: absolute; left: 3px; top: 0.72em; width: 5px; height: 5px; border-radius: 50%; background: var(--dim); }
+.confirm-side :deep(.el-alert) { margin-top: 12px; border-radius: 14px; }
+.decisions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; margin: 18px 0 0; }
+.decisions .decision-btn { width: 100%; min-width: 0; height: 46px; margin: 0; padding-inline: 10px; border-radius: 12px; font-size: 14px; }
+.decisions .decision-approve { grid-column: 1 / -1; height: 50px; border-radius: 999px; font-size: 15px; font-weight: 600; letter-spacing: 0.01em; }
+.decisions .decision-approve:hover { filter: brightness(0.95); }
+.decisions .decision-reject { color: var(--el-color-danger); background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--el-color-danger) 18%, var(--line)); font-weight: 500; }
+.decisions .decision-reject:hover { color: var(--el-color-danger); background: var(--el-color-danger-light-9); filter: none; }
+.decisions .decision-takeover { background: var(--soft); color: var(--ink); box-shadow: none; }
+.decisions .decision-takeover:hover { background: var(--hover); filter: none; }
+.reject-editor { grid-column: 1 / -1; display: grid; gap: 9px; }
+.reject-editor small { font-size: 12px; line-height: 1.6; color: var(--muted); }
+.reject-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.reject-actions .el-button { width: 100%; height: 44px; margin: 0; }
+.field-error { color: var(--el-color-danger); font-size: 13px; line-height: 1.6; }
+.context { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13px; line-height: 1.7; color: var(--muted); }
+.context summary { width: fit-content; cursor: pointer; padding: 2px 0; font-weight: 500; color: var(--muted); user-select: none; }
+.context summary:hover { color: var(--ink); }
+.context p { margin: 8px 0 0; }
+.context p:first-of-type { color: var(--ink); font-weight: 500; white-space: pre-wrap; }
+.approval-page :is(.state-actions, .alert-actions) .el-button { min-height: 42px; }
 @media (max-width: 1020px) {
-  .confirm-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .confirm-grid > * {
-    width: 100%;
-  }
-  .confirm-side {
-    position: static;
-    padding: 20px;
-  }
-  .confirm-main {
-    padding: 12px;
-  }
+  .confirm-grid { grid-template-columns: minmax(0, 1fr); }
+  .confirm-grid > * { width: 100%; }
+  .confirm-side { position: static; padding: 20px; }
+  .confirm-main { padding: 12px; }
 }
 @media (max-width: 700px) {
-  .confirm-grid {
-    gap: 12px;
-  }
-  .confirm-side {
-    padding: 18px 16px;
-  }
-  .confirm-main {
-    padding: 10px;
-  }
-  h2 {
-    font-size: 19px;
-  }
-  .question-text {
-    padding: 12px 14px;
-    line-height: 1.7;
-  }
-  .shot-block :deep(.shot-stage) {
-    max-height: min(46dvh, 420px);
-  }
-  .approval-page :is(.state-actions, .alert-actions) .el-button {
-    min-height: 44px;
-  }
+  .confirm-grid { gap: 12px; }
+  .confirm-side { padding: 18px 16px; }
+  .confirm-main { padding: 10px; }
+  h2 { font-size: 19px; }
+  .question-text { padding: 12px 14px; line-height: 1.7; }
+  .shot-block :deep(.shot-stage) { max-height: min(46dvh, 420px); }
+  .approval-page :is(.state-actions, .alert-actions) .el-button { min-height: 44px; }
 }
 .approval-scroll { display: contents; }
 #mobile-decisions:empty { display: none; }
@@ -1402,28 +590,15 @@ h2::before {
   .approval-page .run-header .run-title h1 { font-size: 17px; }
   .approval-page .run-header .console-actions { flex: 0 0 auto; flex-wrap: nowrap; gap: 4px; }
   .approval-scroll { display: block; flex: 1 1 0; overflow: auto; padding-bottom: 12px; }
-  #mobile-decisions {
-    order: 2;
-    padding: 10px var(--gutter) max(10px, env(safe-area-inset-bottom));
-    background: var(--paper);
-    border-top: 1px solid var(--line);
-    max-height: 54%;
-    overflow: auto;
-  }
+  #mobile-decisions { order: 2; padding: 10px var(--gutter) max(10px, env(safe-area-inset-bottom)); background: var(--paper);
+    border-top: 1px solid var(--line); max-height: 54%; overflow: auto; }
   .decisions { gap: 8px; margin: 0; }
   .decisions .decision-btn { height: 46px; padding: 0 5px; font-size: 14px; }
   .reject-actions .el-button { height: 44px; }
 }
 @media (max-width: 700px) and (max-height: 780px) {
-  .approval-page .run-header {
-    min-height: 54px;
-    padding-block: 7px;
-  }
-  .confirm-side {
-    padding: 14px;
-  }
-  .advice {
-    font-size: 12px;
-  }
+  .approval-page .run-header { min-height: 54px; padding-block: 7px; }
+  .confirm-side { padding: 14px; }
+  .advice { font-size: 12px; }
 }
 </style>
