@@ -1,25 +1,27 @@
 package com.minibrowser.server.m3.client;
-
+import com.minibrowser.server.m3.support.CredentialRedactor;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.util.Base64;
 
-/** 只从部署配置中的 M2 读本会话 JPEG。任何失败都回退到文本，不转发签名或鉴权头。 */
+// 任何失败都回退到文本，不转发签名或鉴权头。
 public final class ObservationImage {
     private static final int MAX_BYTES = 1024 * 1024;
-
     private ObservationImage() {}
-
     public static String read(String baseUrl, String sessionId, ObservationInfo obs) {
         if (obs.dialog() != null || obs.screenshot() == null || obs.nodes() == null
                 || Boolean.TRUE.equals(obs.truncated()) || sessionId == null) return null;
+        // 观测不完整或出现凭据时仅使用已脱敏的文本。
+        if (Boolean.TRUE.equals(obs.visibleTextTruncated()) || CredentialRedactor.containsCredentials(obs.url())
+                || CredentialRedactor.containsCredentials(obs.title()) || CredentialRedactor.containsCredentials(obs.mainHeading())
+                || CredentialRedactor.containsCredentials(obs.visibleText())) return null;
         for (var node : obs.nodes()) {
-            if (node.sensitiveInput()) return null;
+            if (node.sensitiveInput() || CredentialRedactor.containsCredentials(node.name())
+                    || CredentialRedactor.containsCredentials(node.value())) return null;
         }
         String key = obs.screenshot().key();
-        if (key == null || !key.startsWith("obs-" + sessionId + "-")
-                || !key.matches("obs-[A-Za-z0-9_-]+[.]jpg")) return null;
+        if (key == null || !key.startsWith("obs-" + sessionId + "-") || !key.matches("obs-[A-Za-z0-9_-]+[.]jpg")) return null;
         HttpURLConnection connection = null;
         try {
             URI signed = URI.create(obs.screenshot().url());
@@ -41,11 +43,6 @@ public final class ObservationImage {
                         || bytes[bytes.length - 1] != (byte) 0xd9) return null;
                 return Base64.getEncoder().encodeToString(bytes);
             }
-        } catch (IOException | RuntimeException ignored) {
-            // 异常详情可能包含签名 URL。
-            return null;
-        } finally {
-            if (connection != null) connection.disconnect();
-        }
+        } catch (IOException | RuntimeException ignored) { return null; } finally { if (connection != null) connection.disconnect(); }
     }
 }

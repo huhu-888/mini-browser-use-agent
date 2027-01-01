@@ -1,59 +1,23 @@
 package com.minibrowser.server.m3.event;
-
 import com.minibrowser.server.m3.model.RunFailReason;
 import com.minibrowser.server.m3.model.RunStatus;
+import java.util.*;
 
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Locale;
-import java.util.Set;
-
-/**
- * 事件 payload 的构造工具：键名与 types.ts / 详细设计 §3.4 对齐。
- *
- * <p>约定：所有 payload 均为 JSON 对象（Map）。run.finished / run.created 同时把关键字段平铺在
- * payload 内（API 层与 M4 都读取 payload），顶层 errorCode / errorMessage 仍由事件列承载。
- * 无内容的字段显式写 null，不省略键。
- */
 public final class EventPayloads {
-
-    private EventPayloads() {
-    }
-
-    /** 通用 builder：payload("k1", v1, "k2", v2)。 */
+    private EventPayloads() {}
     public static Map<String, Object> payload(Object... kv) {
         Map<String, Object> map = new LinkedHashMap<>();
-        for (int i = 0; i + 1 < kv.length; i += 2) {
-            map.put(String.valueOf(kv[i]), kv[i + 1]);
-        }
+        for (int i = 0; i + 1 < kv.length; i += 2) map.put(String.valueOf(kv[i]), kv[i + 1]);
         return map;
     }
-
-    /** run.created（由 API 层写入）：{taskId, maxSteps, budgetTokens, deadlineAt}。 */
     public static Map<String, Object> runCreated(String taskId, Integer maxSteps, Integer budgetTokens, Object deadlineAt) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("taskId", taskId);
-        m.put("maxSteps", maxSteps);
-        m.put("budgetTokens", budgetTokens);
-        m.put("deadlineAt", deadlineAt);
-        return m;
+        return payload("taskId", taskId, "maxSteps", maxSteps, "budgetTokens", budgetTokens, "deadlineAt", deadlineAt);
     }
-
-    /** run.step.start：{url}。 */
-    public static Map<String, Object> runStepStart(String url) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("url", url);
-        return m;
-    }
+    public static Map<String, Object> runStepStart(String url) { return payload("url", url); }
 
     private static final Set<String> INPUT_KEYS = Set.of("text", "value", "option", "optionvalue",
             "password", "passcode", "otp", "pin", "cvv", "cvc", "token", "authorization", "secret", "apikey");
-
-    /** 仅在记录或展示时使用，不能修改即将交给浏览器的原始参数。 */
+    // 仅在记录或展示时使用，不能修改即将交给浏览器的原始参数。
     public static Map<String, Object> safeArgs(Map<?, ?> args) {
         Map<String, Object> copy = new LinkedHashMap<>();
         if (args == null) return copy;
@@ -64,108 +28,49 @@ public final class EventPayloads {
         });
         return copy;
     }
-
     private static Object safeValue(Object value) {
         if (value instanceof Map<?, ?> map) return safeArgs(map);
         if (value instanceof List<?> list) return list.stream().map(EventPayloads::safeValue).toList();
         return value;
     }
-
-    /** agent.action：{args, latencyMs, usage{inputTokens, cachedTokens, outputTokens}}。 */
     public static Map<String, Object> agentAction(Map<String, Object> args, Long latencyMs,
                                                   long inputTokens, long cachedTokens, long outputTokens) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("args", safeArgs(args));
-        m.put("latencyMs", latencyMs);
-        m.put("usage", usage(inputTokens, cachedTokens, outputTokens));
-        return m;
+        return payload("args", safeArgs(args), "latencyMs", latencyMs, "usage", usage(inputTokens, cachedTokens, outputTokens));
     }
-
-    /** usage：{inputTokens, cachedTokens, outputTokens}。 */
     public static Map<String, Object> usage(long inputTokens, long cachedTokens, long outputTokens) {
-        Map<String, Object> u = new LinkedHashMap<>();
-        u.put("inputTokens", inputTokens);
-        u.put("cachedTokens", cachedTokens);
-        u.put("outputTokens", outputTokens);
-        return u;
+        return payload("inputTokens", inputTokens, "cachedTokens", cachedTokens, "outputTokens", outputTokens);
     }
-
-    /** agent.observe：{ok, tempScreenshotKey, pageChanged}。 */
     public static Map<String, Object> agentObserve(boolean ok, String tempScreenshotKey, Boolean pageChanged) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("ok", ok);
-        m.put("tempScreenshotKey", tempScreenshotKey);
-        m.put("pageChanged", pageChanged);
-        return m;
+        return payload("ok", ok, "tempScreenshotKey", tempScreenshotKey, "pageChanged", pageChanged);
     }
-
-    /** confirm.request：{question, options, blockingDialog}。 */
     public static Map<String, Object> confirmRequest(String question, List<String> options, Object blockingDialog) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("question", question);
-        m.put("options", options == null ? Collections.emptyList() : options);
-        m.put("blockingDialog", blockingDialog);
-        return m;
+        return payload("question", question, "options", options == null ? Collections.emptyList() : options,
+                "blockingDialog", blockingDialog);
     }
 
-    /** confirm.resolved：{decision, note, rejectCount}。 */
     public static Map<String, Object> confirmResolved(String decision, String note, Integer rejectCount) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("decision", decision);
-        m.put("note", note);
-        m.put("rejectCount", rejectCount);
-        return m;
+        return payload("decision", decision, "note", note, "rejectCount", rejectCount);
     }
-
-    /** run.waiting_config：{profileVersion, reason}。 */
     public static Map<String, Object> waitingConfig(Integer profileVersion, String reason) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("profileVersion", profileVersion);
-        m.put("reason", reason);
-        return m;
+        return payload("profileVersion", profileVersion, "reason", reason);
     }
-
-    /** run.waiting_config：兼容契约的 requestedVersion/currentVersion/status 形态。 */
+    // run.waiting_config：兼容契约的 requestedVersion/currentVersion/status 形态。
     public static Map<String, Object> waitingConfigDetailed(Integer requestedVersion, Integer currentVersion,
                                                             String status, String reason) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("profileVersion", currentVersion);
-        m.put("reason", reason);
-        m.put("requestedVersion", requestedVersion);
-        m.put("currentVersion", currentVersion);
-        m.put("status", status);
-        return m;
+        return payload("profileVersion", currentVersion, "reason", reason, "requestedVersion", requestedVersion,
+                "currentVersion", currentVersion, "status", status);
     }
 
-    /** run.finished：{status, errorCode, errorMessage, result, steps, durationMs, tokensUsed, failureSeq}。 */
     public static Map<String, Object> runFinished(RunStatus status, RunFailReason errorCode, String errorMessage,
                                                   Object result, int steps, Long durationMs,
-                                                  long inputTokens, long cachedTokens, long outputTokens,
-                                                  Integer failureSeq) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("status", status == null ? null : status.name());
-        m.put("errorCode", errorCode == null ? null : errorCode.name());
-        m.put("errorMessage", errorMessage);
-        m.put("result", result);
-        m.put("steps", steps);
-        m.put("durationMs", durationMs);
-        Map<String, Object> tu = new LinkedHashMap<>();
-        tu.put("input", inputTokens);
-        tu.put("cached", cachedTokens);
-        tu.put("output", outputTokens);
-        m.put("tokensUsed", tu);
-        m.put("failureSeq", failureSeq);
-        return m;
+                                                  long inputTokens, long cachedTokens, long outputTokens, Integer failureSeq) {
+        return payload("status", status == null ? null : status.name(),
+                "errorCode", errorCode == null ? null : errorCode.name(), "errorMessage", errorMessage,
+                "result", result, "steps", steps, "durationMs", durationMs,
+                "tokensUsed", payload("input", inputTokens, "cached", cachedTokens, "output", outputTokens), "failureSeq", failureSeq);
     }
-
-    /** 未知类型的兜底：把 kv 原样放入 map。 */
-    public static Map<String, Object> of(Object... kv) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        for (int i = 0; i + 1 < kv.length; i += 2) m.put(String.valueOf(kv[i]), kv[i + 1]);
-        return m;
-    }
-
-    /** 把可选字符串数组转 List。 */
+    // 未知类型的兜底：把 kv 原样放入 map。
+    public static Map<String, Object> of(Object... kv) { return payload(kv); }
     public static List<String> list(String... values) {
         if (values == null) return new ArrayList<>();
         return new ArrayList<>(Arrays.asList(values));
