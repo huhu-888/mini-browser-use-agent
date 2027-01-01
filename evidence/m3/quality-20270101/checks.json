@@ -1,0 +1,241 @@
+{
+  "automatedTests": {
+    "server": 563,
+    "ofWhichM3": 333,
+    "worker": 26,
+    "web": 84,
+    "total": 673
+  },
+  "productionLines": {
+    "before": 11146,
+    "after": 11159
+  },
+  "stalledPageRequestsPerPoll": [
+    {
+      "version": "before",
+      "requests": 500
+    },
+    {
+      "version": "after",
+      "requests": 1
+    }
+  ],
+  "model": "local scripted decisions",
+  "runs": [
+    {
+      "source": "case",
+      "status": "SUCCEEDED",
+      "steps": 2,
+      "events": 14,
+      "replay": "READY",
+      "frames": 7,
+      "images": 2
+    },
+    {
+      "source": "manual",
+      "status": "SUCCEEDED",
+      "steps": 3,
+      "events": 17,
+      "replay": "READY",
+      "frames": 8,
+      "images": 3
+    },
+    {
+      "source": "workflow",
+      "status": "SUCCEEDED",
+      "steps": 2,
+      "events": 11,
+      "replay": "READY",
+      "frames": 5,
+      "images": 2
+    }
+  ],
+  "logout": {
+    "status": "FAILED",
+    "code": "LOGIN_REQUIRED",
+    "profileStatus": "EXPIRED",
+    "screenshots": 3
+  },
+  "isolation": {
+    "anonymous": {
+      "status": 401,
+      "code": "unauthenticated"
+    },
+    "noProject": {
+      "status": 403,
+      "code": "project-mismatch"
+    },
+    "foreignRead": {
+      "status": 403,
+      "code": "project-mismatch"
+    },
+    "foreignWrite": {
+      "status": 403,
+      "code": "project-mismatch"
+    }
+  },
+  "flight": {
+    "responses": [
+      202,
+      409
+    ],
+    "code": "session-state-conflict",
+    "versions": [
+      0,
+      1,
+      2
+    ]
+  },
+  "handoffs": [
+    {
+      "mode": "running",
+      "status": "SUCCEEDED",
+      "inputReceived": true,
+      "reread": true,
+      "redactedExportMatchesResponse": true,
+      "screenshots": 2,
+      "clickToOperableMs": 360,
+      "typingToFirstInputAckMs": 154
+    },
+    {
+      "mode": "confirmation",
+      "status": "SUCCEEDED",
+      "inputReceived": true,
+      "reread": true,
+      "redactedExportMatchesResponse": true,
+      "screenshots": 3,
+      "clickToOperableMs": 418,
+      "typingToFirstInputAckMs": 89
+    }
+  ],
+  "privacy": {
+    "passwordPageRequests": 3,
+    "otpOnlyPageRequests": 3,
+    "publicParagraphs": 6,
+    "sensitiveMarkersSent": 0,
+    "privatePageImagesSent": 0
+  },
+  "visual": {
+    "jpegRequests": 8,
+    "status": "SUCCEEDED",
+    "liveImage": true,
+    "frames": 11,
+    "replay": "READY",
+    "screenshotSeq": [
+      5,
+      9,
+      13
+    ],
+    "jumps": [
+      {
+        "seq": 3,
+        "action": "navigate",
+        "displayedFrame": 2,
+        "gapMs": 414
+      },
+      {
+        "seq": 7,
+        "action": "wait",
+        "displayedFrame": 5,
+        "gapMs": 97
+      },
+      {
+        "seq": 11,
+        "action": "extract",
+        "displayedFrame": 9,
+        "gapMs": 2
+      }
+    ],
+    "pendingChecks": 3
+  },
+  "preview": [
+    {
+      "width": 390,
+      "manualOnly": true,
+      "approvalButtons": 0,
+      "takeoverEnabled": true
+    },
+    {
+      "width": 390,
+      "staleWrites": 0,
+      "decisions": [
+        "approve",
+        "reject"
+      ]
+    },
+    {
+      "width": 390,
+      "count": 1,
+      "targets": 1,
+      "misses": 0
+    },
+    {
+      "width": 390,
+      "count": 9,
+      "targets": 7,
+      "misses": 0
+    },
+    {
+      "width": 390,
+      "count": 45,
+      "targets": 7,
+      "misses": 0
+    },
+    {
+      "width": 390,
+      "count": 100,
+      "targets": 7,
+      "misses": 0
+    },
+    {
+      "width": 390,
+      "projectChangeWrites": 0,
+      "transportAttempts": 1,
+      "unauthorizedAttempts": 1
+    },
+    {
+      "width": 1280,
+      "manualOnly": true,
+      "approvalButtons": 0,
+      "takeoverEnabled": true
+    },
+    {
+      "width": 1280,
+      "staleWrites": 0,
+      "decisions": [
+        "approve",
+        "reject"
+      ]
+    },
+    {
+      "width": 1280,
+      "count": 1,
+      "targets": 1,
+      "misses": 0
+    },
+    {
+      "width": 1280,
+      "count": 9,
+      "targets": 9,
+      "misses": 0
+    },
+    {
+      "width": 1280,
+      "count": 45,
+      "targets": 10,
+      "misses": 0
+    },
+    {
+      "width": 1280,
+      "count": 100,
+      "targets": 10,
+      "misses": 0
+    },
+    {
+      "width": 1280,
+      "projectChangeWrites": 0,
+      "transportAttempts": 1,
+      "unauthorizedAttempts": 1
+    }
+  ]
+}

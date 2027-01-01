@@ -1,7 +1,7 @@
 // 由 replay-smoke.mjs --ui 调用。浏览器只打开本次启动的本地应用。
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { resolve, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -111,7 +111,19 @@ async function testHandoff(ui, sample, request, prepare, capture, folder) {
     const { items } = await request(path + '/events')
     assert.deepEqual(items.filter(e => e.type.startsWith('human.')).map(e => e.type),
       ['human.takeover', 'human.return'])
+    if (process.argv.includes('--privacy')) {
+      assert.deepEqual(finished.result.items, [{ accessToken: '***', count: 3 }])
+      assert.ok(!/BODY_SAMPLE|RESULT_SAMPLE/.test(JSON.stringify(items)))
+      assert.deepEqual(JSON.parse(await result.innerText()), finished.result)
+      const [file] = await Promise.all([
+        ui.waitForEvent('download'),
+        ui.getByRole('button', { name: '导出 JSON' }).click(),
+      ])
+      assert.equal(file.suggestedFilename(), 'result-' + runId + '.json')
+      assert.deepEqual(JSON.parse(await readFile(await file.path(), 'utf8')), finished.result)
+    }
     checks.push({ mode, runId, status: finished.status, inputReceived: state.typed, reread: true,
+      ...(process.argv.includes('--privacy') ? { redactedExportMatchesResponse: true } : {}),
       versions: [taken.controlVersion, finished.controlVersion], screenshots: finished.evidenceScreenshots.length,
       timings: { mode, measuredAt, clickToHttpMs, takeoverHttpStatus, clickToOperableMs,
         clickToFirstInputAckMs, typingToFirstInputAckMs, returnClickToSessionDetachedMs } })

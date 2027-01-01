@@ -25,7 +25,8 @@ let delayFirstExtract = slowDecision
 let imageRequests = 0
 const privacyCheck = process.argv.includes('--privacy')
 if (privacyCheck) assert.ok(process.argv.includes('--handoff'), 'use --privacy with --handoff')
-const privacy = { passwordPageRequests: 0, otpOnlyPageRequests: 0, sensitiveMarkersSent: 0, privatePageImagesSent: 0 }
+const privacy = { passwordPageRequests: 0, otpOnlyPageRequests: 0, publicParagraphs: 0,
+  sensitiveMarkersSent: 0, privatePageImagesSent: 0 }
 let navigationGate, loginFixture = false, handoff
 const fixture = createServer(async (req, res) => {
   if (req.url === '/login') {
@@ -44,7 +45,8 @@ const fixture = createServer(async (req, res) => {
   if (req.url === '/sample') {
     if (navigationGate) await navigationGate()
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-    return res.end('<title>' + title + '</title><h1>' + title + '</h1><p>Replay check</p>' +
+    return res.end('<title>' + title + '</title><h1>' + title + '</h1><p>Replay check' +
+      (privacyCheck ? ' PUBLIC_PARAGRAPH apiKey=BODY_SAMPLE' : '') + '</p>' +
       (privacyCheck ? (handoff?.mode === 'running'
         ? '<input type="password" role="textbox" value="FIELD_SECRET">'
         : '<input autocomplete="one-time-code" aria-label="Code" value="CODE_SECRET">') +
@@ -59,7 +61,8 @@ const fixture = createServer(async (req, res) => {
   let input = ''
   for await (const part of req) input += part
   if (privacyCheck) {
-    if (/FIELD_SECRET|CODE_SECRET/.test(input)) privacy.sensitiveMarkersSent++
+    if (/FIELD_SECRET|CODE_SECRET|BODY_SAMPLE/.test(input)) privacy.sensitiveMarkersSent++
+    if (input.includes('PUBLIC_PARAGRAPH')) privacy.publicParagraphs++
     if (input.includes('PUBLIC_TEXT')) {
       if (input.includes('data:image/')) privacy.privatePageImagesSent++
       if (handoff?.mode === 'running') privacy.passwordPageRequests++
@@ -516,6 +519,7 @@ try {
       handoff = state
       expectedTitle = state.marker
       actions.at(-1).result.title = expectedTitle
+      if (privacyCheck) actions.at(-1).result.items = [{ accessToken: 'RESULT_SAMPLE', count: 3 }]
       if (mode === 'confirmation') actions.splice(1, 0, { action: 'ask_human', question: '需要人工输入' })
       return state
     }
@@ -532,6 +536,7 @@ try {
   if (privacyCheck) {
     assert.ok(privacy.passwordPageRequests >= results.ui.handoffs.length / 2)
     assert.ok(privacy.otpOnlyPageRequests >= results.ui.handoffs.length / 2)
+    assert.ok(privacy.publicParagraphs >= results.ui.handoffs.length)
     assert.equal(privacy.sensitiveMarkersSent, 0)
     assert.equal(privacy.privatePageImagesSent, 0)
     results.privacy = privacy
