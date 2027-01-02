@@ -1,24 +1,15 @@
 package com.minibrowser.server.m3.repo;
-
 import com.minibrowser.server.m3.entity.AgentRunEntity;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Lock;
-import org.springframework.data.jpa.repository.Modifying;
-import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.jpa.repository.*;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
-
 import java.time.Instant;
-import java.util.Collection;
-import java.util.List;
-import java.util.Optional;
+import java.util.*;
 
 public interface AgentRunRepository extends JpaRepository<AgentRunEntity, String> {
     Optional<AgentRunEntity> findByIdAndProjectId(String id, String projectId);
-
-    /** 以事件日志为唯一来源。仅返回最后一次接管、处理或终止之后唯一的未决请求。 */
     @Query("""
             select case when count(e) = 1 then max(e.seq) else null end from AgentRunEventEntity e
              where e.runId = :id and e.type = 'confirm.request'
@@ -28,77 +19,46 @@ public interface AgentRunRepository extends JpaRepository<AgentRunEntity, String
                and exists (select r.id from AgentRunEntity r where r.id = :id and r.status = 'WAITING_CONFIRM')
             """)
     Integer pendingConfirmSeq(@Param("id") String id);
-
     @Query("""
             select coalesce(e.payload, '{}') from AgentRunEventEntity e
              where e.runId = :id and e.seq = :seq and e.type = 'confirm.request'
             """)
     Optional<String> confirmPayload(@Param("id") String id, @Param("seq") int seq);
-
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("select r from AgentRunEntity r where r.id = :id")
+    @Lock(LockModeType.PESSIMISTIC_WRITE) @Query("select r from AgentRunEntity r where r.id = :id")
     Optional<AgentRunEntity> findForUpdate(@Param("id") String id);
-
     List<AgentRunEntity> findByTaskIdOrderByCreatedAtDesc(String taskId, Pageable pageable);
-
     List<AgentRunEntity> findByStatusNotInAndDeadlineAtLessThanEqual(Collection<String> terminalStatuses, Instant now);
-
-    /**
-     * 状态 CAS：只有当前状态在 fromStatuses 内才转移；返回受影响行数。
-     * 必须 clearAutomatically，避免同事务内一级缓存读到旧 status/@Version。
-     */
-    @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Transactional
+    // 状态 CAS：只有当前状态在 fromStatuses 内才转移；返回受影响行数。
+    @Modifying(clearAutomatically = true, flushAutomatically = true) @Transactional
     @Query("""
             update AgentRunEntity r set r.status = :toStatus, r.version = r.version + 1
             where r.id = :id and r.status in :fromStatuses
             """)
-    int casStatus(@Param("id") String id,
-                  @Param("fromStatuses") Collection<String> fromStatuses,
-                  @Param("toStatus") String toStatus);
-
-    /** 成功只允许从运行中转入，截止条件与状态更新在同一条 SQL 中完成。 */
-    @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Transactional
+    int casStatus(@Param("id") String id, @Param("fromStatuses") Collection<String> fromStatuses, @Param("toStatus") String toStatus);
+    // 成功只允许从运行中转入，截止条件与状态更新在同一条 SQL 中完成。
+    @Modifying(clearAutomatically = true, flushAutomatically = true) @Transactional
     @Query("""
             update AgentRunEntity r set r.status = 'SUCCEEDED', r.version = r.version + 1
              where r.id = :id and r.status = 'RUNNING'
                and (r.deadlineAt is null or (r.deadlineAt > :now and r.deadlineAt > CURRENT_TIMESTAMP))
             """)
     int casSucceedBeforeDeadline(@Param("id") String id, @Param("now") Instant now);
-
-    /**
-     * stop 的并发仲裁：任意非终态 → STOPPED 只有一次能成功（返回 1）。
-     * 其它并发 stop / deadline 扫描 / 循环终态都会在这里输掉。
-     */
-    @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Transactional
+    // 的并发仲裁：任意非终态 → STOPPED 只有一次能成功（返回 1）。
+    @Modifying(clearAutomatically = true, flushAutomatically = true) @Transactional
     @Query("""
             update AgentRunEntity r set r.status = 'STOPPED', r.stopReason = :reason, r.version = r.version + 1
             where r.id = :id and r.status not in ('SUCCEEDED', 'FAILED', 'STOPPED')
             """)
     int casStop(@Param("id") String id, @Param("reason") String reason);
-
-    /**
-     * 控制权变更 CAS：检查状态 + controlVersion 都匹配，一并写入新状态/新版本。
-     * 返回 0 表示状态或版本已被别人推走；调用方刷新后返 409。
-     */
-    @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true) @Transactional
     @Query("""
             update AgentRunEntity r
                set r.status = :toStatus, r.controlVersion = :newVersion, r.version = r.version + 1
              where r.id = :id and r.status = :expectedStatus and r.controlVersion = :expectedVersion
             """)
-    int casControl(@Param("id") String id,
-                   @Param("expectedStatus") String expectedStatus,
-                   @Param("toStatus") String toStatus,
-                   @Param("expectedVersion") int expectedVersion,
-                   @Param("newVersion") int newVersion);
-
-    /** 仅对仍在等待同一会话的 run 修正人工持有的版本，不推进业务状态。 */
-    @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Transactional
+    int casControl(@Param("id") String id, @Param("expectedStatus") String expectedStatus, @Param("toStatus") String toStatus,
+                   @Param("expectedVersion") int expectedVersion, @Param("newVersion") int newVersion);
+    @Modifying(clearAutomatically = true, flushAutomatically = true) @Transactional
     @Query("""
             update AgentRunEntity r set r.controlVersion = :fresh, r.version = r.version + 1
              where r.id = :id and r.projectId = :projectId and r.sessionId = :sessionId
@@ -108,10 +68,7 @@ public interface AgentRunRepository extends JpaRepository<AgentRunEntity, String
     int alignWaitingControl(@Param("id") String id, @Param("projectId") String projectId,
                             @Param("sessionId") String sessionId, @Param("status") String status,
                             @Param("mirror") int mirror, @Param("fresh") int fresh);
-
-    /** confirm reject：状态 WAITING_CONFIRM + controlVersion 匹配时，rejectCount+1 并进入 toStatus。 */
-    @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true) @Transactional
     @Query("""
             update AgentRunEntity r
                set r.status = :toStatus,
@@ -120,17 +77,10 @@ public interface AgentRunRepository extends JpaRepository<AgentRunEntity, String
                    r.version = r.version + 1
              where r.id = :id and r.status = 'WAITING_CONFIRM' and r.controlVersion = :expectedVersion
             """)
-    int casConfirmReject(@Param("id") String id,
-                         @Param("toStatus") String toStatus,
-                         @Param("expectedVersion") int expectedVersion,
-                         @Param("newVersion") int newVersion);
-
-    /**
-     * 拿到 M2 会话后起跑：写入 sessionId / controlVersion（镜像 M2 初值）/ startedAt，状态置 RUNNING。
-     * 只允许从 CREATED/QUEUED/RUNNING 迁入；返回 0 说明 run 已被 stop 或终态收口，调用方需释放刚创建的会话。
-     */
-    @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Transactional
+    int casConfirmReject(@Param("id") String id, @Param("toStatus") String toStatus,
+                         @Param("expectedVersion") int expectedVersion, @Param("newVersion") int newVersion);
+    // 只允许从 CREATED/QUEUED/RUNNING 迁入；返回 0 说明 run 已被 stop 或终态收口，调用方需释放刚创建的会话。
+    @Modifying(clearAutomatically = true, flushAutomatically = true) @Transactional
     @Query("""
             update AgentRunEntity r
                set r.status = 'RUNNING',
@@ -140,29 +90,17 @@ public interface AgentRunRepository extends JpaRepository<AgentRunEntity, String
                    r.version = r.version + 1
              where r.id = :id and r.status in ('CREATED', 'QUEUED', 'RUNNING')
             """)
-    int markRunning(@Param("id") String id,
-                    @Param("sessionId") String sessionId,
-                    @Param("newVersion") int newVersion,
+    int markRunning(@Param("id") String id, @Param("sessionId") String sessionId, @Param("newVersion") int newVersion,
                     @Param("startedAt") Instant startedAt);
-
-    /**
-     * 运行循环把 M2 返回的 controlVersion 镜像到 run（只负责镜像，不做状态转移）。
-     * 仅在 RUNNING 期间接受更高版本，迟到的观测不得覆盖人工交权结果。
-     */
-    @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Transactional
+    // 仅在 RUNNING 期间接受更高版本，迟到的观测不得覆盖人工交权结果。
+    @Modifying(clearAutomatically = true, flushAutomatically = true) @Transactional
     @Query("""
             update AgentRunEntity r set r.controlVersion = :newVersion, r.version = r.version + 1
             where r.id = :id and r.status = 'RUNNING' and r.controlVersion < :newVersion
             """)
     int updateControlVersion(@Param("id") String id, @Param("newVersion") int newVersion);
-
-    /**
-     * 单步进度落库（步数 / token / 耗时）。只对非终态生效，终态后不再改动。
-     * tokensUsed = inputTokens + outputTokens。
-     */
-    @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Transactional
+    // 只对非终态生效，终态后不再改动。
+    @Modifying(clearAutomatically = true, flushAutomatically = true) @Transactional
     @Query("""
             update AgentRunEntity r
                set r.stepsUsed = :stepsUsed,
@@ -174,11 +112,7 @@ public interface AgentRunRepository extends JpaRepository<AgentRunEntity, String
                    r.version = r.version + 1
              where r.id = :id and r.status not in ('SUCCEEDED', 'FAILED', 'STOPPED')
             """)
-    int updateProgress(@Param("id") String id,
-                       @Param("stepsUsed") int stepsUsed,
-                       @Param("tokensUsed") long tokensUsed,
-                       @Param("inputTokens") long inputTokens,
-                       @Param("cachedTokens") long cachedTokens,
-                       @Param("outputTokens") long outputTokens,
-                       @Param("durationMs") long durationMs);
+    int updateProgress(@Param("id") String id, @Param("stepsUsed") int stepsUsed, @Param("tokensUsed") long tokensUsed,
+                       @Param("inputTokens") long inputTokens, @Param("cachedTokens") long cachedTokens,
+                       @Param("outputTokens") long outputTokens, @Param("durationMs") long durationMs);
 }

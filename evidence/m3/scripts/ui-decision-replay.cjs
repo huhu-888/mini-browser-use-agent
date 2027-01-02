@@ -205,6 +205,63 @@ async function verify(browser, base, width, height) {
   await page.waitForFunction(() => window.copied)
   assert.equal(await page.evaluate(() => window.copied), code)
   assert.equal(await page.locator('.answer table').count(), 0)
+
+  // 对照任务详情中的分页结果，验证表格、单页原文和完整导出各自的数据范围。
+  const titles = ['A Light in the ...', 'Tipping the Velvet', 'Soumission', 'Sharp Objects',
+    'Sapiens: A Brief History ...', 'The Requiem Red', 'The Dirty Little Secrets ...', 'The Coming Woman: A ...']
+  const prices = ['£51.77', '£53.74', '£50.10', '£47.82', '£54.23', '£22.65', '£33.34', '£17.93']
+  result = {
+    note: '已达 30 步上限。仅第 1 页的 20 本图书书名与价格在本轮观测中可见并已如实收录；第 2、3 页的数据未能在最终输出时保留或核对。书名按列表页原样保留（含页面截断的省略号）。',
+    page1: Array.from({ length: 20 }, (_, i) => ({ title: titles[i] ?? 'Sample ' + (i + 1), price: prices[i] ?? '£9.00' })),
+    page2: [], page3: null,
+  }
+  count = 3
+  await go('/tasks/' + tid)
+  const records = page.locator('.records')
+  const rows = records.locator('tbody tr')
+  await rows.first().waitFor()
+  assert.equal(await rows.count(), 8)
+  assert.deepEqual(await records.locator('th').allTextContents(), ['#', '书名', '价格'])
+  assert.equal(await rows.nth(2).locator('.numeric').innerText(), '£50.10')
+  const fits = () => records.evaluate(el => el.scrollWidth <= el.clientWidth + 1 &&
+    document.documentElement.scrollWidth <= innerWidth + 1)
+  assert.ok(await fits())
+  assert.ok(await page.locator('.run-title h1').evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+  await shot('books')
+  await button('展开其余 12 条', records).click()
+  assert.equal(await rows.count(), 20)
+  await records.getByRole('button', { name: /第 2 页/ }).click()
+  await records.getByText('第 2 页没有返回记录').waitFor()
+  await records.getByRole('button', { name: /第 1 页/ }).click()
+  assert.equal(await rows.count(), 8)
+  await button('JSON', records).click()
+  assert.ok(await fits())
+  assert.deepEqual(JSON.parse(await records.locator('pre').innerText()), result.page1)
+  assert.equal(await records.locator('pre').textContent(), JSON.stringify(result.page1, null, 2))
+  await button('代码自动换行', records).click()
+  assert.equal(await records.locator('pre').evaluate(el => getComputedStyle(el).whiteSpace), 'pre')
+  await button('代码自动换行', records).click()
+  await button('复制', records).click()
+  await button('已复制', records).waitFor()
+  assert.deepEqual(JSON.parse(await page.evaluate(() => window.copied)), result.page1)
+  await button('表格', records).click()
+  if (output) {
+    // 截取完整结果区，避免预览图被页面吸顶栏遮挡。
+    await page.setViewportSize({ width, height: 1360 })
+    await page.evaluate(() => window.scrollTo(0, 0))
+    const panel = page.locator('.result-wrap')
+    await panel.screenshot({ path: path.join(output, 'table-' + width + '.png') })
+    await button('JSON', records).click()
+    await panel.screenshot({ path: path.join(output, 'source-' + width + '.png') })
+    await button('表格', records).click()
+    await page.setViewportSize({ width, height })
+  }
+  await page.locator('.result-json summary').click()
+  assert.deepEqual(JSON.parse(await page.locator('.result-pre').innerText()), result)
+  const [download] = await Promise.all([page.waitForEvent('download'), button('导出 JSON').click()])
+  assert.deepEqual(JSON.parse(fs.readFileSync(await download.path(), 'utf8')), result)
+  evidence.push({ width, resultRecords: 20, emptyPage: true, copyMatches: true, exportMatches: true })
+
   // A changed project, a transport failure or a sign-in redirect cannot replay a choice.
   status = 'WAITING_CONFIRM'
   count = seq = 9

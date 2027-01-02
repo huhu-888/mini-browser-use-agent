@@ -20,6 +20,19 @@ class PromptBuilderVisibleTextTest {
 
     private final PromptBuilder builder = new PromptBuilder(new ObservationFormatter());
 
+    @Test
+    void allUserMessageSectionsUseOnePrivacyPolicy() {
+        String page = "公开内容\nCookie: sample=PRIVATE_BODY\n正文第 2 行";
+        var current = obs("https://example.test/?access_token=PRIVATE_URL", "password:PRIVATE_TITLE",
+                page, false, page.length(), List.of(node(1, "apiKey=PRIVATE_NODE")));
+        var input = new PromptInput("公开目标 token=PRIVATE_GOAL", "https://example.test/?sig=PRIVATE_START",
+                5, 9000, 2, current, List.of("Bearer PRIVATE_HISTORY"), "密码：PRIVATE_NOTE",
+                null, "{\"password\":\"PRIVATE_EXTRACT\",\"label\":\"公开提取\"}", "api_key=PRIVATE_FEEDBACK");
+        String user = builder.build(input).get(1).content();
+        assertThat(user).contains("公开目标", "公开内容", "正文第 2 行", "公开提取", TAIL).doesNotContain("PRIVATE_");
+        assertThat(current.visibleText()).isEqualTo(page);
+    }
+
     // ------------------------------------------------------------------ helpers
 
     private static ObservationInfo obs(String url, String title, String visibleText, Boolean truncated,

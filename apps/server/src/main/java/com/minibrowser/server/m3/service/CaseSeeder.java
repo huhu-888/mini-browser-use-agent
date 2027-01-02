@@ -1,5 +1,4 @@
 package com.minibrowser.server.m3.service;
-
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.minibrowser.server.m3.entity.AgentCaseEntity;
@@ -9,28 +8,17 @@ import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
-
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
-/** 仅为空表提供演示案例，已有案例由团队维护，保留外部导入、修改和停用状态。 */
-@Component
+@Component @lombok.RequiredArgsConstructor
 public class CaseSeeder implements ApplicationRunner {
     private final AgentCaseRepository cases;
     private final ObjectMapper mapper;
-
-    public CaseSeeder(AgentCaseRepository cases, ObjectMapper mapper) {
-        this.cases = cases;
-        this.mapper = mapper;
-    }
-
-    @Override
-    @Transactional
-    public void run(ApplicationArguments args) throws JsonProcessingException {
+    @Override @Transactional public void run(ApplicationArguments args) throws JsonProcessingException {
         if (cases.count() > 0) return;
-
         seed(10, "page-title", "读取网页标题", "从简单页面提取标题和地址，适合第一次运行。",
                 "https://example.com/", "打开起始网址，提取{{field}}和最终页面地址。",
                 new CaseParam("field", "读取内容", "select", "页面标题", true, List.of("页面标题", "正文主标题", "首段文字")));

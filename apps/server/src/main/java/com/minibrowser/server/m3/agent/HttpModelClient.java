@@ -1,13 +1,10 @@
 package com.minibrowser.server.m3.agent;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.minibrowser.server.m3.config.M3Properties;
 import com.minibrowser.server.m3.client.RetryAfter;
 import java.time.Instant;
 import com.minibrowser.server.m3.support.TextUtils;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -15,49 +12,22 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
-
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 
-/**
- * OpenAI 兼容 Chat Completions 客户端（DeepSeek 默认）：直接 POST {@code ${base-url}/chat/completions}。
- *
- * <p>重试口径（任务书）：429/5xx/网络异常在客户端内部有界重试 model.maxRetries 次（指数退避
- * 0.5s/1s/2s/4s 封顶；测试可注入 Sleeper 与更短基延迟）。429 重试耗尽抛
- * {@link ModelThrottledException}（→ MODEL_THROTTLED）；其它失败抛 {@link ModelCallException}
- * （→ MODEL_ERROR）。apiKey 为空时不发请求直接失败。任何日志/异常都不包含 apiKey。
- */
-@Component
+// OpenAI 兼容 Chat Completions 客户端（DeepSeek 默认）：直接 POST ${base-url/chat/completions}。
+@Component @lombok.extern.slf4j.Slf4j
 public class HttpModelClient implements ModelClient {
-
-    private static final Logger log = LoggerFactory.getLogger(HttpModelClient.class);
-
-    /** 可注入的睡眠器（测试用）。 */
-    @FunctionalInterface
-    public interface Sleeper {
-        void sleep(long millis);
-    }
-
+    @FunctionalInterface public interface Sleeper { void sleep(long millis); }
     private final RestClient restClient;
     private final ObjectMapper mapper = new ObjectMapper();
-    private final String chatCompletionsUrl;
-    private final String apiKey;
-    private final String modelName;
+    private final String chatCompletionsUrl, apiKey, modelName;
     private final int attempts;
     private final long retryBaseDelayMs;
     private final Sleeper sleeper;
     private final ModelRequestWindow requests;
-
-    @Autowired
-    public HttpModelClient(M3Properties props) {
-        this(props, buildRestClient(props), 500L, HttpModelClient::defaultSleep);
-    }
-
-    /** 测试/定制构造：注入已构建的 RestClient、短退避、假 Sleeper。 */
+    @Autowired public HttpModelClient(M3Properties props) { this(props, buildRestClient(props), 500L, HttpModelClient::defaultSleep); }
     public HttpModelClient(M3Properties props, RestClient restClient, long retryBaseDelayMs, Sleeper sleeper) {
         this.restClient = restClient;
         this.apiKey = props.getModel() == null ? "" : (props.getModel().getApiKey() == null ? "" : props.getModel().getApiKey().trim());
@@ -79,41 +49,26 @@ public class HttpModelClient implements ModelClient {
         factory.setReadTimeout(timeout);
         return RestClient.builder().requestFactory(factory).build();
     }
-
     private static void defaultSleep(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
+        try { Thread.sleep(millis); } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new ModelCallException("model retry sleep interrupted", e);
         }
     }
-
-    @Override
-    public ModelResponse chat(List<ChatMessage> messages) {
-        if (apiKey.isEmpty()) {
-            // 未配置模型：不发请求、不打印任何配置值
-            throw new ModelCallException("model-not-configured");
-        }
+    @Override public ModelResponse chat(List<ChatMessage> messages) {
+        if (apiKey.isEmpty()) throw new ModelCallException("model-not-configured");
         List<Map<String, Object>> wireMessages = new ArrayList<>();
-        for (ChatMessage m : ChatMessage.of(messages)) {
-            wireMessages.add(m.toWire());
-        }
+        for (ChatMessage m : ChatMessage.of(messages)) wireMessages.add(m.toWire());
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", modelName);
         body.put("messages", wireMessages);
         body.put("stream", false);
-
         for (int attempt = 0; attempt < attempts; attempt++) {
             // 每一次真实 HTTP 请求都占额度，包括网络异常和上游 429 后的重试。
-            if (!requests.tryAcquire()) {
-                throw new ModelThrottledException("本实例的模型请求已达到每分钟上限，请稍后重试");
-            }
+            if (!requests.tryAcquire()) throw new ModelThrottledException("本实例的模型请求已达到每分钟上限，请稍后重试");
             boolean last = attempt == attempts - 1;
             RawResponse raw;
-            try {
-                raw = post(body);
-            } catch (ResourceAccessException net) {
+            try { raw = post(body); } catch (ResourceAccessException net) {
                 if (!last) {
                     log.warn("model call network error attempt={}/{}: {}", attempt + 1, attempts, TextUtils.truncate(net.getMessage(), 200));
                     sleepBackoff(attempt, null);
@@ -129,11 +84,8 @@ public class HttpModelClient implements ModelClient {
                 }
                 throw new ModelCallException("model call failed: " + TextUtils.truncate(ex.toString(), 200), null, ex);
             }
-
             int status = raw.status;
-            if (status >= 200 && status < 300) {
-                return parseResponse(raw.body);
-            }
+            if (status >= 200 && status < 300) return parseResponse(raw.body);
             if (status == 429) {
                 if (!last) {
                     Long retryAfter = raw.retryAfterMs;
@@ -159,27 +111,17 @@ public class HttpModelClient implements ModelClient {
 
     private void sleepBackoff(int attempt, Long retryAfterMs) {
         long delay = Math.min(15000L, retryBaseDelayMs << Math.min(attempt, 4));
-        if (retryAfterMs != null && retryAfterMs > 15000L) {
-            throw new ModelThrottledException("模型要求的等待时间超过单次退避上限，请稍后重试");
-        }
+        if (retryAfterMs != null && retryAfterMs > 15000L) throw new ModelThrottledException("模型要求的等待时间超过单次退避上限，请稍后重试");
         if (retryAfterMs != null) delay = Math.max(delay, retryAfterMs);
         if (delay <= 0) return;
-        try {
-            sleeper.sleep(delay);
-        } catch (ModelCallException e) {
+        try { sleeper.sleep(delay); } catch (ModelCallException e) {
             throw e;
-        } catch (RuntimeException e) {
-            throw new ModelCallException("model retry sleep interrupted", e);
-        }
+        } catch (RuntimeException e) { throw new ModelCallException("model retry sleep interrupted", e); }
     }
 
     private RawResponse post(Map<String, Object> body) {
-        RawResponse raw = restClient.post()
-                .uri(chatCompletionsUrl)
-                .contentType(MediaType.APPLICATION_JSON)
-                .accept(MediaType.APPLICATION_JSON)
-                .headers(h -> h.set(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey))
-                .body(body)
+        RawResponse raw = restClient.post().uri(chatCompletionsUrl).contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.APPLICATION_JSON).headers(h -> h.set(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)).body(body)
                 .exchange((request, response) -> {
                     int status = response.getStatusCode().value();
                     String text = readAll(response.getBody());
@@ -188,14 +130,9 @@ public class HttpModelClient implements ModelClient {
                 });
         return raw == null ? new RawResponse(0, "", null) : raw;
     }
-
     private static String readAll(InputStream in) {
         if (in == null) return "";
-        try {
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            return "";
-        }
+        try { return new String(in.readAllBytes(), StandardCharsets.UTF_8); } catch (Exception e) { return ""; }
     }
 
     private String errorSnippet(String body) {
@@ -210,15 +147,11 @@ public class HttpModelClient implements ModelClient {
         }
         return TextUtils.truncate(TextUtils.redactSecrets(body), 300);
     }
-
-    /** 解析 chat/completions 响应：content + usage（cached 取 prompt_tokens_details.cached_tokens / prompt_cache_hit_tokens）。 */
     ModelResponse parseResponse(String body) {
         JsonNode root;
         try {
             root = mapper.readTree(body);
-        } catch (Exception e) {
-            throw new ModelCallException("model invalid-response: not json", 502, e);
-        }
+        } catch (Exception e) { throw new ModelCallException("model invalid-response: not json", 502, e); }
         if (root == null || !root.isObject()) throw new ModelCallException("model invalid-response: not object");
         JsonNode choice0 = root.path("choices").path(0);
         JsonNode msg = choice0.path("message");
@@ -229,8 +162,7 @@ public class HttpModelClient implements ModelClient {
         }
         JsonNode usage = root.path("usage");
         long promptTokens = firstLong(usage, "prompt_tokens", "input_tokens");
-        long completionTokens = firstLong(usage, "completion_tokens", "output_tokens");
-        long cached = 0;
+        long completionTokens = firstLong(usage, "completion_tokens", "output_tokens"), cached = 0;
         JsonNode details = usage.path("prompt_tokens_details");
         if (details.isObject() && details.has("cached_tokens") && details.get("cached_tokens").isNumber()) {
             cached = details.get("cached_tokens").asLong();
@@ -241,7 +173,6 @@ public class HttpModelClient implements ModelClient {
         }
         return new ModelResponse(content, promptTokens, completionTokens, cached);
     }
-
     private static long firstLong(JsonNode node, String... names) {
         if (node == null || !node.isObject()) return 0;
         for (String n : names) {
@@ -250,7 +181,5 @@ public class HttpModelClient implements ModelClient {
         }
         return 0;
     }
-
-    private record RawResponse(int status, String body, Long retryAfterMs) {
-    }
+    private record RawResponse(int status, String body, Long retryAfterMs) {}
 }

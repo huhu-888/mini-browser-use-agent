@@ -234,6 +234,56 @@ function makeEvent(seq, type) {
   return { runId: 'run-1', seq, type, at: `2026-01-01T00:00:0${seq}Z` }
 }
 
+for (const [name, page] of [
+  ['游标停滞', { runId: 'run-1', items: [], nextAfterSeq: 0, hasMore: true }],
+  ['运行不匹配', { runId: 'other', items: [makeEvent(1, 'run.finished')], nextAfterSeq: 1, hasMore: false }],
+  ['页尾混入其他运行', { runId: 'run-1', items: [
+    makeEvent(1, 'run.started'), { ...makeEvent(2, 'run.finished'), runId: 'other' },
+  ], nextAfterSeq: 2, hasMore: false }],
+  ['游标跳过未收到的事件', { runId: 'run-1', items: [makeEvent(1, 'run.started')], nextAfterSeq: 3, hasMore: false }],
+  ['分页内容缺失', { runId: 'run-1', items: null, nextAfterSeq: 9, hasMore: false }],
+]) {
+  test('异常事件页只请求一次并从原游标恢复，' + name, async t => {
+    const cursors = []
+    t.mock.method(globalThis, 'fetch', async url => {
+      cursors.push(new URL(url, 'http://localhost').searchParams.get('afterSeq'))
+      return response(200, cursors.length === 1 ? page : {
+        runId: 'run-1', items: [makeEvent(1, 'run.finished')], nextAfterSeq: 1, hasMore: false,
+      })
+    })
+    const stream = useRunEvents(ref('run-1'), { intervalMs: 30_000 })
+    t.after(stream.stop)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(cursors, ['0'])
+    assert.ok(stream.error.value)
+    assert.equal(stream.caughtUp.value, false)
+    assert.equal(stream.lastSeq.value, 0)
+    assert.deepEqual(stream.events.value, [])
+    stream.refreshNow()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(cursors, ['0', '0'])
+    assert.equal(stream.lastSeq.value, 1)
+    assert.equal(stream.polling.value, false)
+    assert.equal(stream.error.value, null)
+  })
+}
+
+test('服务持续返回没有进展的分页时，每轮只发一次请求并等待重试', async t => {
+  let requests = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    requests++
+    return response(200, { runId: 'run-1', items: [], nextAfterSeq: 0, hasMore: true })
+  })
+  const stream = useRunEvents(ref('run-1'), { intervalMs: 30_000 })
+  t.after(stream.stop)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(requests, 1)
+  assert.equal(stream.loading.value, false)
+  assert.equal(stream.polling.value, true)
+  assert.equal(stream.lastSeq.value, 0)
+  assert.ok(stream.error.value)
+})
+
 function response(status, body) {
   const payload = typeof body === 'string' ? body : JSON.stringify(body)
   return { ok: status >= 200 && status < 300, status, text: async () => payload }

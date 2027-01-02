@@ -16,6 +16,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicInteger;
 import com.minibrowser.server.m3.service.CaseSeeder;
 import com.minibrowser.server.m3.service.CaseService;
 import com.minibrowser.server.m3.service.ControlService;
@@ -187,6 +188,52 @@ class M3RunEvidenceTest {
     }
 
     @Test
+    void missingSessionIdFinishesInsteadOfLeavingAQueuedTask() {
+        when(sessions.createSession(eq(PROJECT), eq(TOKEN), any())).thenReturn(
+                new SessionInfo("  ", PROJECT, null, "READY", "AGENT", 1, null, null, null));
+        String id = tasks.create(PROJECT, TOKEN, "user", manualRequest()).runId();
+        await().atMost(Duration.ofSeconds(4)).until(() -> !credentials.contains(id));
+        assertThat(queries.getRun(PROJECT, TOKEN, id).errorCode()).isEqualTo("INTERNAL");
+        assertThat(events(id)).filteredOn(e -> e.type() == RunEventType.RUN_FINISHED).hasSize(1);
+        verify(sessions, never()).observe(any(), any(), any());
+        verifyNoInteractions(model);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"http", "prefixed", "business", "mixed"})
+    void repeatedControlConflictsShareOneBoundedRetryPolicy(String mode) {
+        AtomicInteger calls = new AtomicInteger();
+        when(model.chat(anyList())).thenReturn(decision("{\"action\":\"wait\",\"args\":{\"ms\":1}}"));
+        when(sessions.act(eq(SESSION), eq(PROJECT), eq(TOKEN), any())).thenAnswer(invocation -> {
+            int n = calls.incrementAndGet();
+            if ("prefixed".equals(mode)) throw new M3ClientException(409, "m2/session-state-conflict", "请刷新");
+            if ("http".equals(mode) || ("mixed".equals(mode) && n % 2 == 0)) {
+                throw new M3ClientException(409, "session-version-conflict", "控制版本已变化");
+            }
+            return new ActionOutcome(false, "wait", 1, false, false, URL, 1, "AGENT", "SESSION_STATE_CONFLICT", "冲突");
+        });
+        String id = submitManual();
+        assertThat(calls.get()).isEqualTo(5);
+        assertThat(queries.getRun(PROJECT, TOKEN, id).errorCode()).isEqualTo("SESSION_LOST");
+        assertThat(events(id)).filteredOn(e -> e.type() == RunEventType.AGENT_OBSERVE)
+                .hasSize(5).allMatch(e -> "SESSION_STATE_CONFLICT".equals(e.errorCode()));
+        assertThat(events(id)).filteredOn(e -> e.type() == RunEventType.RUN_FINISHED).hasSize(1);
+    }
+
+    @Test
+    void unrelatedActionFailureBreaksTheControlConflictStreak() {
+        ModelResponse wait = decision("{\"action\":\"wait\",\"args\":{\"ms\":1}}");
+        when(model.chat(anyList())).thenReturn(wait, wait, wait, wait, wait, wait, FINISH);
+        AtomicInteger calls = new AtomicInteger();
+        when(sessions.act(eq(SESSION), eq(PROJECT), eq(TOKEN), any())).thenAnswer(invocation -> {
+            if (calls.incrementAndGet() == 4) throw new M3ClientException(400, "invalid-argument", "输入格式错误");
+            throw new M3ClientException(409, "session-state-conflict", "请同步状态");
+        });
+        assertThat(queries.getRun(PROJECT, TOKEN, submitManual()).status()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(calls.get()).isEqualTo(6);
+    }
+
+    @Test
     void invalidModelOutputStillCapturesFinalFrameBeforeClosingBrowser() {
         when(model.chat(anyList())).thenReturn(decision("invalid"));
         // 连续非法输出发生在动作之前：0 个已完成步骤，证据帧与上报语义一致地记为 step=0。
@@ -313,6 +360,26 @@ class M3RunEvidenceTest {
         assertThat(events(id)).filteredOn(e -> e.type() == RunEventType.RUN_FINISHED).hasSize(1);
         assertThat(detail.failureSeq().longValue()).isEqualTo((long) events(id).size());
         verify(model).chat(anyList());
+    }
+
+    @Test
+    void failedConfirmationWriteReturnsControlAndRollsBackTheGate() {
+        when(model.chat(anyList())).thenReturn(decision("{\"action\":\"ask_human\",\"question\":\"继续？\"}"));
+        when(sessions.transferControl(SESSION, PROJECT, TOKEN, "HUMAN", "agent_handover", 1))
+                .thenReturn(new ControlInfo("HUMAN", 2, null));
+        // 仅在此用例的内存库中拒绝新确认事件，验证 CAS 后的实际事务回滚。
+        jdbc.execute("ALTER TABLE agent_run_event ADD CONSTRAINT fail_confirmation CHECK (type <> 'confirm.request') NOCHECK");
+        try {
+            String id = tasks.create(PROJECT, TOKEN, "user", manualRequest()).runId();
+            await().atMost(Duration.ofSeconds(5)).until(() -> !credentials.contains(id));
+            assertThat(queries.getRun(PROJECT, TOKEN, id).errorCode()).isEqualTo("INTERNAL");
+            assertThat(events(id)).noneMatch(e -> e.type() == RunEventType.CONFIRM_REQUEST);
+            assertThat(events(id)).filteredOn(e -> e.type() == RunEventType.RUN_FINISHED).hasSize(1);
+            assertThat(runs.findById(id).orElseThrow().getControlVersion()).isEqualTo(1);
+            verify(sessions).transferControl(SESSION, PROJECT, TOKEN, "AGENT", "user_release", 2);
+        } finally {
+            jdbc.execute("ALTER TABLE agent_run_event DROP CONSTRAINT fail_confirmation");
+        }
     }
 
     @Test
@@ -794,6 +861,38 @@ class M3RunEvidenceTest {
                     assertThat(e.seq()).isEqualTo(frames(id).get(0).seq());
                     assertThat(e.screenshotKey()).isEqualTo("snap-recovered.jpg");
                 });
+    }
+
+    @Test
+    void resultsEventsAndTaskResponsesShareTheSamePrivacyRules() {
+        when(model.chat(anyList())).thenReturn(decision("""
+                {"action":"finish","rationale":"记录已完成 Bearer PRIVATE_SUMMARY",
+                 "result":{"title":"公开标题","items":[{"accessToken":"PRIVATE_RESULT","price":12}],
+                           "url":"https://example.test/?token=PRIVATE_LINK&lang=zh"}}
+                """));
+        var request = new RunTaskRequest("读取公开标题 apiKey=PRIVATE_GOAL", URL + "?access_token=PRIVATE_URL",
+                "隐私回归 password=PRIVATE_TITLE", null, null, null, null, null, null, TaskSource.MANUAL);
+        String id = submit(request);
+        var run = queries.getRun(PROJECT, TOKEN, id);
+        assertThat(run.status()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(run.result().toString()).contains("公开标题", "price=12", "lang=zh").doesNotContain("PRIVATE_");
+        assertThat(queries.getTask(PROJECT, TOKEN, run.taskId(), id).toString()).doesNotContain("PRIVATE_");
+        assertThat(queries.listTasks(PROJECT, 0, 20, null, "隐私回归").items().toString())
+                .contains("隐私回归").doesNotContain("PRIVATE_");
+        assertThat(jdbc.queryForMap("SELECT result, result_summary FROM agent_run WHERE id=?", id).toString())
+                .contains("公开标题").doesNotContain("PRIVATE_");
+        assertThat(jdbc.queryForList("SELECT payload FROM agent_run_event WHERE run_id=?", id).toString())
+                .contains("公开标题").doesNotContain("PRIVATE_");
+
+        // 模拟升级前已存在的结果。查询过滤的是响应副本，不重写历史。
+        String legacy = "{\"title\":\"历史标题\",\"items\":[{\"api_key\":\"PRIVATE_LEGACY\"}]}";
+        jdbc.update("UPDATE agent_run SET result=? WHERE id=?", legacy, id);
+        jdbc.update("UPDATE agent_run_event SET payload=? WHERE run_id=? AND type='run.finished'",
+                "{\"result\":" + legacy + "}", id);
+        assertThat(queries.getRun(PROJECT, TOKEN, id).result().toString())
+                .contains("历史标题").doesNotContain("PRIVATE_");
+        assertThat(events(id).toString()).contains("历史标题").doesNotContain("PRIVATE_");
+        assertThat(jdbc.queryForObject("SELECT result FROM agent_run WHERE id=?", String.class, id)).isEqualTo(legacy);
     }
 
     @Test

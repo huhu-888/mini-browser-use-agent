@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { createRenderer, nextTick, ref } from 'vue'
+import { routerKey } from 'vue-router'
 
 const server = await createServer({
   root: fileURLToPath(new URL('../../../..', import.meta.url)),
@@ -11,6 +13,124 @@ const server = await createServer({
   server: { middlewareMode: true, hmr: false },
 })
 after(() => server.close())
+const { readScreenshots } = await server.ssrLoadModule('/src/api/m3/artifacts.ts')
+const { useTaskMonitor } = await server.ssrLoadModule('/src/views/M3/useTaskMonitor.ts')
+
+// 用真实 Vue 生命周期和手动定时器验证竞态，模拟不理会 abort 的传输层。
+function mountMonitor(t) {
+  const taskId = ref('one'), requests = [], timers = new Set()
+  const previous = globalThis.window
+  globalThis.window = {
+    setTimeout(fn) { timers.add(fn); return fn },
+    clearTimeout(fn) { timers.delete(fn) },
+  }
+  t.mock.method(globalThis, 'fetch', (url, { signal }) => new Promise(resolve => {
+    requests.push({ url, signal, respond: (id, status = 200) => resolve(Response.json({ taskId: id }, { status })) })
+  }))
+  let monitor
+  const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
+  const app = renderer.createApp({
+    setup() {
+      monitor = useTaskMonitor(taskId, { reset() {} })
+      return () => null
+    },
+  })
+  app.provide(routerKey, {})
+  t.after(() => {
+    app.unmount()
+    if (previous === undefined) delete globalThis.window
+    else globalThis.window = previous
+  })
+  app.mount({})
+  return { monitor, taskId, requests, timers }
+}
+
+test('手动刷新开始即取消旧定时器，完成后仅重排一次', async t => {
+  const { monitor, requests, timers } = mountMonitor(t)
+  requests[0].respond('one')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(timers.size, 1)
+  const refresh = monitor.manualRefresh()
+  assert.equal(timers.size, 0)
+  requests[1].respond('one')
+  await refresh
+  assert.equal(timers.size, 1)
+  assert.equal(requests.length, 2)
+})
+
+test('切换任务后忽略迟到的旧响应，拒收与当前任务不符的快照', async t => {
+  const { monitor, taskId, requests, timers } = mountMonitor(t)
+  taskId.value = 'two'
+  await nextTick()
+  assert.equal(requests[0].signal.aborted, true)
+  requests[0].respond('one')
+  requests[1].respond('one')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(monitor.task.value, null)
+  assert.ok(monitor.loadError.value)
+  assert.equal(timers.size, 1)
+  const refresh = monitor.manualRefresh()
+  requests[2].respond('two')
+  await refresh
+  assert.equal(monitor.task.value.taskId, 'two')
+  assert.equal(monitor.loadError.value, '')
+})
+
+test('任务在刷新时被删除，清空旧快照且不再轮询', async t => {
+  const { monitor, requests, timers } = mountMonitor(t)
+  requests[0].respond('one')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(monitor.task.value.taskId, 'one')
+  const refresh = monitor.manualRefresh()
+  requests[1].respond('one', 404)
+  await refresh
+  assert.equal(monitor.task.value, null)
+  assert.equal(monitor.notFound.value, true)
+  assert.equal(timers.size, 0)
+})
+
+function mockPages(t, pages) {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    const query = new URL(url, 'http://localhost').searchParams
+    assert.equal(query.get('kind'), 'SCREENSHOT')
+    assert.equal(query.get('limit'), '100')
+    calls.push(Number(query.get('afterSeq')))
+    assert.ok(pages.length, '不应多拉下一页')
+    return Response.json(pages.shift())
+  })
+  return calls
+}
+const shot = (seq, artifactKey) => ({ seq, artifactKey, kind: 'SCREENSHOT' })
+
+test('详情截图使用递增游标，保留第一条同序号截图并在游标停滞时退出', async t => {
+  const calls = mockPages(t, [
+    { items: [shot(4, 'a'), shot(5, 'b')], nextAfterSeq: 0, hasMore: true },
+    { items: [shot(5, 'duplicate'), shot(1, 'c')], nextAfterSeq: 5, hasMore: true },
+  ])
+  const rows = await readScreenshots('run', new AbortController().signal)
+  assert.deepEqual(rows.map(i => i.artifactKey), ['c', 'a', 'b'])
+  assert.deepEqual(calls, [0, 5])
+})
+
+test('审批按截图标识命中即停，已取消的请求不拉取清单', async t => {
+  const calls = mockPages(t, [
+    { items: [shot(2, 'old')], nextAfterSeq: 7, hasMore: true },
+    { items: [shot(8, 'confirm')], nextAfterSeq: 9, hasMore: true },
+  ])
+  const abort = new AbortController()
+  assert.deepEqual(await readScreenshots('run', abort.signal, { key: 'confirm' }), [shot(8, 'confirm')])
+  abort.abort()
+  assert.deepEqual(await readScreenshots('run', abort.signal), [])
+  assert.deepEqual(calls, [0, 7])
+})
+
+test('预览跳过视频，保留同序号的多张截图', async t => {
+  mockPages(t, [{ items: [shot(3, 'a'), { kind: 'VIDEO', seq: 4 }, shot(3, 'b')], hasMore: false }])
+  const rows = await readScreenshots('run', new AbortController().signal, { preview: true })
+  assert.deepEqual(rows.map(i => i.artifactKey), ['a', 'b'])
+})
+
 const { approvalIdentity, matchesApproval, requiresTakeover, siteHost } = await server.ssrLoadModule('/src/views/M3/approvalContext.ts')
 
 test('仅人工处理的确认请求不允许批准，兼容已有弹窗和普通确认', () => {

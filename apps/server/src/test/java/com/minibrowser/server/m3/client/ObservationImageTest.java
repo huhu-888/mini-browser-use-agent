@@ -38,6 +38,17 @@ class ObservationImageTest {
             assertThat(ObservationImage.read(base, "s1", observation(shot, List.of(password)))).isNull();
             var otp = new NodeInfo(2, "textbox", "Code", null, "input", null, true, false, true);
             assertThat(ObservationImage.read(base, "s1", observation(shot, List.of(otp)))).isNull();
+            for (String body : List.of("Cookie: test=DEMO", "验证码：000000", "Bearer DEMO")) {
+                var privateText = new ObservationInfo("o", "AGENT", 1, "https://example.test", "Page", null, shot,
+                        List.of(), 0, false, null, 1L, body, false, body.length());
+                assertThat(ObservationImage.read(base, "s1", privateText)).isNull();
+            }
+            var incomplete = new ObservationInfo("o", "AGENT", 1, "https://example.test", "Page", null, shot,
+                    List.of(), 0, false, null, 1L, "公开片段", true, 50000);
+            assertThat(ObservationImage.read(base, "s1", incomplete)).isNull();
+            var privateHeading = new ObservationInfo("o", "AGENT", 1, "https://example.test", "Page", null, shot,
+                    List.of(), 0, false, null, 1L, "", false, 0, "token=DEMO");
+            assertThat(ObservationImage.read(base, "s1", privateHeading)).isNull();
             assertThat(calls.get()).isEqualTo(1);
             var query = new NodeInfo(3, "textbox", "Search", "", "input", null, true, false, true);
             assertThat(ObservationImage.read(base, "s1", observation(shot, List.of(query)))).isEqualTo(data);
