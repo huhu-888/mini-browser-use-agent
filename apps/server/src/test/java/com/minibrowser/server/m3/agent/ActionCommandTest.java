@@ -39,10 +39,23 @@ class ActionCommandTest {
     }
 
     @Test
-    void waitKeepsZeroAndExecutorLimitForEitherSpelling() {
+    void waitKeepsZeroAndTheM2ContractLimitForEitherSpelling() {
         assertThat(command("wait", "\"milliseconds\":312").ms()).isEqualTo(312);
         assertThat(command("wait", "\"ms\":0,\"milliseconds\":32").ms()).isZero();
-        assertThat(command("wait", "\"milliseconds\":60000").ms()).isEqualTo(30000);
+        assertThat(command("wait", "\"milliseconds\":10000").ms()).isEqualTo(10000);
+        assertThat(command("wait", "\"ms\":10000").ms()).isEqualTo(10000);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"-1", "0.25", "10001", "30000", "60000", "4294967297"})
+    void invalidWaitIsRejectedBeforeDispatchForBothSpellings(String delay) {
+        for (String key : List.of("ms", "milliseconds")) {
+            String json = "{\"action\":\"wait\",\"args\":{\"" + key + "\":" + delay + "}}";
+            assertThatThrownBy(() -> parser.parse(json)).isInstanceOf(ModelOutputInvalidException.class);
+            var direct = new AgentAction("wait", java.util.Map.of(key, delay), null, null, null, null);
+            assertThatThrownBy(() -> executor.buildCommand(obs, direct, 4))
+                    .isInstanceOf(ModelOutputInvalidException.class);
+        }
     }
 
     @ParameterizedTest

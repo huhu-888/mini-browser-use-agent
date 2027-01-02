@@ -9,6 +9,9 @@ import java.util.*;
 // 从模型 content 中提取 JSON 决策并校验（任务书 3 / ActionParser）。
 @Component
 public class ActionParser {
+    // 与 v0.1 ActRequest.ms 和 M2 validateAct 的单次等待限制一致。
+    static final int MAX_WAIT_MS = 10_000;
+    public static final String WAIT_CORRECTION = "wait.ms 必须为 0.." + MAX_WAIT_MS + " 的整数毫秒，请重新选择等待时长。";
     private static final Set<String> TOP_KEYS = Set.of("action", "args", "rationale", "result", "question", "options");
     private final ObjectMapper mapper = new ObjectMapper();
     // 解析并校验；任何不合法都抛 ModelOutputInvalidException。
@@ -101,10 +104,7 @@ public class ActionParser {
                     throw new ModelOutputInvalidException("navigate 需要 http(s) url");
                 }
             }
-            case "wait" -> {
-                Integer v = asInt(firstValue(args, "ms", "milliseconds"));
-                if (v == null || v < 0 || v > 60000) throw new ModelOutputInvalidException("wait 需要 0..60000 的 ms");
-            }
+            case "wait" -> waitMillis(args);
             case "ask_human" -> {
                 if (question == null || question.isBlank()) throw new ModelOutputInvalidException("ask_human 需要 question");
             }
@@ -139,6 +139,12 @@ public class ActionParser {
         }
         return null;
     }
+    static int waitMillis(Map<String, Object> args) {
+        Integer delay = asInt(firstValue(args, "ms", "milliseconds"));
+        if (delay == null || delay < 0 || delay > MAX_WAIT_MS) throw new ModelOutputInvalidException(WAIT_CORRECTION);
+        return delay;
+    }
+
     public static String optionValue(Map<String, Object> args) {
         return args == null ? null : Objects.toString(firstValue(args, "optionValue", "option", "value"), null);
     }

@@ -108,17 +108,29 @@ public class RunScheduler {
             return new Admission(this);
         }
     }
-    // 把已 reserve 的名额转成真实提交（run 创建事务 afterCommit 调用）。
-    public boolean submitReserved(String runId, Admission admission) {
+
+    private static void requireRunId(String runId) {
         if (runId == null || runId.isBlank()) throw new IllegalArgumentException("runId is required");
+    }
+
+    private void requireOwner(Admission admission) {
         if (admission == null || admission.owner != this) throw new IllegalArgumentException("invalid admission");
+    }
+
+    // 事务提交后消费预留名额。与取消竞争时，只有成功认领的一方能够归还名额。
+    public boolean submitReserved(String runId, Admission admission) {
+        requireRunId(runId);
+        requireOwner(admission);
         admission.markSubmitted();
         synchronized (lock) {
-            reservedCount = Math.max(0, reservedCount - 1);
+            reservedCount--;
             // 可发生在创建事务提交与投递之间，已收口的运行无需再次入队。
             if (registry.isCancelled(runId)) return true;
             if (!shuttingDown) {
-                if (activeCount.get() >= maxConcurrentRuns) { queue.addLast(runId); return true; }
+                if (activeCount.get() >= maxConcurrentRuns) {
+                    queue.addLast(runId);
+                    return true;
+                }
                 if (dispatchLocked(runId)) return true;
             }
         }
@@ -128,11 +140,15 @@ public class RunScheduler {
     // 释放未提交的占位（事务回滚/创建失败）。
     public void cancelReservation(Admission admission) {
         if (admission == null) return;
+        requireOwner(admission);
         if (admission.releaseIfUnsubmitted()) {
-            synchronized (lock) { reservedCount = Math.max(0, reservedCount - 1); }
+            synchronized (lock) { reservedCount--; }
         }
     }
+
     public boolean submit(String runId) {
+        // 直接提交没有事务回滚回调，参数必须在占用名额前校验。
+        requireRunId(runId);
         Admission a = reserve();
         if (a == null) throw new QueueFullException(maxConcurrentRuns + queueCapacity, 1);
         return submitReserved(runId, a);
@@ -140,9 +156,12 @@ public class RunScheduler {
     // 调用方必须持有 lock。
     private boolean dispatchLocked(String runId) {
         activeCount.incrementAndGet();
-        try { executor.execute(() -> runWorker(runId)); return true; } catch (RuntimeException e) {
+        try {
+            executor.execute(() -> runWorker(runId));
+            return true;
+        } catch (RuntimeException e) {
             activeCount.decrementAndGet();
-            log.error("m3 scheduler dispatch failed for run {}: {}", runId, e.toString());
+            log.error("m3 scheduler dispatch failed runId={} type={}", runId, e.getClass().getSimpleName());
             return false;
         }
     }
@@ -154,8 +173,12 @@ public class RunScheduler {
     }
 
     private void runWorker(String runId) {
-        try { runner.accept(runId); } catch (Throwable t) {
-            log.error("m3 run worker crashed for run {}: {}", runId, t.toString());
+        try {
+            runner.accept(runId);
+        } catch (VirtualMachineError | ThreadDeath | LinkageError fatal) {
+            throw fatal;
+        } catch (Throwable error) {
+            log.error("m3 run worker crashed runId={} type={}", runId, error.getClass().getSimpleName());
         } finally {
             List<String> failed = new ArrayList<>();
             synchronized (lock) {

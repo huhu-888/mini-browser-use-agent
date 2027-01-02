@@ -20,6 +20,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
@@ -57,8 +58,7 @@ class RunExecutorLifecycleTest {
         verifyNoInteractions(browser);
     }
 
-    @Test
-    void failedBindingClosesTheNewBrowserSessionExactlyOnce() {
+    private void queuedRun() {
         var row = new AgentRunEntity();
         row.setTaskId("task");
         row.setStatus("QUEUED");
@@ -67,6 +67,32 @@ class RunExecutorLifecycleTest {
         task.setGoal("读取标题");
         when(runs.findById("run")).thenReturn(Optional.of(row));
         when(tasks.findById("task")).thenReturn(Optional.of(task));
+    }
+
+    @Test
+    void assertionDuringStartupIsFinalizedOnceAndDoesNotLeakItsMessage() {
+        queuedRun();
+        when(runs.casStatus(eq("run"), any(), eq("QUEUED"))).thenThrow(new AssertionError("private detail"));
+        executor.execute("run");
+        verify(finisher).finishFailed(eq("run"), eq(RunFailReason.INTERNAL),
+                argThat(message -> message.contains("AssertionError") && !message.contains("private detail")));
+        verify(registry).unregister("run");
+        verifyNoInteractions(browser);
+    }
+
+    @Test
+    void fatalVmFailurePropagatesAfterReleasingHandleAndCredentials() {
+        queuedRun();
+        var fatal = new InternalError("synthetic");
+        when(runs.casStatus(eq("run"), any(), eq("QUEUED"))).thenThrow(fatal);
+        assertThatThrownBy(() -> executor.execute("run")).isSameAs(fatal);
+        verifyNoInteractions(finisher, browser);
+        verify(registry).unregister("run");
+    }
+
+    @Test
+    void failedBindingClosesTheNewBrowserSessionExactlyOnce() {
+        queuedRun();
         when(browser.createSession(eq("project"), eq("test-token"), any())).thenReturn(
                 new SessionInfo("session", "project", "run", "READY", "AGENT", 1, null, null, null));
         when(runs.markRunning(eq("run"), eq("session"), eq(1), any())).thenThrow(new IllegalStateException("bind"));

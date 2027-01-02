@@ -78,8 +78,10 @@ async function verify(browser, base, width, height) {
             manualOnly, question: manualOnly ? '请接管浏览器核对页面。' : n === 9 ? question : '请核对新的操作 B',
             options: manualOnly ? [] : ['继续', '稍后处理'] } }
       })
-      json = { ...json, items: events.filter(e => e.seq > Number(u.searchParams.get('afterSeq'))),
-        runId: rid, nextAfterSeq: count }
+      const after = Number(u.searchParams.get('afterSeq'))
+      const end = Math.min(count, after + Number(u.searchParams.get('limit') || 500))
+      json = { ...json, items: events.slice(after, end), hasMore: end < count,
+        runId: rid, nextAfterSeq: end }
     }
     return route.fulfill({ json })
   })
@@ -193,7 +195,47 @@ async function verify(browser, base, width, height) {
     evidence.push({ width, count, targets: checks.length, misses: 0 })
   }
 
+  status = 'RUNNING'
+  count = 403
+  await go('/tasks/' + tid)
+  await page.getByRole('tab', { name: '诊断' }).click()
+  const timeline = page.locator('.event-timeline')
+  const diagnosticRows = timeline.locator('.timeline-item')
+  const checkWindow = async (first, last) => {
+    await timeline.getByText('#' + first, { exact: true }).waitFor()
+    assert.equal(await diagnosticRows.count(), first - last + 1)
+    assert.equal(await diagnosticRows.first().locator('.timeline-seq').innerText(), '#' + first)
+    assert.equal(await diagnosticRows.last().locator('.timeline-seq').innerText(), '#' + last)
+  }
+  await checkWindow(403, 304)
+  if (width <= 390) {
+    const heading = page.locator('.run-title h1')
+    assert.ok(await heading.evaluate(el => el.clientWidth >= 120), 'task title must have room on mobile')
+  }
+  assert.equal(await timeline.locator('pre').count(), 0)
+  await diagnosticRows.first().locator('summary').click()
+  await diagnosticRows.first().locator('pre').waitFor()
+  assert.equal(await timeline.locator('pre').count(), 1)
+  await button('更早', timeline).click()
+  await checkWindow(303, 204)
+  count = 408
+  await timeline.getByText('408', { exact: true }).waitFor()
+  await checkWindow(303, 204)
+  await shot('diagnostics-history')
+  for (const first of [203, 103, 3]) {
+    await button('更早', timeline).click()
+    await checkWindow(first, Math.max(1, first - 99))
+  }
+  assert.equal(await button('更早', timeline).isDisabled(), true)
+  await button('较新', timeline).click()
+  await checkWindow(103, 4)
+  await button('回到最新', timeline).click()
+  await checkWindow(408, 309)
+  assert.ok(await timeline.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+  evidence.push({ width, diagnostics: count, mounted: await diagnosticRows.count(), anchored: true })
+
   status = 'SUCCEEDED'
+  count = 9
   result = { truncated: true, originalLength: 8219, preview: '这是一段已保存的结果预览。' }
   await go('/tasks/' + tid)
   await page.getByText('仅保留部分结果', { exact: true }).first().waitFor()

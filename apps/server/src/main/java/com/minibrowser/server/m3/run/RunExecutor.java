@@ -73,7 +73,11 @@ public class RunExecutor {
             }
             handle = registry.register(runId);
             new Execution(runId, task, token, handle, initial.getDeadlineAt()).runLoop();
-        } catch (RuntimeException error) {
+        } catch (VirtualMachineError | ThreadDeath | LinkageError fatal) {
+            // JVM 或类加载已不可靠，保留原错误；finally 仍释放凭据和句柄。
+            throw fatal;
+        } catch (Throwable error) {
+            // 此处是单次运行的最外层边界。断言失败也要收尾，避免任务一直等到超时。
             log.error("m3 run crashed runId={} type={}", runId, error.getClass().getSimpleName());
             try {
                 finisher.finishFailed(runId, RunFailReason.INTERNAL, "运行循环内部错误: " + error.getClass().getSimpleName());
@@ -313,7 +317,8 @@ public class RunExecutor {
                 screenshots.captureTerminal(step.completed(), TerminalEvidence.MODEL_OUTPUT_INVALID);
                 return fail(RunFailReason.MODEL_OUTPUT_INVALID, safeMessage("模型输出连续不合法: " + message));
             }
-            correctionNote = message != null && (message.startsWith("extract.schema ") || message.startsWith("finish.result "))
+            correctionNote = message != null && (ActionParser.WAIT_CORRECTION.equals(message)
+                    || message.startsWith("extract.schema ") || message.startsWith("finish.result "))
                     ? message : "无法解析为合法 JSON，请只输出一个合法 JSON 对象。";
             if (content != null) remember("Step " + step.number + " (格式错误，已省略原始输出)");
             return Flow.NEXT;

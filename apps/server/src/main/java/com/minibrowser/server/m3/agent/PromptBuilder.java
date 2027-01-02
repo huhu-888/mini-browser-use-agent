@@ -43,7 +43,7 @@ public class PromptBuilder {
                 "2. type：{\"ref\":<整数>,\"text\":\"要输入的文字\"}（给输入框填值；不需要先 click）。", "3. select：{\"ref\":<整数>,\"optionValue\":\"要选择的选项值\"}。",
                 "4. scroll：{\"deltaX\":0,\"deltaY\":600}（正数向下/向右；负数向上/向左）。",
                 "5. navigate：{\"url\":\"https://...\"}（仅允许 http/https）。",
-                "6. wait：{\"ms\":1000}（等待页面稳定或异步结果）。",
+                "6. wait：{\"ms\":1000}（整数毫秒，范围 0.." + ActionParser.MAX_WAIT_MS + "。较长等待请先重新观察，再决定是否继续等待）。",
                 "7. extract：{\"ref\":<可选整数>}；填 ref 时返回该节点的摘要；不填 ref 时优先返回当前观察帧的页面可见正文（最多 4000 字符；页面正文每轮已在当前观测中），若上游未提供正文则回退到标题/URL/节点摘要。extract 不会改变页面，结果会出现在下一轮“上一步 extract 结果”区，历史只记摘要。",
                 "extract 可选 args.schema，仅支持扁平对象，例如 {\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},\"required\":[\"title\"]}。整页字段 url/title/text 为 string；节点字段 ref 为 integer，role/name/htmlTag 为 string，enabled/inViewport 为 boolean。字段不可用时不要猜测。",
                 "8. ask_human：{\"question\":\"需要用户确认或人工处理的问题\",\"options\":[\"选项1\",\"选项2\"]}。遇到需要用户确认关键操作、人工接管（验证码/登录/二次验证）或无法自行判断时使用。",

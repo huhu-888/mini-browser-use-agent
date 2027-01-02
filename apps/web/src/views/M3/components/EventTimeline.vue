@@ -1,12 +1,18 @@
 <template>
   <div class="event-timeline">
     <div class="timeline-head">
-      <span class="timeline-title"> 事件流 <span class="timeline-count">{{ ordered.length }}</span></span>
-      <span class="timeline-tip">每秒增量拉取 · 按 seq 去重 · 最新在前</span>
+      <span class="timeline-title">事件流 <span class="timeline-count">{{ events.length }}</span></span>
+      <nav v-if="events.length > pageSize" class="timeline-pager" aria-label="事件分页">
+        <span class="timeline-tip" aria-live="polite">{{ start + 1 }}–{{ end }} / {{ events.length }}</span>
+        <button type="button" :disabled="start === 0" @click="moveTo(start)">更早</button>
+        <button type="button" :disabled="end === events.length" @click="moveTo(end + pageSize)">较新</button>
+        <button type="button" :disabled="end === events.length" @click="moveTo(events.length)">回到最新</button>
+      </nav>
+      <span v-else class="timeline-tip">最新事件在前</span>
     </div>
     <el-alert v-if="error" type="error" :closable="false" show-icon :title="error" class="timeline-alert" />
     <div v-if="ordered.length === 0" class="timeline-empty"><span v-if="loading">正在拉取事件…</span><span v-else>{{ emptyText }}</span></div>
-    <div v-else class="timeline-list" :style="{ maxHeight: height }">
+    <div v-else ref="list" class="timeline-list" :style="{ maxHeight: height }">
       <div v-for="item in ordered" :key="item.ev.seq" class="timeline-item" :class="`is-${item.line.tone}`">
         <div class="timeline-dot" />
         <div class="timeline-body">
@@ -19,9 +25,9 @@
           </div>
           <div class="timeline-main">{{ item.line.main }}</div>
           <div v-if="item.line.sub" class="timeline-sub">{{ item.line.sub }}</div>
-          <details v-if="item.line.hasPayload" class="timeline-details">
+          <details v-if="item.ev.payload != null" class="timeline-details" @toggle="toggleData(item.ev.seq, $event)">
             <summary>查看事件数据</summary>
-            <pre class="timeline-pre">{{ item.line.payloadText }}</pre>
+            <pre v-if="expanded.has(item.ev.seq)" class="timeline-pre">{{ prettyJson(item.ev.payload) }}</pre>
           </details>
         </div>
       </div>
@@ -29,7 +35,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import type { TaskEvent } from '@contracts/types'
 import { actionLabel, eventTypeLabel, formatClock, formatDateTime, payloadNumber, payloadRecord, payloadString,
   prettyJson, statusMeta } from '../presentation'
@@ -37,7 +43,7 @@ import { eventErrorText } from '../errorMessages'
 const props = withDefaults(defineProps<{ events: TaskEvent[]; loading?: boolean; error?: string; height?: string; emptyText?: string }>(),
   { loading: false, error: '', height: '560px', emptyText: '暂无事件；事件会在运行开始后陆续出现。'})
 type Tone = 'info' | 'success' | 'warning' | 'danger'
-interface EventLine { main: string; sub: string; tone: Tone; hasPayload: boolean; payloadText: string }
+interface EventLine { main: string; sub: string; tone: Tone }
 function actorLabel(actor: TaskEvent['actor'] | undefined | null): string {
   switch (actor) {
     case 'AGENT': return 'Agent'
@@ -135,12 +141,38 @@ function lineOf(ev: TaskEvent): EventLine {
       sub = sub ? `${sub} · 选项：${labels.join(' / ')}` : `选项：${labels.join(' / ')}`
     }
   }
-  return { main, sub, tone, hasPayload: ev.payload !== null && ev.payload !== undefined, payloadText: prettyJson(ev.payload) }
+  return { main, sub, tone }
 }
-const ordered = computed(() => {
-  const list = Array.isArray(props.events) ? props.events : []
-  return list.slice().sort((a, b) => a.seq - b.seq).reverse().map((ev) => ({ ev, line: lineOf(ev) }))
+
+const pageSize = 100
+const list = ref<HTMLElement>()
+const anchor = ref<number | null>(null)
+const expanded = reactive(new Set<number>())
+// useRunEvents 已按 seq 升序去重。翻阅历史时按序号定位，实时新增事件不会挤走当前页。
+const end = computed(() => {
+  const seq = anchor.value
+  if (seq === null) return props.events.length
+  let low = 0, high = props.events.length
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    if (props.events[mid].seq <= seq) low = mid + 1
+    else high = mid
+  }
+  return low
 })
+const start = computed(() => Math.max(0, end.value - pageSize))
+const ordered = computed(() => props.events.slice(start.value, end.value).reverse()
+  .map(ev => ({ ev, line: lineOf(ev) })))
+
+function moveTo(position: number) {
+  anchor.value = position >= props.events.length ? null : props.events[position - 1].seq
+  expanded.clear()
+  if (list.value) list.value.scrollTop = 0
+}
+function toggleData(seq: number, event: Event) {
+  if ((event.currentTarget as HTMLDetailsElement).open) expanded.add(seq)
+  else expanded.delete(seq)
+}
 </script>
 <style scoped>
 .event-timeline { display: flex; flex-direction: column; gap: 12px; }
@@ -149,6 +181,11 @@ const ordered = computed(() => {
 .timeline-count { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; margin-left: 2px; padding: 1px 7px; font-size: 11px;
   font-weight: 600; color: var(--muted); background: var(--soft); border-radius: 999px; font-variant-numeric: tabular-nums; vertical-align: 1px; }
 .timeline-tip { font-size: 12px; color: var(--muted); }
+.timeline-pager { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; font-variant-numeric: tabular-nums; }
+.timeline-pager button { border: 0; border-radius: 8px; min-height: 32px; padding: 0 9px; background: transparent;
+  cursor: pointer; color: var(--action-text); font-size: 13px; }
+.timeline-pager button:enabled:hover { background: var(--soft); }
+.timeline-pager button:disabled { color: var(--muted); opacity: .6; cursor: default; }
 .timeline-empty { padding: 24px 14px; text-align: center; font-size: 13px; line-height: 1.7; color: var(--muted); background: var(--soft);
   border: 1px dashed var(--line-strong, var(--line)); border-radius: 14px; }
 .timeline-list { overflow-y: auto; padding: 2px 4px 2px 0; display: flex; flex-direction: column; gap: 8px; }
@@ -176,6 +213,7 @@ const ordered = computed(() => {
   color: var(--ink); background: var(--soft); border: 1px solid var(--line); border-radius: 10px; white-space: pre-wrap; word-break: break-word; }
 @media (max-width: 700px) {
   .timeline-item { padding: 10px 11px 10px 10px; }
+  .timeline-pager button { min-height: 44px; }
   .timeline-details summary { display: flex; align-items: center; min-height: 44px; }
 }
 </style>
