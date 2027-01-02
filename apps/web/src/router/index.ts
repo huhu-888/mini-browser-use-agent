@@ -1,10 +1,5 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
-import M3HomeView from '@/views/M3/HomeView.vue'
-import M3TaskListView from '@/views/M3/TaskListView.vue'
-import M3TaskCreateView from '@/views/M3/TaskCreateView.vue'
 import { forwardTaskGoal } from '@/views/M3/createFlow'
-import M3TaskDetailView from '@/views/M3/TaskDetailView.vue'
-import M3ApprovalView from '@/views/M3/ApprovalView.vue'
 import M2SessionsPage from '@/views/M2/SessionsPage.vue'
 import M4ReplayPage from '@/views/M4/ReplayPage.vue'
 import EvaluationPage from '@/views/M6/EvaluationPage.vue'
@@ -17,6 +12,13 @@ import WorkflowEditView from '@/views/M5/WorkflowEditView.vue'
 import WorkflowDetailView from '@/views/M5/WorkflowDetailView.vue'
 import { getToken } from '@/api/session'
 import { installUnauthorizedRecovery } from '@/api/authRecovery'
+
+// 详情、审批等页面按路由加载，登录和列表无需下载整套监控组件。
+const M3HomeView = () => import('@/views/M3/HomeView.vue')
+const M3TaskListView = () => import('@/views/M3/TaskListView.vue')
+const M3TaskCreateView = () => import('@/views/M3/TaskCreateView.vue')
+const M3TaskDetailView = () => import('@/views/M3/TaskDetailView.vue')
+const M3ApprovalView = () => import('@/views/M3/ApprovalView.vue')
 
 /**
  * 12 个页面路由一次建齐，与产品方案第 4 章模块边界一一对应。

@@ -153,7 +153,7 @@
                 </div>
               </div>
               <p>{{ eventsPolling ? '正在同步事件' : '事件同步已暂停' }}</p>
-              <EventTimeline v-if="activeTab === 'diagnostics'" :events="events"
+              <EventTimeline v-if="activeTab === 'diagnostics'" :key="runId ?? ''" :events="events"
                 :loading="eventsLoading && !events.length" :error="eventsErrorText" height="430px" />
             </el-tab-pane>
           </el-tabs>
@@ -524,7 +524,7 @@ watch(canFocus, (allowed) => { if (!allowed) { theater.value = false; focusStage
 .theater-view .frame-container :deep(.stage-canvas) { max-height: max(200px, calc(100dvh - 245px)); }
 .theater-view .browser-tools { padding-block: 6px; }
 @media (max-width: 700px) {
-  .task-detail-page:has(.result-wrap) .run-header { flex-wrap: wrap; row-gap: 4px; padding-block: 6px; }
+  .task-detail-page .run-header { flex-wrap: wrap; row-gap: 4px; padding-block: 6px; }
   .task-detail-page:has(.result-wrap) .replay-button .replay-label { display: inline; }
   .task-detail-page:has(.result-wrap) .replay-button { padding-inline: 12px; }
   .browser-tools { gap: 8px; min-height: 46px; padding: 7px 8px 7px 11px; }

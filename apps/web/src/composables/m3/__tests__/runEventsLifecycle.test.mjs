@@ -305,6 +305,64 @@ function parseAfterSeq(url) {
   return new URL(String(url), 'http://localhost').searchParams.get('afterSeq')
 }
 
+test('历史分页出错时仍交付已验证的页，从正确游标重试，不修改旧数组', async t => {
+  const cursors = [], batches = []
+  let firstSnapshot
+  t.mock.method(globalThis, 'fetch', async url => {
+    cursors.push(parseAfterSeq(url))
+    const attempt = cursors.length
+    if (attempt === 3) return response(500, { code: 'internal' })
+    const seq = attempt === 4 ? 3 : attempt
+    return response(200, { runId: 'run-1', items: [makeEvent(seq, seq === 3 ? 'run.finished' : 'run.step.start')],
+      nextAfterSeq: seq, hasMore: seq < 3 })
+  })
+  const api = useRunEvents(ref('run-1'), {
+    intervalMs: 30_000,
+    onNewEvents(batch) {
+      firstSnapshot ??= api.events.value
+      batches.push(batch.map(e => e.seq))
+    },
+  })
+  t.after(api.stop)
+  await waitFor(() => !api.loading.value, 'third page failed')
+  assert.ok(api.error.value)
+  assert.equal(api.lastSeq.value, 2)
+  assert.deepEqual(api.events.value.map(e => e.seq), [1, 2])
+  api.refreshNow()
+  await waitFor(() => !api.polling.value, 'resume from last good page')
+  assert.deepEqual(firstSnapshot.map(e => e.seq), [1])
+  assert.deepEqual(cursors, ['0', '1', '2', '2'])
+  assert.deepEqual(batches, [[1], [2], [3]])
+  assert.deepEqual(api.events.value.map(e => e.seq), [1, 2, 3])
+})
+
+test('慢请求不会挡住已验证的历史页，切换任务后迟到的数据和定时器不会串入新运行', async t => {
+  const runId = ref('run-1')
+  let unblock
+  const delivered = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (String(url).includes('run-2')) {
+      return response(200, { runId: 'run-2', items: [{ ...makeEvent(1, 'run.finished'), runId: 'run-2' }],
+        nextAfterSeq: 1, hasMore: false })
+    }
+    const seq = Number(parseAfterSeq(url)) + 1
+    if (seq === 3) await new Promise(resolve => { unblock = resolve })
+    return response(200, { runId: 'run-1', items: [makeEvent(seq, 'run.step.start')],
+      nextAfterSeq: seq, hasMore: seq < 3 })
+  })
+  const api = useRunEvents(runId, { onNewEvents: batch => delivered.push(batch[0].runId) })
+  t.after(api.stop)
+  await waitFor(() => api.lastSeq.value === 2 && !!unblock, 'flush while waiting for page 3')
+  assert.equal(api.loading.value, true)
+  runId.value = 'run-2'
+  await waitFor(() => api.caughtUp.value, 'second run finished')
+  unblock()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(delivered, ['run-1', 'run-1', 'run-2'])
+  assert.deepEqual(api.events.value.map(e => e.runId), ['run-2'])
+  assert.equal(api.lastSeq.value, 1)
+})
+
 test('useRunEvents：终态先到、首轮在途响应 hasMore=false 缺 run.finished → 后续空页也不停，直到迟到 run.finished 才停', async () => {
   let terminal = false
   let fetchCount = 0
