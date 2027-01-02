@@ -8,9 +8,39 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.*;
 
 class RunSchedulerRejectionTest {
+    @Test
+    void invalidSubmissionAndForeignCancellationCannotLoseCapacity() {
+        var pool = mock(ExecutorService.class);
+        var first = new RunScheduler(1, 0, id -> {}, pool);
+        var second = new RunScheduler(1, 0, id -> {}, pool);
+        assertThrows(IllegalArgumentException.class, () -> first.submit("  "));
+        assertThat(first.isIdle()).isTrue();
+        var slot = first.reserve();
+        var other = second.reserve();
+        assertThrows(IllegalArgumentException.class, () -> second.cancelReservation(slot));
+        assertThat(first.remainingCapacity()).isZero();
+        assertThat(second.remainingCapacity()).isZero();
+        first.cancelReservation(slot);
+        first.cancelReservation(slot);
+        second.cancelReservation(other);
+        assertThat(first.isIdle() && second.isIdle()).isTrue();
+    }
+
+    @Test
+    void fatalErrorEscapesWorkerAfterReleasingItsSlot() {
+        var pool = mock(ExecutorService.class);
+        var worker = new AtomicReference<Runnable>();
+        doAnswer(call -> { worker.set(call.getArgument(0)); return null; }).when(pool).execute(any());
+        var scheduler = new RunScheduler(1, 0, id -> { throw new InternalError(); }, pool);
+        scheduler.submit("fatal");
+        assertThrows(InternalError.class, () -> worker.get().run());
+        assertThat(scheduler.isIdle()).isTrue();
+    }
+
     @Test
     void directRejectionReleasesSlotAndReportsFailureOnce() {
         var pool = mock(ExecutorService.class);

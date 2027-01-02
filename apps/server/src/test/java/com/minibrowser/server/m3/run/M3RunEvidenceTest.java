@@ -188,6 +188,44 @@ class M3RunEvidenceTest {
     }
 
     @Test
+    void assertionDuringDecisionClosesSessionAndPersistsOneSafeFailure() {
+        when(model.chat(anyList())).thenThrow(new AssertionError("private-model-detail"));
+        String id = submitManual();
+        var run = queries.getRun(PROJECT, TOKEN, id);
+        assertThat(run.status()).isEqualTo(RunStatus.FAILED);
+        assertThat(run.errorCode()).isEqualTo("INTERNAL");
+        assertThat(run.errorMessage()).doesNotContain("private-model-detail");
+        assertThat(events(id)).filteredOn(e -> e.type() == RunEventType.RUN_FINISHED).hasSize(1);
+        verify(sessions, never()).act(any(), any(), any(), any());
+        await().atMost(Duration.ofSeconds(3)).until(() -> !credentials.contains(id) && registry.isIdle(id));
+    }
+
+    @Test
+    void workerLossDuringActNeverReplaysAnUncertainAction() {
+        when(model.chat(anyList())).thenReturn(decision("{\"action\":\"wait\",\"args\":{\"ms\":1}}"));
+        when(sessions.act(eq(SESSION), eq(PROJECT), eq(TOKEN), any()))
+                .thenThrow(new M3ClientException(503, "worker-unavailable", "connection closed"));
+        String id = submitManual();
+        assertThat(queries.getRun(PROJECT, TOKEN, id).errorCode()).isEqualTo("SESSION_LOST");
+        assertThat(events(id)).filteredOn(e -> e.type() == RunEventType.RUN_FINISHED).hasSize(1);
+        verify(sessions).act(eq(SESSION), eq(PROJECT), eq(TOKEN), any());
+        verify(model).chat(anyList());
+        await().atMost(Duration.ofSeconds(3)).until(() -> !credentials.contains(id) && registry.isIdle(id));
+    }
+
+    @Test
+    void excessiveWaitIsCorrectedBeforeM2WithoutSpendingAnActionStep() {
+        when(model.chat(anyList())).thenReturn(
+                decision("{\"action\":\"wait\",\"args\":{\"milliseconds\":10001}}"), FINISH);
+        var run = queries.getRun(PROJECT, TOKEN, submitManual());
+        assertThat(run.status()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(run.stepsUsed()).isZero();
+        verify(sessions, never()).act(any(), any(), any(), any());
+        verify(model).chat(argThat(messages -> messages.stream().anyMatch(m ->
+                "user".equals(m.role()) && m.content().contains("wait.ms") && m.content().contains("10000"))));
+    }
+
+    @Test
     void missingSessionIdFinishesInsteadOfLeavingAQueuedTask() {
         when(sessions.createSession(eq(PROJECT), eq(TOKEN), any())).thenReturn(
                 new SessionInfo("  ", PROJECT, null, "READY", "AGENT", 1, null, null, null));
@@ -518,6 +556,10 @@ class M3RunEvidenceTest {
         var handoff = java.util.concurrent.CompletableFuture.supplyAsync(() -> control.takeover(PROJECT, TOKEN, id));
         try {
             await().atMost(Duration.ofSeconds(2)).until(() -> registry.isTakeoverPending(id));
+            var duplicate = org.junit.jupiter.api.Assertions.assertThrows(M3ApiException.class,
+                    () -> control.takeover(PROJECT, TOKEN, id));
+            assertThat(duplicate.getStatus()).isEqualTo(409);
+            assertThat(registry.isTakeoverPending(id)).isTrue();
             assertThat(queries.getRun(PROJECT, TOKEN, id).status()).isEqualTo(RunStatus.RUNNING);
             verify(sessions, never()).transferControl(any(), any(), any(), any(), any(), anyInt());
         } finally {

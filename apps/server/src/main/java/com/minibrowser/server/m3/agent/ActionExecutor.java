@@ -10,7 +10,6 @@ public class ActionExecutor {
     public static final String SYNC_PENDING = "sync-pending";
     private static final long DEFAULT_POLL_TIMEOUT_MS = 15_000L, DEFAULT_POLL_INITIAL_MS = 250L;
     private static final long MAX_POLL_DELAY_MS = 2_000L;
-    private static final int MAX_WAIT_MS = 30_000;
     private final SessionClient sessionClient;
     private final long pollTimeoutMs, pollInitialMs;
     @Autowired public ActionExecutor(SessionClient sessionClient) {
@@ -42,10 +41,7 @@ public class ActionExecutor {
             case "type" -> text = java.util.Objects.toString(firstValue(args, "text", "value"), "");
             case "select" -> option = ActionParser.optionValue(args);
             case "navigate" -> url = java.util.Objects.toString(args.get("url"), null);
-            case "wait" -> {
-                Integer delay = ActionParser.asInt(firstValue(args, "ms", "milliseconds"));
-                ms = Math.max(0, Math.min(MAX_WAIT_MS, delay == null ? 1000 : delay));
-            }
+            case "wait" -> ms = ActionParser.waitMillis(args);
             case "scroll" -> {
                 dx = ActionParser.asInt(firstValue(args, "deltaX", "dx", "scrollX"));
                 dy = ActionParser.asInt(firstValue(args, "deltaY", "dy", "scrollY"));
