@@ -35,7 +35,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>鉴权已收紧：用户链要求真实 JWT，且 {@code X-Project-Id} 要过成员校验，
  * 所以每个用例先注册登录、造一个「本人是 OWNER」的项目。
  */
-@SpringBootTest
+// 关掉示例模板种子：多个用例断言的是「列表为空 / total=0」，开着会被 3 条种子干扰
+@SpringBootTest(properties = "app.m5.seed-starter=false")
 @AutoConfigureMockMvc
 class WorkflowControllerTest {
 
