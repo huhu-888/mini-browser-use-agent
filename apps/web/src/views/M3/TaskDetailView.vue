@@ -524,6 +524,9 @@ watch(canFocus, (allowed) => { if (!allowed) { theater.value = false; focusStage
 .theater-view .frame-container :deep(.stage-canvas) { max-height: max(200px, calc(100dvh - 245px)); }
 .theater-view .browser-tools { padding-block: 6px; }
 @media (max-width: 700px) {
+  .task-detail-page:has(.result-wrap) .run-header { flex-wrap: wrap; row-gap: 4px; padding-block: 6px; }
+  .task-detail-page:has(.result-wrap) .replay-button .replay-label { display: inline; }
+  .task-detail-page:has(.result-wrap) .replay-button { padding-inline: 12px; }
   .browser-tools { gap: 8px; min-height: 46px; padding: 7px 8px 7px 11px; }
   .stage-role { gap: 5px; font-size: 12px; }
   .address { padding: 5px 10px; }

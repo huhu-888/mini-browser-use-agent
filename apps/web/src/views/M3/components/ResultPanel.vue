@@ -5,7 +5,7 @@
       <el-alert v-if="outcome && !profileIssue" :type="outcome.type" :title="outcome.title"
         :description="outcome.description" :closable="false" show-icon class="result-alert" />
       <div v-if="!terminal && !profileIssue && !run.result" class="result-running"> 运行尚未结束。结束后这里会展示结构化结果、失败原因与证据截图。 </div>
-      <div v-if="saved.present || saved.partial" class="result-block">
+      <div v-if="saved.present || saved.partial" :key="run.runId" class="result-block">
         <div class="evidence-head">
           <h2>{{ saved.partial ? saved.summary : '任务结果' }}</h2>
           <el-button v-if="terminal && saved.present && !saved.partial" type="primary" text :icon="Download"
@@ -17,26 +17,18 @@
           <p v-else>没有可用的预览，请结合运行证据核对。</p>
         </div>
         <div v-else class="answer">
-          <ResultValue v-for="[name, value] of layout.fields" :key="name" :name="name" :value="value" />
-          <ResultValue v-if="!layout.fields.length && !layout.rows.length" name="" :value="run.result" />
-          <table v-if="layout.columns.length" aria-label="任务结果">
-            <thead><tr><th v-for="key in layout.columns" :key="key" scope="col">{{ key }}</th></tr></thead>
-            <tbody>
-              <tr v-for="(row, index) in layout.rows" :key="index">
-                <td v-for="key in layout.columns" :key="key" :data-label="key">{{ row[key] ?? '—' }}</td>
-              </tr>
-            </tbody>
-          </table>
-          <template v-else>
-            <section v-for="(row, index) in layout.rows" :key="index" class="answer-row">
-              <strong v-if="layout.rows.length > 1">第 {{ index + 1 }} 条</strong>
-              <ResultValue v-for="(value, name) in row" :key="name" :name="name" :value="value" />
-            </section></template>
-          <small v-if="layout.total > layout.rows.length && layout.rows.length">当前仅展示前 100 条，可展开下方数据查看其余记录。</small>
+          <template v-for="[name, value] in layout.fields" :key="name">
+            <div v-if="name === 'note' || name === '说明'" class="result-note">
+              <el-icon aria-hidden="true"><InfoFilled /></el-icon>
+              <ResultValue name="" :value="value" />
+            </div>
+            <ResultValue v-else :name="name" :value="value" />
+          </template>
+          <ResultRecords v-for="pages in layout.groups" :key="pages[0].name" :pages="pages" :books="books" />
         </div>
         <details v-if="saved.present" class="result-json">
-          <summary>查看已保存数据</summary>
-          <pre class="result-pre">{{ prettyJson(run.result) }}</pre>
+          <summary>查看已保存数据<span>JSON</span></summary>
+          <ResultCode saved language="JSON" :text="JSON.stringify(run.result, null, 2)" />
         </details>
       </div>
       <div v-else-if="terminal && run.status === 'SUCCEEDED'" class="result-block">
@@ -100,13 +92,15 @@
 </template>
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Download } from '@element-plus/icons-vue'
+import { Download, InfoFilled } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import type { RunArtifact, RunDetail } from '@contracts/types'
 import { resultFile, resultLayout, savedResult } from '../resultLayout'
+import ResultRecords from './ResultRecords.vue'
+import ResultCode from './ResultCode.vue'
 import ResultValue from './ResultValue.vue'
 import EvidenceScreenshot from './EvidenceScreenshot.vue'
-import { formatDateTime, formatTokens, isTerminalStatus, prettyJson } from '../presentation'
+import { formatDateTime, formatTokens, isTerminalStatus } from '../presentation'
 import { runFailMessage } from '../errorMessages'
 const props = withDefaults(defineProps<{ profileIssue: boolean; run: RunDetail | null; artifacts: RunArtifact[]; artifactsLoading?: boolean;
   artifactsError?: string }>(), { artifactsLoading: false, artifactsError: '' })
@@ -114,6 +108,8 @@ const emit = defineEmits<{ (e: 'retry-artifacts'): void }>()
 const terminal = computed(() => isTerminalStatus(props.run?.status))
 const saved = computed(() => savedResult(props.run?.result, props.run?.resultTruncated))
 const layout = computed(() => resultLayout(props.run?.result))
+const books = computed(() => layout.value.fields.some(([name, value]) =>
+  ['note', '说明', 'summary'].includes(name) && typeof value === 'string' && /图书|书名|书籍/.test(value)))
 function exportResult() {
   const run = props.run
   if (!run || !terminal.value) return
@@ -171,15 +167,18 @@ function shotLabel(shot: RunArtifact): string {
 .result-alert { margin-bottom: 0; }
 .result-block { display: flex; flex-direction: column; gap: 10px; }
 .result-block-title { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; color: var(--ink); }
-.answer, .answer-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
-.answer { container-type: inline-size; margin-bottom: 10px; }
-.answer-row + .answer-row { padding-top: 18px; border-top: 1px solid var(--line); }
-.answer-row > strong { color: var(--muted); font-size: 13px; }
-.result-json { font-size: 13px; color: var(--muted); }
-.result-json summary { cursor: pointer; color: var(--action-text); font-weight: 500; user-select: none; }
-.result-json summary:hover { text-decoration: underline; text-underline-offset: 2px; }
-.result-pre { margin: 10px 0 0; padding: 12px 14px; max-height: 260px; overflow: auto; font-size: 12.5px; line-height: 1.65; color: var(--ink);
-  background: var(--soft); border: 1px solid var(--line); border-radius: 12px; white-space: pre-wrap; word-break: break-word; font-family: var(--mono); }
+.answer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; container-type: inline-size; margin: 4px 0; }
+.result-note {
+  display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px;
+  border-radius: 12px; background: color-mix(in srgb, var(--action-soft) 55%, var(--paper));
+}
+.result-note > .el-icon { flex: none; margin-top: 4px; color: var(--action-text); font-size: 16px; }
+.result-note :deep(p) { font-size: 14px; line-height: 1.7; max-width: none; }
+.result-json { min-width: 0; font-size: 13px; color: var(--muted); }
+.result-json summary { cursor: pointer; font-weight: 500; user-select: none; padding: 7px 0; }
+.result-json summary span { font: 12px var(--mono); margin-left: 6px; }
+.result-json summary:hover { color: var(--action-text); }
+.result-json[open] summary { margin-bottom: 6px; }
 .result-metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(180px, 100%), 1fr)); gap: 12px 18px; padding: 14px 16px;
   background: var(--soft); border: 1px solid transparent; border-radius: 14px; }
 .metric { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
@@ -194,18 +193,6 @@ function shotLabel(shot: RunArtifact): string {
 .evidence-head .el-button { min-height: 36px; font-weight: 550; color: var(--action-text); }
 .evidence-tip { font-size: 12px; line-height: 1.6; color: var(--el-color-warning); }
 h2 { margin: 0 0 4px; font-size: 16px; font-weight: 650; letter-spacing: -0.01em; color: var(--ink); }
-table { width: 100%; text-align: left; border-collapse: collapse; table-layout: fixed; }
-th, td { vertical-align: top; padding: 12px; border-bottom: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
-th { background: var(--soft); color: var(--muted); font-size: 13px; font-weight: 550; }
-td { color: var(--ink); font-size: 14px; }
-tbody tr:last-child td { border-bottom: 0; }
-@container (max-width: 520px) {
-  table, tbody, tr { display: block; }
-  thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
-  tr { padding-block: 8px; border-block-end: 1px solid var(--line); }
-  td { display: grid; grid-template-columns: 30% 1fr; gap: 12px; border: none; padding: 4px 0; }
-  td::before { content: attr(data-label); color: var(--muted); }
-}
 .run-data summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .run-data[open] summary { margin-bottom: 10px; }
 </style>
